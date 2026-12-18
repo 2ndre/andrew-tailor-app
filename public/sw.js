@@ -25,6 +25,21 @@ const CORE_SHELL_ASSETS = [
   "/pwa-512x512.png",
   "/pwa-maskable-192x192.png",
   "/pwa-maskable-512x512.png",
+  "/shortcuts/barcode.png",
+  "/shortcuts/new_order.png",
+  "/shortcuts/pos.png",
+  "/shortcuts/quick_expense.png",
+  "/shortcuts/quick_note.png",
+  "/shortcuts/deliveries_today.png",
+  "/shortcuts/calendar.png",
+  "/shortcuts/employees.png",
+  "/shortcuts/expenses.png",
+  "/shortcuts/stats.png",
+  "/shortcuts/inventory.png",
+  "/shortcuts/customers.png",
+  "/shortcuts/search.png",
+  "/shortcuts/cloud_sync.png",
+  "/shortcuts/open_order.png",
 ];
 
 const OFFLINE_VITE_CLIENT_STUB = `
@@ -1600,10 +1615,46 @@ self.addEventListener("fetch", (event) => {
                   ],
                 }
               : {}),
-            shortcuts: baseShortcuts.map((s) => ({
-              ...s,
-              icons: [{ src: iconSrc, sizes: "192x192", type: "image/png" }],
-            })),
+            shortcuts: baseShortcuts.map((s) => {
+              const allowedActions = new Set([
+                "barcode",
+                "new_order",
+                "pos",
+                "quick_expense",
+                "quick_note",
+                "deliveries_today",
+                "calendar",
+                "employees",
+                "expenses",
+                "stats",
+                "inventory",
+                "customers",
+                "search",
+                "cloud_sync",
+                "open_order",
+              ]);
+              let mappedSrc = null;
+              try {
+                if (typeof s?.url === "string" && s.url.trim()) {
+                  const parsed = new URL(s.url, self.location.origin);
+                  const act = (parsed.searchParams.get("shortcut") || "").trim();
+                  if (allowedActions.has(act)) {
+                    mappedSrc = `/shortcuts/${act}.png`;
+                  }
+                }
+              } catch {}
+              const existingIconSrc =
+                Array.isArray(s?.icons) &&
+                typeof s.icons[0]?.src === "string" &&
+                s.icons[0].src.startsWith("/shortcuts/")
+                  ? s.icons[0].src
+                  : null;
+              const finalIconSrc = mappedSrc || existingIconSrc || iconSrc;
+              return {
+                ...s,
+                icons: [{ src: finalIconSrc, sizes: "192x192", type: "image/png" }],
+              };
+            }),
           };
           return new Response(JSON.stringify(modified, null, 2), {
             status: 200,

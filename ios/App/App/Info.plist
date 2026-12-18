@@ -156,7 +156,7 @@
 			<key>UIApplicationShortcutItemSubtitle</key>
 			<string>بيع مباشر وسريع</string>
 			<key>UIApplicationShortcutItemIconType</key>
-			<string>UIApplicationShortcutIconTypeCompose</string>
+			<string>UIApplicationShortcutIconTypeConfirmation</string>
 		</dict>
 		<dict>
 			<key>UIApplicationShortcutItemType</key>
@@ -166,7 +166,7 @@
 			<key>UIApplicationShortcutItemSubtitle</key>
 			<string>تسجيل مصروف سريع</string>
 			<key>UIApplicationShortcutItemIconType</key>
-			<string>UIApplicationShortcutIconTypeBookmark</string>
+			<string>UIApplicationShortcutIconTypeCompose</string>
 		</dict>
 	</array>
 </dict>

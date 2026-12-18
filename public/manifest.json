@@ -45,28 +45,28 @@
       "short_name": "باركود",
       "description": "فتح كاميرا الباركود والبحث الفوري عن الطلب أو الصنف",
       "url": "/?shortcut=barcode",
-      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/shortcuts/barcode.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "طلب جديد",
       "short_name": "جديد",
       "description": "إضافة طلب خياطة جديد",
       "url": "/?shortcut=new_order",
-      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/shortcuts/new_order.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "نقطة البيع",
       "short_name": "كاشير",
       "description": "بيع مباشر وسريع",
       "url": "/?shortcut=pos",
-      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/shortcuts/pos.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "مصروف سريع",
       "short_name": "مصروف",
       "description": "تسجيل مصروف سريع",
       "url": "/?shortcut=quick_expense",
-      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [{ "src": "/shortcuts/quick_expense.png", "sizes": "192x192", "type": "image/png" }]
     }
   ],
   "share_target": {

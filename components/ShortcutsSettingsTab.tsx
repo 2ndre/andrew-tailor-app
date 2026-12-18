@@ -1,18 +1,37 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BarChart3,
+  Calendar,
+  CalendarCheck2,
   Check,
+  CreditCard,
   Home,
   Keyboard,
   LayoutGrid,
   Loader2,
+  LucideIcon,
+  UploadCloud,
+  Lock,
   MessageCircle,
   Monitor,
+  Package,
+  PauseCircle,
+  Plus,
+  Receipt,
   RotateCcw,
+  Save,
   ScanLine,
   Search,
+  Settings,
+  ShoppingCart,
   Smartphone,
   Sparkles,
+  StickyNote,
+  UserCheck,
+  Users,
+  Wallet,
   X,
+  XCircle,
 } from "lucide-react";
 import { AppSettings } from "../types";
 import { useAppStore } from "../store/useAppStore";
@@ -77,6 +96,35 @@ const DEFAULT_LAUNCHER_SHORTCUT_IDS = [
   "deliveries_today",
   "quick_note",
 ];
+
+const ACTION_ICON_META: Record<
+  string,
+  { Icon: LucideIcon; iconClass: string; bgClass: string }
+> = {
+  barcode: { Icon: ScanLine, iconClass: "text-amber-400", bgClass: "bg-slate-900 border-amber-500/40" },
+  quick_expense: { Icon: Wallet, iconClass: "text-rose-400", bgClass: "bg-slate-900 border-rose-500/40" },
+  quick_note: { Icon: StickyNote, iconClass: "text-violet-400", bgClass: "bg-slate-900 border-violet-500/40" },
+  new_order: { Icon: Plus, iconClass: "text-emerald-400", bgClass: "bg-slate-900 border-emerald-500/40" },
+  pos: { Icon: ShoppingCart, iconClass: "text-sky-400", bgClass: "bg-slate-900 border-sky-500/40" },
+  deliveries_today: { Icon: CalendarCheck2, iconClass: "text-teal-400", bgClass: "bg-slate-900 border-teal-500/40" },
+  calendar: { Icon: Calendar, iconClass: "text-indigo-400", bgClass: "bg-slate-900 border-indigo-500/40" },
+  employees: { Icon: Users, iconClass: "text-purple-400", bgClass: "bg-slate-900 border-purple-500/40" },
+  expenses: { Icon: Receipt, iconClass: "text-orange-400", bgClass: "bg-slate-900 border-orange-500/40" },
+  stats: { Icon: BarChart3, iconClass: "text-cyan-400", bgClass: "bg-slate-900 border-cyan-500/40" },
+  inventory: { Icon: Package, iconClass: "text-green-400", bgClass: "bg-slate-900 border-green-500/40" },
+  customers: { Icon: UserCheck, iconClass: "text-blue-400", bgClass: "bg-slate-900 border-blue-500/40" },
+  search: { Icon: Search, iconClass: "text-amber-300", bgClass: "bg-slate-900 border-amber-400/40" },
+  cloud_sync: { Icon: UploadCloud, iconClass: "text-sky-400", bgClass: "bg-slate-900 border-sky-400/40" },
+  settings: { Icon: Settings, iconClass: "text-slate-300", bgClass: "bg-slate-900 border-slate-600/50" },
+  lock: { Icon: Lock, iconClass: "text-rose-400", bgClass: "bg-slate-900 border-rose-500/40" },
+  save: { Icon: Save, iconClass: "text-emerald-400", bgClass: "bg-slate-900 border-emerald-500/40" },
+  close: { Icon: XCircle, iconClass: "text-slate-300", bgClass: "bg-slate-900 border-slate-600/50" },
+  pos_pay: { Icon: CreditCard, iconClass: "text-emerald-400", bgClass: "bg-slate-900 border-emerald-500/40" },
+  pos_search: { Icon: Search, iconClass: "text-sky-400", bgClass: "bg-slate-900 border-sky-500/40" },
+  pos_scan: { Icon: ScanLine, iconClass: "text-amber-400", bgClass: "bg-slate-900 border-amber-500/40" },
+  pos_hold: { Icon: PauseCircle, iconClass: "text-orange-400", bgClass: "bg-slate-900 border-orange-500/40" },
+  pos_cancel: { Icon: XCircle, iconClass: "text-rose-400", bgClass: "bg-slate-900 border-rose-500/40" },
+};
 
 const ShortcutsSettingsTab: React.FC<ShortcutsSettingsTabProps> = ({
   formData,
@@ -386,20 +434,34 @@ const ShortcutsSettingsTab: React.FC<ShortcutsSettingsTabProps> = ({
                 key={item.id}
                 className="p-3.5 bg-white dark:bg-slate-800/80 flex flex-wrap items-center justify-between gap-3"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-slate-800 dark:text-white">
-                      {item.shortLabel}
-                    </span>
-                    {isPinnedCore && (
-                      <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                        ثابت فوري
+                <div className="min-w-0 flex-1 flex items-center gap-3">
+                  {(() => {
+                    const meta = ACTION_ICON_META[item.action] || ACTION_ICON_META.new_order;
+                    const IconComp = meta.Icon;
+                    return (
+                      <div
+                        className={`w-10 h-10 rounded-full border shrink-0 flex items-center justify-center shadow-sm ${meta.bgClass}`}
+                        aria-hidden="true"
+                      >
+                        <IconComp size={19} className={meta.iconClass} />
+                      </div>
+                    );
+                  })()}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-slate-800 dark:text-white">
+                        {item.shortLabel}
                       </span>
-                    )}
+                      {isPinnedCore && (
+                        <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                          ثابت فوري
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {item.description}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {item.description}
-                  </p>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -534,8 +596,22 @@ const ShortcutsSettingsTab: React.FC<ShortcutsSettingsTabProps> = ({
                               : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                           }`}
                         >
-                          <div className="font-bold text-sm text-slate-700 dark:text-slate-200">
-                            {def.label}
+                          <div className="flex items-center gap-2.5">
+                            {(() => {
+                              const meta = ACTION_ICON_META[def.id] || ACTION_ICON_META.new_order;
+                              const IconComp = meta.Icon;
+                              return (
+                                <div
+                                  className={`w-8 h-8 rounded-full border shrink-0 flex items-center justify-center ${meta.bgClass}`}
+                                  aria-hidden="true"
+                                >
+                                  <IconComp size={15} className={meta.iconClass} />
+                                </div>
+                              );
+                            })()}
+                            <span className="font-bold text-sm text-slate-700 dark:text-slate-200">
+                              {def.label}
+                            </span>
                           </div>
 
                           <div className="flex items-center gap-2">

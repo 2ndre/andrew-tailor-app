@@ -162,9 +162,19 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             switch action {
             case "new_order": iconType = .add
             case "barcode": iconType = .capturePhoto
-            case "pos": iconType = .compose
-            case "quick_expense": iconType = .bookmark
+            case "pos": iconType = .confirmation
+            case "quick_expense": iconType = .compose
+            case "quick_note": iconType = .bookmark
+            case "deliveries_today": iconType = .taskCompleted
+            case "calendar": iconType = .date
+            case "employees": iconType = .contact
+            case "expenses": iconType = .time
+            case "stats": iconType = .favorite
+            case "inventory": iconType = .home
+            case "customers": iconType = .contact
             case "search": iconType = .search
+            case "cloud_sync": iconType = .cloud
+            case "open_order": iconType = .update
             default: iconType = .task
             }
             var userInfo: [String: NSSecureCoding] = ["action": action as NSString]

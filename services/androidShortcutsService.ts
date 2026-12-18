@@ -14,8 +14,35 @@ export interface AndroidShortcutDefinition {
   shortLabel: string;
   longLabel: string;
   description: string;
+  iconPath: string;
   supportsZeroWebView?: boolean;
 }
+
+const KNOWN_SHORTCUT_ICON_ACTIONS = new Set([
+  "barcode",
+  "new_order",
+  "pos",
+  "quick_expense",
+  "quick_note",
+  "deliveries_today",
+  "calendar",
+  "employees",
+  "expenses",
+  "stats",
+  "inventory",
+  "customers",
+  "search",
+  "cloud_sync",
+  "open_order",
+]);
+
+export const getShortcutIconPath = (action: string): string => {
+  const safeAction = String(action || "").trim();
+  if (KNOWN_SHORTCUT_ICON_ACTIONS.has(safeAction)) {
+    return `/shortcuts/${safeAction}.png`;
+  }
+  return "/shortcuts/new_order.png";
+};
 
 export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
   {
@@ -24,6 +51,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "مسح باركود",
     longLabel: "مسح باركود بالكاميرا فوراً",
     description: "يفتح الكاميرا مباشرة قبل تحميل التطبيق ويوجهك للطلب أو الصنف",
+    iconPath: "/shortcuts/barcode.png",
     supportsZeroWebView: true,
   },
   {
@@ -32,6 +60,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "مصروف سريع",
     longLabel: "تسجيل مصروف سريع",
     description: "نافذة مصغرة عائمة لتسجيل المصروف في ثوانٍ بدون فتح النظام",
+    iconPath: "/shortcuts/quick_expense.png",
     supportsZeroWebView: true,
   },
   {
@@ -40,6 +69,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "ملاحظة سريعة",
     longLabel: "إضافة ملاحظة أو تذكير سريع",
     description: "نافذة عائمة لتدوين ملاحظة أو مقاس سريع فوراً",
+    iconPath: "/shortcuts/quick_note.png",
     supportsZeroWebView: true,
   },
   {
@@ -48,6 +78,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "طلب جديد",
     longLabel: "إضافة طلب تفصيل جديد",
     description: "يفتح شاشة إضافة طلب خياطة جديد فوراً",
+    iconPath: "/shortcuts/new_order.png",
   },
   {
     id: "pos",
@@ -55,6 +86,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "كاشير",
     longLabel: "نقطة بيع سريعة",
     description: "يفتح شاشة البيع السريع والكاشير مباشرة",
+    iconPath: "/shortcuts/pos.png",
   },
   {
     id: "deliveries_today",
@@ -62,6 +94,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "تسليمات اليوم",
     longLabel: "الطلبات المستحقة أو الجاهزة اليوم",
     description: "يعرض تسليمات اليوم والطلبات الجاهزة بنقرة واحدة",
+    iconPath: "/shortcuts/deliveries_today.png",
   },
   {
     id: "calendar",
@@ -69,6 +102,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "تقويم العمل",
     longLabel: "فتح تقويم المواعيد والتسليمات",
     description: "يفتح التقويم الشهري والأسبوعي لإدارة مواعيد التسليم والورشة",
+    iconPath: "/shortcuts/calendar.png",
   },
   {
     id: "employees",
@@ -76,6 +110,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "الموظفين",
     longLabel: "إدارة الموظفين والرواتب والحضور",
     description: "يفتح ملفات فريق العمل والرواتب وسجل الحضور والإنتاجية",
+    iconPath: "/shortcuts/employees.png",
   },
   {
     id: "expenses",
@@ -83,6 +118,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "المصروفات",
     longLabel: "إدارة المصروفات وحركة الخزينة",
     description: "يفتح سجل المصروفات اليومية والفواتير وحساب الدفع",
+    iconPath: "/shortcuts/expenses.png",
   },
   {
     id: "stats",
@@ -90,6 +126,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "التقارير",
     longLabel: "مركز التقارير الموحد والأرباح",
     description: "يفتح التحليلات المالية والتشغيلية وكشوف الخزينة",
+    iconPath: "/shortcuts/stats.png",
   },
   {
     id: "inventory",
@@ -97,6 +134,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "المخزون",
     longLabel: "عرض وإدارة المخزون",
     description: "يفتح قائمة الأقمشة والإكسسوارات والمخزون",
+    iconPath: "/shortcuts/inventory.png",
   },
   {
     id: "customers",
@@ -104,6 +142,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "العملاء",
     longLabel: "سجل العملاء والمقاسات",
     description: "يفتح قاعدة بيانات العملاء وحساباتهم",
+    iconPath: "/shortcuts/customers.png",
   },
   {
     id: "search",
@@ -111,6 +150,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "بحث في النظام",
     longLabel: "بحث سريع عن طلب أو عميل",
     description: "يركز مباشرة على شريط البحث الرئيسي",
+    iconPath: "/shortcuts/search.png",
   },
   {
     id: "cloud_sync",
@@ -118,6 +158,7 @@ export const ANDROID_SHORTCUT_CATALOG: AndroidShortcutDefinition[] = [
     shortLabel: "نسخ احتياطي",
     longLabel: "مزامنة سحابية فورية",
     description: "يرفع نسخة احتياطية فورية إلى جوجل درايف",
+    iconPath: "/shortcuts/cloud_sync.png",
   },
 ];
 
@@ -357,6 +398,7 @@ async function saveCustomPwaShortcutsToIdb(shortcuts: Array<{
   short_name: string;
   description: string;
   url: string;
+  icons: Array<{ src: string; sizes: string; type: string }>;
 }>): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   try {
@@ -409,7 +451,7 @@ export const pinAndroidShortcutToHomeScreen = async (
         action: def.action,
         shortLabel: def.shortLabel,
         longLabel: def.longLabel,
-        useCustomLogo: true,
+        useCustomLogo: false,
       });
       if (res?.pinned) {
         return {
@@ -443,9 +485,23 @@ export const pinAndroidShortcutToHomeScreen = async (
     if (ipc) {
       try {
         const iconBase64 = getNotificationBrandDataUrl() || undefined;
+        let functionalIconBase64: string | undefined;
+        try {
+          const iconRes = await fetch(def.iconPath);
+          if (iconRes.ok) {
+            const blob = await iconRes.blob();
+            functionalIconBase64 = await new Promise<string | undefined>((resolve) => {
+              const reader = new FileReader();
+              reader.onloadend = () =>
+                resolve(typeof reader.result === "string" ? reader.result : undefined);
+              reader.onerror = () => resolve(undefined);
+              reader.readAsDataURL(blob);
+            });
+          }
+        } catch {}
         const res = await ipc.invoke("create-desktop-shortcut", {
           appName: def.shortLabel,
-          iconBase64,
+          iconBase64: functionalIconBase64 || iconBase64,
           shortcutAction: def.action,
         });
         if (res?.success && !res?.unsupportedDesktopShortcut) {
@@ -493,6 +549,13 @@ export const pinAndroidShortcutToHomeScreen = async (
         short_name: c.shortLabel,
         description: c.description,
         url: `/?shortcut=${encodeURIComponent(c.action)}`,
+        icons: [
+          {
+            src: c.iconPath || getShortcutIconPath(c.action),
+            sizes: "192x192",
+            type: "image/png",
+          },
+        ],
       }));
 
     await saveCustomPwaShortcutsToIdb(manifestShortcuts);

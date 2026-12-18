@@ -70,6 +70,21 @@ const collectOfflineAssetsToCache = async (): Promise<string[]> => {
     "/pwa-512x512.png",
     "/pwa-maskable-192x192.png",
     "/pwa-maskable-512x512.png",
+    "/shortcuts/barcode.png",
+    "/shortcuts/new_order.png",
+    "/shortcuts/pos.png",
+    "/shortcuts/quick_expense.png",
+    "/shortcuts/quick_note.png",
+    "/shortcuts/deliveries_today.png",
+    "/shortcuts/calendar.png",
+    "/shortcuts/employees.png",
+    "/shortcuts/expenses.png",
+    "/shortcuts/stats.png",
+    "/shortcuts/inventory.png",
+    "/shortcuts/customers.png",
+    "/shortcuts/search.png",
+    "/shortcuts/cloud_sync.png",
+    "/shortcuts/open_order.png",
   ]);
   try {
     document

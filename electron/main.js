@@ -2241,7 +2241,11 @@ ipcMain.handle("set-app-icon", async (_event, payload = {}) => {
 // 3c. Create or Update Windows Desktop Shortcut (.lnk) with Custom Icon
 ipcMain.handle("create-desktop-shortcut", async (_event, { appName, iconBase64, shortcutAction, splashBgColor } = {}) => {
   try {
-    if (iconBase64 !== undefined || splashBgColor) {
+    const safeAction =
+      shortcutAction && typeof shortcutAction === "string"
+        ? shortcutAction.trim().replace(/[^a-zA-Z0-9_-]/g, "")
+        : "";
+    if (!safeAction && (iconBase64 !== undefined || splashBgColor)) {
       await applyCustomElectronLogo({ iconBase64, appName, splashBgColor });
     }
     const cleanName = (String(appName || "").trim() || "أندرو").replace(/[<>:"/\\|?*]/g, "_");
@@ -2250,13 +2254,26 @@ ipcMain.handle("create-desktop-shortcut", async (_event, { appName, iconBase64, 
     }
     const desktopDir = app.getPath("desktop");
     const shortcutPath = path.join(desktopDir, `${cleanName}.lnk`);
-    const iconPath = resolveIconPath();
-    const baseArgs = app.isPackaged ? [] : [getDevAppArg()];
-    if (shortcutAction && typeof shortcutAction === "string") {
-      const safeAction = shortcutAction.trim().replace(/[^a-zA-Z0-9_-]/g, "");
-      if (safeAction) {
-        baseArgs.push(`--shortcut=${safeAction}`);
+    let iconPath = resolveIconPath();
+    if (safeAction && typeof iconBase64 === "string" && iconBase64.startsWith("data:image/")) {
+      try {
+        const { nativeImage } = await import("electron");
+        const img = nativeImage.createFromDataURL(iconBase64);
+        if (!img.isEmpty()) {
+          const resized = img.resize({ width: 256, height: 256, quality: "best" });
+          const scIconDir = path.join(app.getPath("userData"), "shortcut-icons");
+          if (!fs.existsSync(scIconDir)) fs.mkdirSync(scIconDir, { recursive: true });
+          const scIconPath = path.join(scIconDir, `${safeAction}.ico`);
+          fs.writeFileSync(scIconPath, createPngIcoBuffer(resized.toPNG()));
+          iconPath = scIconPath;
+        }
+      } catch (scIconErr) {
+        console.warn("Shortcut icon write notice:", scIconErr);
       }
+    }
+    const baseArgs = app.isPackaged ? [] : [getDevAppArg()];
+    if (safeAction) {
+      baseArgs.push(`--shortcut=${safeAction}`);
     }
     const ok = shell.writeShortcutLink(shortcutPath, "create", {
       target: process.execPath,

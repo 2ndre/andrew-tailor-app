@@ -2065,23 +2065,29 @@ public class BackgroundNotificationPlugin extends Plugin {
                     iconRes = R.drawable.ic_shortcut_inventory;
                     break;
                 case "stats":
-                    iconRes = R.drawable.ic_shortcut_inventory;
+                    iconRes = R.drawable.ic_shortcut_stats;
                     break;
                 case "expenses":
-                    iconRes = R.drawable.ic_shortcut_expense;
+                    iconRes = R.drawable.ic_shortcut_expenses;
                     break;
                 case "search":
                     iconRes = R.drawable.ic_shortcut_search;
                     break;
                 case "deliveries_today":
-                case "calendar":
                     iconRes = R.drawable.ic_shortcut_deliveries;
                     break;
+                case "calendar":
+                    iconRes = R.drawable.ic_shortcut_calendar;
+                    break;
                 case "customers":
+                    iconRes = R.drawable.ic_shortcut_customer;
+                    break;
                 case "employees":
+                    iconRes = R.drawable.ic_shortcut_employees;
+                    break;
                 case "last_order":
                 case "open_order":
-                    iconRes = R.drawable.ic_shortcut_customer;
+                    iconRes = R.drawable.ic_shortcut_open_order;
                     break;
                 case "cloud_sync":
                     iconRes = R.drawable.ic_shortcut_sync;
