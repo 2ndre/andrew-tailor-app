@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">أندرو</string>
+    <string name="title_activity_main">أندرو</string>
+    <string name="package_name">com.andrew.tailorapp</string>
+    <string name="custom_url_scheme">com.andrew.tailorapp</string>
+
+    <!-- Google OAuth Web Client ID for Capacitor Google Auth Plugin -->
+    <string name="server_client_id">1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com</string>
+
+    <!-- Static & Dynamic Android Shortcuts -->
+    <string name="shortcut_barcode_short">مسح باركود</string>
+    <string name="shortcut_barcode_long">مسح باركود بالكاميرا فوراً</string>
+    <string name="shortcut_expense_short">مصروف سريع</string>
+    <string name="shortcut_expense_long">تسجيل مصروف سريع</string>
+    <string name="shortcut_new_order_short">طلب جديد</string>
+    <string name="shortcut_new_order_long">إضافة طلب جديد</string>
+    <string name="shortcut_pos_short">كاشير</string>
+    <string name="shortcut_pos_long">نقطة بيع سريعة</string>
+    <string name="shortcut_search_short">بحث</string>
+    <string name="shortcut_search_long">بحث في النظام</string>
+    <string name="shortcut_inv_short">المخزون</string>
+    <string name="shortcut_inv_long">عرض المخزون</string>
+
+    <!-- Quick Settings Tile & Home Screen Widget -->
+    <string name="tile_barcode_label">مسح باركود أندرو</string>
+    <string name="widget_description">عرض تسليمات اليوم والطلبات المستعجلة مع أزرار الوصول السريع لأندرو</string>
+</resources>

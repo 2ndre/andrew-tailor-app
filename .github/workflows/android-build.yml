@@ -1,0 +1,152 @@
+name: Build Android APK & OTA Package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'build-android-*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Build Web App
+        run: npm run build
+
+      - name: Copy Assets to Capacitor Android
+        run: npx cap copy android
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Clear local SDK override & grant execute permission
+        run: |
+          rm -f android/local.properties
+          chmod +x android/gradlew
+
+      - name: Build Android APK (Signed Release or Debug Fallback)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "Building Signed Release APK..."
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/andrew-release.keystore
+            export ANDROID_KEYSTORE_PATH=/tmp/andrew-release.keystore
+            cd android
+            ./gradlew assembleRelease --no-daemon
+            echo "APK_SRC=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "APK_SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "No Release Keystore secret configured; building Debug APK..."
+            cd android
+            ./gradlew assembleDebug --no-daemon
+            echo "APK_SRC=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "APK_SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Prepare Clean APK & Drive OTA Zip
+        shell: bash
+        run: |
+          rm -f /tmp/andrew-release.keystore
+          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.1')")
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
+          mkdir -p build_out
+          APK_OUT_NAME="Andrew-Tailor-v${APP_VER}.apk"
+          if [ "${APK_SIGNED:-false}" = "true" ]; then
+            APK_OUT_NAME="Andrew-Tailor-v${APP_VER}-Signed.apk"
+          fi
+          cp "${APK_SRC:-android/app/build/outputs/apk/debug/app-debug.apk}" "build_out/${APK_OUT_NAME}"
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+            const { zipSync, strToU8 } = require("fflate");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const distDir = path.resolve("dist");
+            const zipMap = {};
+            let rawBytes = 0;
+            function walk(dir) {
+              for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, e.name);
+                const rel = path.relative(distDir, full).replace(/\\/g, "/");
+                if (e.isDirectory()) walk(full);
+                else if (e.isFile() && !rel.endsWith(".map") && !rel.endsWith(".wasm") && (!rel.startsWith("assets/aistudio/") || rel.endsWith("/1024__55_cc0518bd.png"))) {
+                  const buf = fs.readFileSync(full);
+                  zipMap[rel] = new Uint8Array(buf);
+                  rawBytes += buf.byteLength;
+                }
+              }
+            }
+            walk(distDir);
+            const compressed = zipSync(zipMap, { level: 6 });
+            const checksum = crypto.createHash("sha256").update(compressed).digest("hex").slice(0, 16);
+            const publishedAt = new Date().toISOString();
+            const meta = {
+              schemaVersion: 1,
+              appVersion: pkg.version || "3.2.1",
+              buildId: `${pkg.version || "3.2.1"}+${publishedAt.replace(/[-:T.Z]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`,
+              publishedAt,
+              releaseNotes: "تحديث تلقائي مبني من السحابة",
+              filesCount: Object.keys(zipMap).length,
+              rawBytes,
+              packageSizeBytes: compressed.byteLength,
+              checksum,
+              includesWasm: false,
+              targetPlatforms: ["web", "windows", "android", "ios"]
+            };
+            const metaJson = JSON.stringify(meta, null, 2);
+            zipMap["andrew-ota-meta.json"] = strToU8(metaJson);
+            fs.writeFileSync("build_out/Andrew_App_Update_Meta.json", metaJson, "utf8");
+            fs.writeFileSync("build_out/Andrew_App_Update_Package.zip", Buffer.from(zipSync(zipMap, { level: 6 })));
+          '
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Andrew-Tailor-App-APK
+          path: build_out/*.apk
+          if-no-files-found: error
+
+      - name: Upload Drive OTA Package Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Andrew-Drive-OTA-Update-ZIP
+          path: build_out/Andrew_App_Update_Package.zip
+          if-no-files-found: warn
+
+      - name: Publish Direct APK to GitHub Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${APP_VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --clobber
+          else
+            gh release create "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --title "Andrew Tailor $TAG" --notes "إصدار أندرويد APK وحزمة التحديث السحابي" --latest
+          fi

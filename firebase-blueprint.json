@@ -1,0 +1,77 @@
+{
+  "entities": {
+    "Order": {
+      "title": "Sewing Order",
+      "description": "Represents a tailor order from a customer",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "phone": { "type": "string" },
+        "receivedDate": { "type": "string" },
+        "deliveryDate": { "type": "string" },
+        "status": { "type": "string" },
+        "price": { "type": "string" },
+        "isUrgent": { "type": "boolean" },
+        "lastModified": { "type": "string" }
+      },
+      "required": ["id", "customerName", "status", "price"]
+    },
+    "Note": {
+      "title": "System Note",
+      "description": "Sticky note or checklist item",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "lastModified": { "type": "string" }
+      },
+      "required": ["id", "title"]
+    },
+    "Customer": {
+      "title": "Customer profile",
+      "description": "Customer contact info and metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "lastModified": { "type": "string" }
+      },
+      "required": ["id", "name"]
+    },
+    "InventoryItem": {
+      "title": "Inventory Item",
+      "description": "Stock of fabric, accessories or general shop materials",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "sellingPrice": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "lastModified": { "type": "string" }
+      },
+      "required": ["id", "name"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Customer tailor orders and sizes"
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": "Note",
+      "description": "Shop personal notes and audio logs"
+    },
+    "/users/{userId}/customers/{customerId}": {
+      "schema": "Customer",
+      "description": "Customer address, history and names list"
+    },
+    "/users/{userId}/inventory/{inventoryId}": {
+      "schema": "InventoryItem",
+      "description": "Raw fabric and tailors material catalog"
+    }
+  }
+}

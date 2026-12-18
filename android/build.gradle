@@ -1,0 +1,46 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+    apply from: "variables.gradle"
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath "com.android.tools.build:gradle:8.5.2"
+        classpath "com.google.gms:google-services:4.4.2"
+    }
+}
+
+apply from: "variables.gradle"
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+tasks.register("clean", Delete) {
+    delete rootProject.layout.buildDirectory
+}
+
+gradle.projectsEvaluated {
+    rootProject.allprojects { prj ->
+        try {
+            def nullKeys = []
+            prj.ext.properties.each { k, v ->
+                if (v == null) {
+                    nullKeys.add(k)
+                }
+            }
+            nullKeys.each { k ->
+                if (k == "capacitorVersion") {
+                    prj.ext.set(k, "6.0.0")
+                } else {
+                    prj.ext.set(k, "")
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+}

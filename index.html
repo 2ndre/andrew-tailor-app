@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <!-- Early Global Error Catcher & Self-Healing App Reset System -->
+    <script>
+      (function() {
+        window.clearAllAppDataAndReload = function() {
+          try {
+            localStorage.clear();
+            sessionStorage.clear();
+          } catch(e) {}
+          if (navigator.serviceWorker) {
+            navigator.serviceWorker.getRegistrations().then(function(registrations) {
+              for (var i = 0; i < registrations.length; i++) {
+                registrations[i].unregister();
+              }
+            }).catch(function() {});
+          }
+          if (window.caches) {
+            caches.keys().then(function(keys) {
+              keys.forEach(function(key) {
+                caches.delete(key);
+              });
+            }).catch(function() {});
+          }
+          setTimeout(function() {
+            window.location.reload();
+          }, 400);
+        };
+
+        window.resetSwCachesAndReload = function() {
+          if (!navigator.onLine) {
+            // Offline safety: Never delete caches or unregister SW when offline
+            window.location.reload();
+            return;
+          }
+          var tasks = [];
+          if (navigator.serviceWorker) {
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function(regs) {
+              return Promise.all(regs.map(function(r) { return r.update(); }));
+            }).catch(function() {}));
+          }
+          Promise.all(tasks).finally(function() {
+            window.location.reload();
+          });
+        };
+
+
+        function showError(msg, details) {
+          var errDiv = document.getElementById('error-screen');
+          if (!errDiv) {
+            errDiv = document.createElement('div');
+            errDiv.id = 'error-screen';
+            errDiv.style.cssText = "font-family: 'Cairo', sans-serif, system-ui; background: #0f172a; color: white; padding: 25px; position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 9999999; overflow-y: auto; direction: rtl; text-align: right;";
+            errDiv.innerHTML = '<h2 style="color: #ef4444; margin-top: 0; font-weight: 900; font-size: 20px;">⚠️ عذراً، حدث خطأ أثناء تشغيل تطبيق أندرو</h2>' +
+              '<p style="color: #94a3b8; font-size: 13px; line-height: 1.6;">لقد واجه المتصفح خطأً يمنع تحميل أو تشغيل الصفحة. يرجى تصوير هذه الشاشة ومشاركتها معنا لحل المشكلة فوراً:</p>' +
+              '<pre id="error-details" style="background: #1e293b; padding: 15px; border: 1px solid #334155; border-radius: 12px; color: #f87171; overflow-x: auto; white-space: pre-wrap; font-size: 11px; font-family: monospace; direction: ltr; text-align: left; margin: 15px 0;"></pre>' +
+              '<button onclick="window.clearAllAppDataAndReload()" style="background: #ef4444; color: white; border: none; padding: 12px 24px; border-radius: 12px; font-weight: bold; font-size: 14px; cursor: pointer; width: 100%; transition: background 0.2s;">إعادة تعيين بيانات التطبيق والتشغيل مجدداً</button>';
+            if (document.body) {
+              document.body.appendChild(errDiv);
+            } else if (document.documentElement) {
+              document.documentElement.appendChild(errDiv);
+            }
+          }
+          var errorDetails = document.getElementById('error-details');
+          if (errorDetails) {
+            errorDetails.innerText = msg + '\n\n' + (details || '');
+          }
+        }
+
+        window.addEventListener('error', function(event) {
+          var src = String((event && event.filename) || '');
+          var msg = String((event && event.message) || '');
+          // Ignore non-fatal third-party script, generic offline script load, or offline HMR errors
+          if (
+            msg === 'Script error.' ||
+            src.indexOf('accounts.google.com') !== -1 ||
+            src.indexOf('fonts.googleapis.com') !== -1 ||
+            src.indexOf('googletagmanager') !== -1
+          ) {
+            return;
+          }
+          showError('Error: ' + event.message + '\nSource: ' + event.filename + '\nLine: ' + event.lineno + ':' + event.colno, event.error ? event.error.stack : '');
+        });
+        window.addEventListener('unhandledrejection', function(event) {
+          var reasonStr = event && event.reason ? String(event.reason.message || event.reason) : '';
+          // Ignore non-fatal Vite HMR WebSocket, offline network fetch, or WakeLock/SW rejections
+          if (
+            reasonStr.indexOf('WebSocket') !== -1 ||
+            reasonStr.indexOf('vite') !== -1 ||
+            reasonStr.indexOf('Failed to fetch') !== -1 ||
+            reasonStr.indexOf('Load failed') !== -1 ||
+            reasonStr.indexOf('NetworkError') !== -1 ||
+            reasonStr.indexOf('Wake Lock') !== -1 ||
+            reasonStr.indexOf('wakeLock') !== -1
+          ) {
+            event.preventDefault && event.preventDefault();
+            return;
+          }
+          showError('Promise Unhandled Rejection', event.reason ? (event.reason.stack || event.reason) : 'Unknown Reason');
+        });
+
+        // Early Service Worker refresh when online in web browsers
+        var isHttpOrigin = window.location && /^https?:$/i.test(window.location.protocol);
+        var isNativeWrapper = Boolean(
+          (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ||
+          window.electron ||
+          (window.process && window.process.versions && window.process.versions.electron)
+        );
+        if (isHttpOrigin && !isNativeWrapper && 'serviceWorker' in navigator && navigator.onLine) {
+          try {
+            navigator.serviceWorker.getRegistrations().then(function(regs) {
+              regs.forEach(function(r) { r.update().catch(function() {}); });
+            }).catch(function() {});
+          } catch(e) {}
+        }
+
+        var hasSeenBootIntro = false;
+        try {
+          hasSeenBootIntro =
+            localStorage.getItem('andrew_boot_intro_seen') === 'true' ||
+            localStorage.getItem('hasVisitedBefore') === 'true';
+        } catch(e) {}
+
+        // Initialize Theme Setup safely
+        try {
+          var settingsStr = localStorage.getItem('andrew_tailor_settings');
+          var parsed = settingsStr ? JSON.parse(settingsStr) : {};
+          var theme = parsed.theme || 'light';
+          var isDark = false;
+          if (theme === 'dark') {
+            isDark = true;
+          } else if (theme === 'system') {
+            isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          }
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+
+          if (hasSeenBootIntro) {
+            document.documentElement.classList.add('andrew-skip-boot');
+            var savedSplashBg = localStorage.getItem('andrew_splash_bg_color') || (parsed && parsed.splashBgColor) || '';
+            document.documentElement.style.backgroundColor = savedSplashBg || (isDark ? '#0f172a' : '#f8fafc');
+          }
+        } catch(e) {
+          console.warn("Head theme setup error", e);
+        }
+
+        setTimeout(function() {
+          if (window.__andrewAppMounted) return;
+          document.documentElement.classList.remove('andrew-skip-boot');
+          if (hasSeenBootIntro) {
+            var descArEl = document.getElementById('boot-splash-desc-ar');
+            var descEnEl = document.getElementById('boot-splash-desc-en');
+            var navEl = document.getElementById('boot-splash-nav');
+            if (descArEl) descArEl.style.display = 'none';
+            if (descEnEl) descEnEl.style.display = 'none';
+            if (navEl) navEl.style.display = 'none';
+          }
+          var fallbackMsg = document.getElementById('boot-fallback-msg');
+          var fallbackBtn = document.getElementById('boot-fallback-btn');
+          if (fallbackMsg) {
+            fallbackMsg.textContent = navigator.onLine
+              ? 'جاري إعداد وتشغيل التطبيق... اضغط أدناه لإعادة تنشيط الصفحة.'
+              : 'التطبيق يعمل في وضع عدم الاتصال. اضغط أدناه إذا استغرق التحميل وقتاً طويلاً.';
+          }
+          if (fallbackBtn) {
+            fallbackBtn.style.display = 'inline-block';
+          }
+        }, 16000);
+      })();
+    </script>
+    <style id="andrew-skip-boot-style">
+      html.andrew-skip-boot #app-boot-fallback {
+        display: none !important;
+      }
+    </style>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/pwa-512x512.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    
+    <!-- PWA Settings -->
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="أندرو">
+    <meta name="format-detection" content="telephone=no">
+    <script>
+      // Early capture of beforeinstallprompt & appinstalled so browser install UI works reliably
+      (function() {
+        var isNativeShell = Boolean(
+          (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ||
+          window.electron ||
+          (window.process && window.process.versions && window.process.versions.electron)
+        );
+        if (isNativeShell) return;
+
+        window.addEventListener('beforeinstallprompt', function(e) {
+          e.preventDefault();
+          window.__pwaInstallPrompt = e;
+          window.__pwaIsInstalled = false;
+          window.dispatchEvent(new CustomEvent('pwa-prompt-available', { detail: e }));
+        });
+        window.addEventListener('appinstalled', function() {
+          window.__pwaInstallPrompt = null;
+          window.__pwaIsInstalled = true;
+          window.dispatchEvent(new CustomEvent('pwa-app-installed'));
+        });
+      })();
+    </script>
+    <link rel="manifest" href="/manifest.json">
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+
+    <!-- Google Search Console Site Verification -->
+    <meta name="google-site-verification" content="dXaRRckqq3Q47uzP7R8B_ZTFQxusMLqvP9s2gh-ZTQs" />
+    <meta name="google-site-verification" content="google2ee4403131bac1ab" />
+    <meta name="google-site-verification" content="2ee4403131bac1ab" />
+
+    <!-- Match App Name Exactly for Google OAuth Verification -->
+    <title>أندرو</title>
+    <meta name="application-name" content="أندرو">
+    <meta name="description" content="أندرو (Andrew) — نظام شامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس، تسجيل مقاسات العملاء، متابعة الطلبات والمخزون والمبيعات، مع نسخ احتياطي سحابي اختياري عبر Google Drive.">
+
+    <!-- Open Graph Tags -->
+    <meta property="og:title" content="أندرو" />
+    <meta property="og:description" content="أندرو (Andrew) — نظام شامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس، تسجيل مقاسات العملاء، متابعة الطلبات والمخزون والمبيعات، مع نسخ احتياطي سحابي اختياري عبر Google Drive." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="أندرو" />
+
+    <!-- Structured Data for Branding Verification -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "أندرو",
+      "alternateName": "Andrew",
+      "description": "نظام سحابي متكامل لإدارة مشاغل الخياطة وتفصيل الملابس. يتيح تسجيل مقاسات العملاء، تتبع الطلبات، والمزامنة السحابية الاختيارية عبر Google Drive.",
+      "applicationCategory": "BusinessApplication",
+      "operatingSystem": "Web, Android, iOS, Windows"
+    }
+    </script>
+    
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&family=Almarai:wght@400;700;800&family=Amiri:wght@400;700&family=Cairo:wght@200;300;400;500;600;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet">
+
+
+    <!-- Electron Bridge -->
+    <script>
+      if (typeof require !== 'undefined') {
+        try {
+          window.electron = require('electron');
+          console.log('Electron APIs exposed successfully');
+        } catch (e) {
+          console.log('Not running in Electron or require failed');
+        }
+      }
+    </script>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+  <body>
+    <!-- Crawlable public overview for non-JS crawlers / initial document inspection -->
+    <noscript>
+      <main style="font-family: 'Cairo', system-ui, sans-serif; background-color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1.5rem; direction: rtl; text-align: center; color: #f8fafc;">
+        <div style="max-width: 640px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 1.5rem; padding: 2rem;">
+          <h1 style="font-size: 2.25rem; font-weight: 900; color: #f59e0b; margin: 0 0 0.75rem 0;">أندرو</h1>
+          <p style="color: #e2e8f0; font-size: 1rem; line-height: 1.75; margin: 0 0 1rem 0;">
+            نظام متكامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس. يعمل محلياً مباشرة دون الحاجة لتسجيل الدخول، مع دعم اختياري للنسخ الاحتياطي عبر Google Drive وإرسال الفواتير عبر Gmail.
+          </p>
+          <p dir="ltr" style="color: #cbd5e1; font-size: 0.9rem; line-height: 1.6; margin: 0 0 1.25rem 0;">
+            <strong>Andrew (أندرو)</strong> is a tailoring workshop management application for garment measurements, customer orders, inventory, POS billing, and optional Google Drive backup &amp; Gmail receipts. All core features work locally without login.
+          </p>
+          <nav style="display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem; font-size: 0.875rem; font-weight: 700;">
+            <a href="/privacy" style="color: #fbbf24; text-decoration: underline;">سياسة الخصوصية / Privacy Policy</a>
+            <a href="/terms" style="color: #e2e8f0; text-decoration: underline;">شروط الخدمة / Terms of Service</a>
+            <a href="/about" style="color: #e2e8f0; text-decoration: underline;">عن التطبيق / About</a>
+            <a href="mailto:ndrew7533@gmail.com" style="color: #94a3b8; text-decoration: underline;">ndrew7533@gmail.com</a>
+          </nav>
+        </div>
+      </main>
+    </noscript>
+
+    <div id="root">
+      <div id="app-boot-fallback" style="font-family: 'Cairo', system-ui, sans-serif; background-color: #0f172a; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 1.5rem; direction: rtl; text-align: center; color: #f8fafc;">
+        <div id="boot-splash-logo-wrap" style="width: 112px; height: 112px; margin-bottom: 16px; display: flex; align-items: center; justify-content: center; border-radius: 24px; overflow: hidden;">
+          <div id="boot-splash-logo" aria-label="أندرو" style="width: 100%; height: 100%; background: linear-gradient(to right, #fbbf24, #fde047, #f59e0b); -webkit-mask-image: url('/logo.png'); mask-image: url('/logo.png'); -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center;"></div>
+        </div>
+        <h1 id="boot-splash-title" style="font-size: 1.75rem; font-weight: 900; color: #f59e0b; margin: 0 0 8px 0;">أندرو</h1>
+        <p id="boot-splash-desc-ar" style="font-size: 0.92rem; color: #e2e8f0; max-width: 560px; line-height: 1.7; margin: 0 0 8px 0;">
+          نظام إدارة مشاغل الخياطة وتفصيل الملابس — إدارة المقاسات، الطلبات، المخزون، المبيعات، والمزامنة السحابية الاختيارية عبر Google Drive.
+        </p>
+        <p id="boot-splash-desc-en" dir="ltr" style="font-size: 0.82rem; color: #94a3b8; max-width: 560px; line-height: 1.6; margin: 0 0 14px 0;">
+          Andrew (أندرو) Tailoring Workshop Management App — Manage customer measurements, orders, inventory, and optional Google Drive encrypted backups with no login required to explore.
+        </p>
+        <p id="boot-fallback-msg" style="font-size: 0.85rem; color: #cbd5e1; margin: 0 0 14px 0;">جاري تحميل التطبيق...</p>
+        <button id="boot-fallback-btn" onclick="if(window.resetSwCachesAndReload){window.resetSwCachesAndReload();}else{window.location.reload();}" style="display: none; background: #f59e0b; color: #0f172a; border: none; padding: 10px 22px; border-radius: 12px; font-weight: 800; font-size: 0.875rem; cursor: pointer; margin-bottom: 14px;">إعادة تحميل وتنشيط التطبيق</button>
+        <nav id="boot-splash-nav" aria-label="Legal and Application Info" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; font-size: 0.8rem; color: #94a3b8; margin-top: 8px;">
+          <a href="/privacy" style="color: #fbbf24; text-decoration: none; font-weight: 700;">سياسة الخصوصية · Privacy Policy</a>
+          <span aria-hidden="true">·</span>
+          <a href="/terms" style="color: #cbd5e1; text-decoration: none; font-weight: 700;">شروط الخدمة · Terms of Service</a>
+          <span aria-hidden="true">·</span>
+          <a href="/about" style="color: #cbd5e1; text-decoration: none; font-weight: 700;">عن التطبيق · About</a>
+        </nav>
+        <script>
+          (function() {
+            try {
+              var bootEl = document.getElementById('app-boot-fallback');
+              var wrapEl = document.getElementById('boot-splash-logo-wrap');
+              var maskEl = document.getElementById('boot-splash-logo');
+              var titleEl = document.getElementById('boot-splash-title');
+              var msgEl = document.getElementById('boot-fallback-msg');
+              var descAr = document.getElementById('boot-splash-desc-ar');
+              var cachedMask = localStorage.getItem('andrew_boot_logo_mask');
+              var settingsRaw = localStorage.getItem('andrew_tailor_settings');
+              var settingsObj = settingsRaw ? JSON.parse(settingsRaw) : null;
+              var splashBg = localStorage.getItem('andrew_splash_bg_color') || (settingsObj && settingsObj.splashBgColor) || '';
+              var logoBg = localStorage.getItem('andrew_logo_bg_color') || (settingsObj && settingsObj.logoBgColor) || 'transparent';
+              var logoMask = localStorage.getItem('andrew_logo_mask_color') || (settingsObj && settingsObj.logoMaskColor) || 'gold';
+              var maskMap = {
+                gold: 'linear-gradient(to right, #fbbf24, #fde047, #f59e0b)',
+                silver: 'linear-gradient(to right, #cbd5e1, #ffffff, #94a3b8)',
+                rose_gold: 'linear-gradient(to right, #fda4af, #fb7185, #e11d48)',
+                emerald: 'linear-gradient(to right, #34d399, #10b981, #059669)',
+                bronze: 'linear-gradient(to right, #f59e0b, #d97706, #92400e)',
+                royal_blue: 'linear-gradient(to right, #60a5fa, #3b82f6, #1d4ed8)',
+                white: '#ffffff',
+                black: '#000000'
+              };
+              if (splashBg && bootEl) {
+                bootEl.style.backgroundColor = splashBg;
+                var metaTheme = document.querySelector('meta[name=theme-color]');
+                if (metaTheme) metaTheme.setAttribute('content', splashBg);
+                var hex = splashBg.replace('#', '');
+                if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+                  var r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
+                  if ((0.299 * r + 0.587 * g + 0.114 * b) > 170) {
+                    bootEl.style.color = '#0f172a';
+                    if (descAr) descAr.style.color = '#334155';
+                    if (msgEl) msgEl.style.color = '#475569';
+                  }
+                }
+              }
+              if (wrapEl && logoBg && logoBg !== 'transparent') {
+                wrapEl.style.backgroundColor = logoBg;
+                wrapEl.style.padding = '12px';
+              }
+              if (maskEl) {
+                var resolvedBg = maskMap[logoMask] || (logoMask && (logoMask.indexOf('#') === 0 || logoMask.indexOf('rgb') === 0 || logoMask.indexOf('linear-gradient') === 0) ? logoMask : maskMap.gold);
+                maskEl.style.background = resolvedBg;
+                var maskSrc = cachedMask || (settingsObj && settingsObj.logo) || '';
+                if (maskSrc) {
+                  var cssUrl = 'url("' + maskSrc.replace(/"/g, '\\"') + '")';
+                  maskEl.style.webkitMaskImage = cssUrl;
+                  maskEl.style.maskImage = cssUrl;
+                }
+              }
+              if (titleEl && settingsObj && settingsObj.appName) {
+                titleEl.textContent = settingsObj.appName;
+              }
+            } catch (e) {}
+          })();
+        </script>
+      </div>
+    </div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>

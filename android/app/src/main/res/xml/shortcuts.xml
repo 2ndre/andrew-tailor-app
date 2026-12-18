@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 1. Instant Camera Barcode Scanner (launches native camera BEFORE loading main app) -->
+    <shortcut
+        android:shortcutId="scan_camera"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_barcode"
+        android:shortcutShortLabel="@string/shortcut_barcode_short"
+        android:shortcutLongLabel="@string/shortcut_barcode_long">
+        <intent
+            android:action="com.andrew.tailorapp.ACTION_INSTANT_BARCODE"
+            android:targetPackage="com.andrew.tailorapp"
+            android:targetClass="com.andrew.tailorapp.InstantBarcodeActivity" />
+    </shortcut>
+
+    <!-- 2. Instant Floating Quick Expense Dialog (without opening full app) -->
+    <shortcut
+        android:shortcutId="quick_expense"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_expense"
+        android:shortcutShortLabel="@string/shortcut_expense_short"
+        android:shortcutLongLabel="@string/shortcut_expense_long">
+        <intent
+            android:action="com.andrew.tailorapp.ACTION_QUICK_ENTRY"
+            android:targetPackage="com.andrew.tailorapp"
+            android:targetClass="com.andrew.tailorapp.QuickEntryActivity"
+            android:data="com.andrew.tailorapp://quick?mode=expense" />
+    </shortcut>
+</shortcuts>

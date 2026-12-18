@@ -1,0 +1,83 @@
+name: Build iOS App Archive (macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'build-ios-*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Build Web App
+        run: npm run build
+
+      - name: Prepare & Sync iOS Project
+        run: |
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          npx cap copy ios
+          cd ios/App && pod install --repo-update
+
+      - name: Build Unsigned iOS Archive
+        run: |
+          cd ios/App
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath ../../build/Andrew-Tailor.xcarchive \
+            archive \
+            IPHONEOS_DEPLOYMENT_TARGET=13.0 \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package IPA Payload
+        run: |
+          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.1')")
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
+          mkdir -p build/Payload
+          cp -R build/Andrew-Tailor.xcarchive/Products/Applications/*.app build/Payload/
+          cd build && zip -r "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa" Payload
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Andrew-Tailor-iOS-IPA
+          path: build/*.ipa
+          if-no-files-found: error
+
+      - name: Publish Direct IPA to GitHub Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${APP_VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/*.ipa --clobber
+          else
+            gh release create "$TAG" build/*.ipa --title "Andrew Tailor $TAG" --notes "ملف آيفون IPA" --latest
+          fi

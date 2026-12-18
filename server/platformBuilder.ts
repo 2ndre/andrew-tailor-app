@@ -1,0 +1,3501 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
+import crypto from "crypto";
+import { execFile } from "child_process";
+import { promisify } from "util";
+import { zipSync, unzipSync, strToU8 } from "fflate";
+import {
+  bumpAllPlatformVersions,
+  getMultiPlatformVersions,
+  MultiPlatformVersionSnapshot,
+  VersionBumpKind,
+} from "./versionManager.js";
+import {
+  AndroidKeystorePublicStatus,
+  getAndroidKeystoreStatus,
+  hasConfiguredAndroidKeystore,
+  syncAndroidKeystoreToGithub,
+} from "./androidKeystore.js";
+
+const execFileAsync = promisify(execFile);
+
+export type BuildTargetId =
+  | "web"
+  | "android_sync"
+  | "android_apk"
+  | "windows_exe"
+  | "ios_sync";
+
+export type DownloadPackageTargetId =
+  | "web_zip"
+  | "windows_zip"
+  | "android_zip"
+  | "ios_zip"
+  | "android_apk"
+  | "windows_exe"
+  | "full_source_zip";
+
+export type CloudBuildPlatformTarget =
+  | "android"
+  | "windows"
+  | "ios"
+  | "all"
+  | "sync_only";
+
+export interface CloudBuildStepInfo {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  number: number;
+}
+
+export interface CloudBuildRunInfo {
+  id: number;
+  name: string;
+  workflowPath: string;
+  status: string;
+  conclusion: string | null;
+  createdAt: string;
+  updatedAt: string;
+  htmlUrl: string;
+  steps?: CloudBuildStepInfo[];
+}
+
+export interface CloudBuildArtifactInfo {
+  id: number;
+  name: string;
+  sizeInBytes: number;
+  createdAt: string;
+  expiresAt: string;
+  workflowRunId: number | null;
+  expired: boolean;
+  platformKind: "android" | "windows" | "ios" | "ota" | "other";
+}
+
+export interface CloudReleaseAssetInfo {
+  id: number;
+  name: string;
+  sizeInBytes: number;
+  createdAt: string;
+  tagName: string;
+  browserDownloadUrl: string;
+  apiUrl: string;
+  platformKind: "android" | "windows" | "ios" | "ota" | "other";
+}
+
+export interface CloudBuildStatusResponse {
+  ok: boolean;
+  repoSlug: string;
+  repoUrl: string;
+  actionsUrl?: string;
+  releasesUrl?: string;
+  isPrivate: boolean;
+  actionsEnabled?: boolean;
+  actionsMayBeDisabled?: boolean;
+  accountFlagged?: boolean;
+  accountFlaggedReason?: string;
+  rateLimitLimit?: number | null;
+  publicProfile404?: boolean;
+  defaultBranch: string;
+  runs: CloudBuildRunInfo[];
+  artifacts: CloudBuildArtifactInfo[];
+  releaseAssets?: CloudReleaseAssetInfo[];
+  rateLimited?: boolean;
+  rateLimitMessage?: string;
+}
+
+export interface CloudSyncAndTriggerResponse {
+  ok: boolean;
+  repoSlug: string;
+  repoUrl: string;
+  createdRepo: boolean;
+  uploadedFiles: number;
+  skippedUnchanged: number;
+  totalFiles: number;
+  commitSha: string;
+  dispatchedWorkflow: string | null;
+  actionsUrl: string;
+  message: string;
+  versionSnapshot?: MultiPlatformVersionSnapshot;
+}
+
+export interface OtaUpdateMeta {
+  schemaVersion: 1;
+  appVersion: string;
+  buildId: string;
+  publishedAt: string;
+  releaseNotes: string;
+  filesCount: number;
+  rawBytes: number;
+  packageSizeBytes: number;
+  checksum: string;
+  includesWasm: boolean;
+  targetPlatforms: Array<"web" | "windows" | "android" | "ios">;
+}
+
+export interface BuildEnvironmentInfo {
+  platform: string;
+  arch: string;
+  nodeVersion: string;
+  appVersion: string;
+  distReady: boolean;
+  distFileCount: number;
+  distBuiltAt: string | null;
+  distCoreBytes: number;
+  hasElectronBuilder: boolean;
+  hasJava: boolean;
+  javaVersion: string | null;
+  hasAndroidSdk: boolean;
+  androidSdkPath: string | null;
+  hasGradleWrapper: boolean;
+  hasWine: boolean;
+  hasXcode: boolean;
+  hasIosDir: boolean;
+  hasServerCloudToken: boolean;
+  serverTokenMasked?: string;
+  serverGithubUsername?: string;
+  serverDefaultRepoSlug?: string;
+  activeBuildTarget: string | null;
+  versionSnapshot?: MultiPlatformVersionSnapshot;
+  androidKeystore?: AndroidKeystorePublicStatus;
+  artifacts: {
+    androidApkPath: string | null;
+    androidApkSize: number | null;
+    windowsExeName: string | null;
+    windowsExeSize: number | null;
+  };
+}
+
+export interface GithubOtaCheckResponse {
+  ok: boolean;
+  repoSlug: string;
+  repoUrl: string;
+  releasesUrl: string;
+  isPrivate: boolean;
+  latestVersion: string;
+  tagName: string;
+  publishedAt: string;
+  releaseNotes: string;
+  remoteMeta: OtaUpdateMeta | null;
+  otaReleaseAsset: CloudReleaseAssetInfo | null;
+  otaArtifact: CloudBuildArtifactInfo | null;
+  apkAsset: CloudReleaseAssetInfo | null;
+  exeAsset: CloudReleaseAssetInfo | null;
+  ipaAsset: CloudReleaseAssetInfo | null;
+  apkArtifact: CloudBuildArtifactInfo | null;
+  exeArtifact: CloudBuildArtifactInfo | null;
+  ipaArtifact: CloudBuildArtifactInfo | null;
+  rateLimited?: boolean;
+  message: string;
+}
+
+export interface BuildRunResult {
+  success: boolean;
+  target: BuildTargetId;
+  durationMs: number;
+  logs: string;
+  code?: string;
+  missingTools?: string[];
+  messageAr: string;
+  artifactUrl?: string;
+  versionSnapshot?: MultiPlatformVersionSnapshot;
+}
+
+let activeBuildTarget: BuildTargetId | null = null;
+
+function readPackageVersion(cwd: string): string {
+  try {
+    const pkgRaw = fs.readFileSync(path.join(cwd, "package.json"), "utf8");
+    const pkg = JSON.parse(pkgRaw);
+    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "3.2.1";
+  } catch {
+    return "3.2.1";
+  }
+}
+
+async function probeCommand(
+  cmd: string,
+  args: string[],
+  timeoutMs = 3500
+): Promise<{ ok: boolean; output: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync(cmd, args, {
+      timeout: timeoutMs,
+      windowsHide: true,
+    });
+    return {
+      ok: true,
+      output: `${stdout || ""}\n${stderr || ""}`.trim(),
+    };
+  } catch (err: any) {
+    if (err && typeof err.stderr === "string" && err.stderr.includes("version")) {
+      return { ok: true, output: err.stderr.trim() };
+    }
+    return { ok: false, output: "" };
+  }
+}
+
+function detectAndroidSdkPath(cwd: string): string | null {
+  const candidates = [
+    process.env.ANDROID_HOME,
+    process.env.ANDROID_SDK_ROOT,
+    process.env.HOME ? path.join(process.env.HOME, "Android", "Sdk") : "",
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Android", "Sdk") : "",
+    "/opt/android-sdk",
+    "/usr/lib/android-sdk",
+  ].filter(Boolean) as string[];
+
+  try {
+    const localPropsPath = path.join(cwd, "android", "local.properties");
+    if (fs.existsSync(localPropsPath)) {
+      const content = fs.readFileSync(localPropsPath, "utf8");
+      const match = content.match(/^sdk\.dir=(.+)$/m);
+      if (match?.[1]) {
+        candidates.unshift(match[1].trim().replace(/\\\\/g, "\\"));
+      }
+    }
+  } catch {}
+
+  for (const dir of candidates) {
+    if (dir && fs.existsSync(dir)) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function isUnusedAistudioAttachment(relPosixPath: string): boolean {
+  const norm = relPosixPath.replace(/\\/g, "/");
+  if (!norm.startsWith("assets/aistudio/") && !norm.startsWith("public/assets/aistudio/")) {
+    return false;
+  }
+  // Only preserve the active Studio backdrop asset referenced by galleryStudioService.ts
+  return !norm.endsWith("/1024__55_cc0518bd.png");
+}
+
+function walkFiles(
+  rootDir: string,
+  currentDir = rootDir,
+  filter?: (relPosix: string, fullPath: string) => boolean
+): Array<{ relPath: string; fullPath: string; size: number; mtimeMs: number }> {
+  const results: Array<{ relPath: string; fullPath: string; size: number; mtimeMs: number }> = [];
+  if (!fs.existsSync(currentDir)) return results;
+
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(currentDir, entry.name);
+    const relPath = path.relative(rootDir, fullPath).replace(/\\/g, "/");
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(rootDir, fullPath, filter));
+    } else if (entry.isFile()) {
+      if (filter && !filter(relPath, fullPath)) continue;
+      try {
+        const stat = fs.statSync(fullPath);
+        results.push({
+          relPath,
+          fullPath,
+          size: stat.size,
+          mtimeMs: stat.mtimeMs,
+        });
+      } catch {}
+    }
+  }
+  return results;
+}
+
+function findCompiledArtifacts(cwd: string): BuildEnvironmentInfo["artifacts"] {
+  let androidApkPath: string | null = null;
+  let androidApkSize: number | null = null;
+
+  const apkCandidates = [
+    path.join(cwd, "android", "app", "build", "outputs", "apk", "release", "app-release.apk"),
+    path.join(cwd, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
+  ];
+  for (const candidate of apkCandidates) {
+    if (fs.existsSync(candidate)) {
+      try {
+        const st = fs.statSync(candidate);
+        androidApkPath = path.relative(cwd, candidate).replace(/\\/g, "/");
+        androidApkSize = st.size;
+        break;
+      } catch {}
+    }
+  }
+
+  let windowsExeName: string | null = null;
+  let windowsExeSize: number | null = null;
+  const distExeDir = path.join(cwd, "dist_exe");
+  if (fs.existsSync(distExeDir)) {
+    try {
+      const files = fs
+        .readdirSync(distExeDir)
+        .filter((f) => f.toLowerCase().endsWith(".exe"))
+        .sort((a, b) => {
+          const sa = fs.statSync(path.join(distExeDir, a)).mtimeMs;
+          const sb = fs.statSync(path.join(distExeDir, b)).mtimeMs;
+          return sb - sa;
+        });
+      if (files[0]) {
+        windowsExeName = files[0];
+        windowsExeSize = fs.statSync(path.join(distExeDir, files[0])).size;
+      }
+    } catch {}
+  }
+
+  return {
+    androidApkPath,
+    androidApkSize,
+    windowsExeName,
+    windowsExeSize,
+  };
+}
+
+export async function getBuildEnvironment(
+  cwd: string = process.cwd()
+): Promise<BuildEnvironmentInfo> {
+  const distDir = path.join(cwd, "dist");
+  const distIndex = path.join(distDir, "index.html");
+  const distReady = fs.existsSync(distIndex);
+
+  let distBuiltAt: string | null = null;
+  let distFileCount = 0;
+  let distCoreBytes = 0;
+
+  if (distReady) {
+    try {
+      distBuiltAt = fs.statSync(distIndex).mtime.toISOString();
+      const files = walkFiles(distDir, distDir, (rel) => {
+        if (rel.endsWith(".map")) return false;
+        if (isUnusedAistudioAttachment(rel)) return false;
+        return true;
+      });
+      distFileCount = files.length;
+      distCoreBytes = files.reduce((acc, f) => acc + f.size, 0);
+    } catch {}
+  }
+
+  const [javaProbe, wineProbe, xcodeProbe] = await Promise.all([
+    probeCommand("java", ["-version"]),
+    process.platform === "win32"
+      ? Promise.resolve({ ok: true, output: "native-win32" })
+      : probeCommand("wine", ["--version"]),
+    process.platform === "darwin"
+      ? probeCommand("xcodebuild", ["-version"])
+      : Promise.resolve({ ok: false, output: "" }),
+  ]);
+
+  const androidSdkPath = detectAndroidSdkPath(cwd);
+  const gradlewFile = path.join(
+    cwd,
+    "android",
+    process.platform === "win32" ? "gradlew.bat" : "gradlew"
+  );
+  const electronBuilderBin = path.join(
+    cwd,
+    "node_modules",
+    ".bin",
+    process.platform === "win32" ? "electron-builder.cmd" : "electron-builder"
+  );
+
+  const versionSnapshot = getMultiPlatformVersions(cwd);
+
+  const rawServerToken = (
+    process.env.GITHUB_CLOUD_BUILD_TOKEN ||
+    process.env.CLOUD_BUILD_GITHUB_TOKEN ||
+    ""
+  ).trim();
+  const serverTokenMasked = rawServerToken
+    ? rawServerToken.length > 12
+      ? `${rawServerToken.slice(0, 8)}••••••••••${rawServerToken.slice(-5)}`
+      : `${rawServerToken.slice(0, 4)}••••`
+    : undefined;
+  const cachedIdentity = rawServerToken ? await resolveCachedServerIdentity(rawServerToken) : null;
+
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+    appVersion: versionSnapshot.version || readPackageVersion(cwd),
+    distReady,
+    distFileCount,
+    distBuiltAt,
+    distCoreBytes,
+    hasElectronBuilder: fs.existsSync(electronBuilderBin),
+    hasJava: javaProbe.ok,
+    javaVersion: javaProbe.ok ? javaProbe.output.split(/\r?\n/)[0] || "Java Installed" : null,
+    hasAndroidSdk: Boolean(androidSdkPath),
+    androidSdkPath,
+    hasGradleWrapper: fs.existsSync(gradlewFile),
+    hasWine: wineProbe.ok,
+    hasXcode: xcodeProbe.ok,
+    hasIosDir: fs.existsSync(path.join(cwd, "ios")),
+    hasServerCloudToken: Boolean(rawServerToken),
+    serverTokenMasked,
+    serverGithubUsername: cachedIdentity?.username,
+    serverDefaultRepoSlug: cachedIdentity?.defaultRepoSlug,
+    activeBuildTarget,
+    versionSnapshot,
+    androidKeystore: getAndroidKeystoreStatus(cachedIdentity?.defaultRepoSlug),
+    artifacts: findCompiledArtifacts(cwd),
+  };
+}
+
+function runProcess(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  timeoutMs = 240000,
+  extraEnv?: Record<string, string>
+): Promise<{ code: number; output: string }> {
+  return new Promise((resolve) => {
+    const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd);
+    const child = execFile(
+      cmd,
+      args,
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 10 * 1024 * 1024,
+        windowsHide: true,
+        shell: useShell,
+        env: {
+          ...process.env,
+          CI: "true",
+          FORCE_COLOR: "0",
+          ...(extraEnv || {}),
+        },
+      },
+      (error, stdout, stderr) => {
+        const combined = [stdout, stderr].filter(Boolean).join("\n").trim();
+        if (!error) {
+          resolve({ code: 0, output: combined });
+        } else {
+          const exitCode = typeof (error as any).code === "number" ? (error as any).code : 1;
+          resolve({
+            code: exitCode,
+            output: [combined, error.message].filter(Boolean).join("\n").trim(),
+          });
+        }
+      }
+    );
+    child.on("error", (err) => {
+      resolve({ code: 1, output: err.message });
+    });
+  });
+}
+
+function resolveBin(cwd: string, name: string): string {
+  const isWin = process.platform === "win32";
+  const candidate = path.join(cwd, "node_modules", ".bin", isWin ? `${name}.cmd` : name);
+  if (fs.existsSync(candidate)) return candidate;
+  return isWin ? `${name}.cmd` : name;
+}
+
+export async function runAllowlistedBuild(
+  target: BuildTargetId,
+  cwd: string = process.cwd(),
+  options: { bumpVersion?: boolean; bumpType?: VersionBumpKind } = {}
+): Promise<BuildRunResult> {
+  if (activeBuildTarget) {
+    return {
+      success: false,
+      target,
+      durationMs: 0,
+      logs: "",
+      code: "build_busy",
+      messageAr: `يوجد حالياً بناء قيد التشغيل (${activeBuildTarget}). يرجى الانتظار حتى يكتمل.`,
+    };
+  }
+
+  activeBuildTarget = target;
+  const startedAt = Date.now();
+  const logs: string[] = [];
+
+  try {
+    const env = await getBuildEnvironment(cwd);
+    const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+    const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
+    let bumpedSnapshot: MultiPlatformVersionSnapshot | undefined = undefined;
+
+    const performVersionBump = () => {
+      if (bumpedSnapshot) return bumpedSnapshot;
+      bumpedSnapshot = bumpAllPlatformVersions({
+        bumpType: options.bumpType || "patch",
+        cwd,
+      });
+      logs.push(
+        `>> Upgraded version across all platforms: v${bumpedSnapshot.previousVersion} -> v${bumpedSnapshot.version} (Build #${bumpedSnapshot.buildCode}, SW v${bumpedSnapshot.swCacheVersion})`
+      );
+      return bumpedSnapshot;
+    };
+
+    const buildWebCore = async (): Promise<boolean> => {
+      logs.push(">> Building production web bundle (vite build)...");
+      const viteRes = await runProcess(resolveBin(cwd, "vite"), ["build"], cwd, 180000);
+      if (viteRes.output) logs.push(viteRes.output);
+      if (viteRes.code !== 0) return false;
+      return fs.existsSync(path.join(cwd, "dist", "index.html"));
+    };
+
+    if (target === "web") {
+      if (options.bumpVersion !== false) {
+        performVersionBump();
+      }
+      const ok = await buildWebCore();
+      if (ok) {
+        if (fs.existsSync(path.join(cwd, "android"))) {
+          const capAndroid = await runProcess(npxCmd, ["cap", "copy", "android"], cwd, 60000);
+          if (capAndroid.output) logs.push(capAndroid.output);
+        }
+        if (fs.existsSync(path.join(cwd, "ios"))) {
+          const capIos = await runProcess(npxCmd, ["cap", "copy", "ios"], cwd, 60000);
+          if (capIos.output) logs.push(capIos.output);
+        }
+      }
+      const durationMs = Date.now() - startedAt;
+      const latestSnap = bumpedSnapshot || getMultiPlatformVersions(cwd);
+      return {
+        success: ok,
+        target,
+        durationMs,
+        logs: logs.join("\n"),
+        versionSnapshot: latestSnap,
+        messageAr: ok
+          ? `تم بناء نسخة الويب والـ PWA بنجاح وترقية الإصدار إلى v${latestSnap.version} ومزامنته لجميع البيئات.`
+          : "تعذر بناء نسخة الويب. راجع سجل البناء.",
+        artifactUrl: ok ? "/api/build/download/web_zip" : undefined,
+      };
+    }
+
+    if (target === "android_sync") {
+      if (options.bumpVersion === true) {
+        performVersionBump();
+      }
+      if (!env.distReady || options.bumpVersion === true) {
+        const built = await buildWebCore();
+        if (!built) {
+          return {
+            success: false,
+            target,
+            durationMs: Date.now() - startedAt,
+            logs: logs.join("\n"),
+            messageAr: "فشل بناء ملفات الويب قبل المزامنة مع أندرويد.",
+          };
+        }
+      }
+      logs.push(">> Syncing built bundle into Android Capacitor project (npx cap copy android)...");
+      const capRes = await runProcess(npxCmd, ["cap", "copy", "android"], cwd, 120000);
+      if (capRes.output) logs.push(capRes.output);
+      const ok = capRes.code === 0;
+      return {
+        success: ok,
+        target,
+        durationMs: Date.now() - startedAt,
+        logs: logs.join("\n"),
+        versionSnapshot: bumpedSnapshot || getMultiPlatformVersions(cwd),
+        messageAr: ok
+          ? "تم تحديث ملفات مشروع الأندرويد (android/app/src/main/assets/public) بنجاح."
+          : "تعذر مزامنة ملفات أندرويد.",
+        artifactUrl: ok ? "/api/build/download/android_zip" : undefined,
+      };
+    }
+
+    if (target === "android_apk") {
+      const missingTools: string[] = [];
+      if (!env.hasJava) missingTools.push("Java JDK 17+");
+      if (!env.hasAndroidSdk) missingTools.push("Android SDK (ANDROID_HOME)");
+      if (!env.hasGradleWrapper) missingTools.push("Gradle Wrapper");
+
+      if (missingTools.length > 0) {
+        if (!env.distReady) {
+          await buildWebCore();
+        }
+        const capRes = await runProcess(npxCmd, ["cap", "copy", "android"], cwd, 120000);
+        if (capRes.output) logs.push(capRes.output);
+        return {
+          success: false,
+          target,
+          durationMs: Date.now() - startedAt,
+          logs: logs.join("\n"),
+          code: "missing_android_toolchain",
+          missingTools,
+          messageAr:
+            "تم تحديث ملفات أندرويد المبدئية، لكن خادم التشغيل الحالي لا يحتوي على أدوات تجميع APK محلياً. لإخراج ملف .apk فعلي من هاتفك بدون حاسوب، فعّل رمز السحابة ثم اضغط «تحويل وبناء APK الآن».",
+          artifactUrl: "/api/build/download/android_zip",
+        };
+      }
+
+      if (options.bumpVersion !== false) {
+        performVersionBump();
+      }
+      const built = await buildWebCore();
+      if (!built) {
+        return {
+          success: false,
+          target,
+          durationMs: Date.now() - startedAt,
+          logs: logs.join("\n"),
+          messageAr: "فشل بناء ملفات الويب لمشروع أندرويد.",
+        };
+      }
+      const capRes = await runProcess(npxCmd, ["cap", "copy", "android"], cwd, 120000);
+      if (capRes.output) logs.push(capRes.output);
+
+      const androidDir = path.join(cwd, "android");
+      const gradlew = process.platform === "win32" ? "gradlew.bat" : "./gradlew";
+      if (process.platform !== "win32") {
+        try {
+          fs.chmodSync(path.join(androidDir, "gradlew"), 0o755);
+        } catch {}
+      }
+      logs.push(">> Compiling Android APK (gradlew assembleDebug)...");
+      const gradleRes = await runProcess(gradlew, ["assembleDebug"], androidDir, 300000);
+      if (gradleRes.output) logs.push(gradleRes.output);
+      const ok = gradleRes.code === 0;
+      const latestSnap = bumpedSnapshot || getMultiPlatformVersions(cwd);
+      return {
+        success: ok,
+        target,
+        durationMs: Date.now() - startedAt,
+        logs: logs.join("\n"),
+        versionSnapshot: latestSnap,
+        messageAr: ok
+          ? `تم تجميع ملف Android APK (v${latestSnap.version}) بنجاح وأصبح جاهزاً للتنزيل والتثبيت!`
+          : "تعذر تجميع ملف APK عبر Gradle. راجع السجل أدناه.",
+        artifactUrl: ok ? "/api/build/download/android_apk" : undefined,
+      };
+    }
+
+    if (target === "windows_exe") {
+      if (process.platform !== "win32" && !env.hasWine) {
+        if (!env.distReady) {
+          await buildWebCore();
+        }
+        return {
+          success: false,
+          target,
+          durationMs: Date.now() - startedAt,
+          logs: logs.join("\n"),
+          code: "missing_windows_wine",
+          missingTools: ["بيئة ويندوز السحابية (Windows Cloud Runner)"],
+          messageAr:
+            "خادم التشغيل الحالي يعمل على لينكس ولا يجمع ملفات .exe محلياً. لإخراج برنامج التثبيت EXE الفعلي من هاتفك بدون حاسوب، فعّل رمز السحابة ثم اضغط «تحويل وبناء EXE الآن».",
+          artifactUrl: "/api/build/download/windows_zip",
+        };
+      }
+      if (options.bumpVersion !== false) {
+        performVersionBump();
+      }
+      const built = await buildWebCore();
+      if (!built) {
+        return {
+          success: false,
+          target,
+          durationMs: Date.now() - startedAt,
+          logs: logs.join("\n"),
+          messageAr: "فشل بناء واجهة التطبيق لبرنامج ويندوز.",
+        };
+      }
+      logs.push(">> Packaging Windows Installer (electron-builder --win nsis portable)...");
+      const ebRes = await runProcess(
+        resolveBin(cwd, "electron-builder"),
+        ["--win", "nsis", "portable"],
+        cwd,
+        300000,
+        { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
+      );
+      if (ebRes.output) logs.push(ebRes.output);
+      const ok = ebRes.code === 0;
+      const latestSnap = bumpedSnapshot || getMultiPlatformVersions(cwd);
+      return {
+        success: ok,
+        target,
+        durationMs: Date.now() - startedAt,
+        logs: logs.join("\n"),
+        versionSnapshot: latestSnap,
+        messageAr: ok
+          ? `تم بناء برنامج الكمبيوتر Windows EXE (v${latestSnap.version}) بنجاح داخل مجلد dist_exe!`
+          : "فشل تغليف برنامج ويندوز. راجع سجل البناء.",
+        artifactUrl: ok ? "/api/build/download/windows_exe" : "/api/build/download/windows_zip",
+      };
+    }
+
+    if (target === "ios_sync") {
+      if (options.bumpVersion === true && env.hasXcode) {
+        performVersionBump();
+      }
+      const built = env.distReady && !bumpedSnapshot ? true : await buildWebCore();
+      if (!built) {
+        return {
+          success: false,
+          target,
+          durationMs: Date.now() - startedAt,
+          logs: logs.join("\n"),
+          messageAr: "فشل بناء ملفات الويب لمشروع الآيفون.",
+        };
+      }
+      if (!fs.existsSync(path.join(cwd, "ios"))) {
+        logs.push(">> Adding Capacitor iOS native wrapper (npx cap add ios)...");
+        const addRes = await runProcess(npxCmd, ["cap", "add", "ios"], cwd, 120000);
+        if (addRes.output) logs.push(addRes.output);
+      }
+      if (fs.existsSync(path.join(cwd, "ios"))) {
+        logs.push(">> Copying dist assets to iOS project (npx cap copy ios)...");
+        const copyRes = await runProcess(npxCmd, ["cap", "copy", "ios"], cwd, 120000);
+        if (copyRes.output) logs.push(copyRes.output);
+      }
+      return {
+        success: env.hasXcode,
+        target,
+        durationMs: Date.now() - startedAt,
+        logs: logs.join("\n"),
+        versionSnapshot: bumpedSnapshot || getMultiPlatformVersions(cwd),
+        code: env.hasXcode ? undefined : "ios_requires_macos_xcode",
+        missingTools: env.hasXcode ? undefined : ["بيئة macOS السحابية لتجميع ملف .ipa"],
+        messageAr: env.hasXcode
+          ? "تم تجهيز وتحديث مشروع الآيفون بنجاح لنظام Xcode."
+          : "تمت مزامنة ملفات iOS المبدئية، لكن استخراج ملف IPA الفعلي يتطلب تشغيل التحويل على خادم macOS السحابي عبر رمز السحابة أعلاه.",
+        artifactUrl: "/api/build/download/ios_zip",
+      };
+    }
+
+    return {
+      success: false,
+      target,
+      durationMs: Date.now() - startedAt,
+      logs: "",
+      messageAr: "هدف بناء غير معروف.",
+    };
+  } finally {
+    activeBuildTarget = null;
+  }
+}
+
+export async function buildOtaBundlePayload(
+  options: {
+    rebuild?: boolean;
+    bumpVersion?: boolean;
+    bumpType?: VersionBumpKind;
+    includeWasm?: boolean;
+    releaseNotes?: string;
+    cwd?: string;
+  } = {}
+): Promise<{
+  meta: OtaUpdateMeta;
+  zipBase64: string;
+  versionSnapshot: MultiPlatformVersionSnapshot;
+}> {
+  const cwd = options.cwd || process.cwd();
+  const distDir = path.join(cwd, "dist");
+  const distIndex = path.join(distDir, "index.html");
+  let versionSnapshot = getMultiPlatformVersions(cwd);
+
+  if (options.rebuild || !fs.existsSync(distIndex)) {
+    const buildRes = await runAllowlistedBuild("web", cwd, {
+      bumpVersion: options.bumpVersion !== false,
+      bumpType: options.bumpType || "patch",
+    });
+    if (buildRes.versionSnapshot) {
+      versionSnapshot = buildRes.versionSnapshot;
+    }
+    if (!buildRes.success && !fs.existsSync(distIndex)) {
+      throw new Error(buildRes.messageAr || "فشل بناء الحزمة الحالية.");
+    }
+  } else if (options.bumpVersion === true) {
+    versionSnapshot = bumpAllPlatformVersions({
+      bumpType: options.bumpType || "patch",
+      cwd,
+    });
+  }
+
+  const includeWasm = Boolean(options.includeWasm);
+  const files = walkFiles(distDir, distDir, (rel) => {
+    if (rel.endsWith(".map")) return false;
+    if (isUnusedAistudioAttachment(rel)) return false;
+    if (!includeWasm && rel.toLowerCase().endsWith(".wasm")) return false;
+    return true;
+  });
+
+  if (files.length === 0 || !files.some((f) => f.relPath === "index.html")) {
+    throw new Error("مجلد dist/ غير مكتمل ولا يحتوي على index.html.");
+  }
+
+  const zipInput: Record<string, Uint8Array> = {};
+  let rawBytes = 0;
+
+  for (const file of files) {
+    const buf = fs.readFileSync(file.fullPath);
+    zipInput[file.relPath] = new Uint8Array(buf);
+    rawBytes += buf.byteLength;
+  }
+
+  const publishedAt = new Date().toISOString();
+  const appVersion = versionSnapshot.version || readPackageVersion(cwd);
+  const compressed = zipSync(zipInput, { level: 6 });
+  const checksum = crypto
+    .createHash("sha256")
+    .update(compressed)
+    .digest("hex")
+    .slice(0, 16);
+
+  const compactStamp = publishedAt
+    .replace(/[-:T.Z]/g, "")
+    .slice(0, 14);
+  const buildId = `${appVersion}+${compactStamp}.${checksum.slice(0, 6)}`;
+
+  const meta: OtaUpdateMeta = {
+    schemaVersion: 1,
+    appVersion,
+    buildId,
+    publishedAt,
+    releaseNotes:
+      (options.releaseNotes && options.releaseNotes.trim()) ||
+      "تحديث تحسينات وأكواد جديدة للتطبيق",
+    filesCount: files.length,
+    rawBytes,
+    packageSizeBytes: compressed.byteLength,
+    checksum,
+    includesWasm: includeWasm,
+    targetPlatforms: ["web", "windows", "android", "ios"],
+  };
+
+  // Embed manifest copy inside the ZIP itself for self-verification
+  const finalZipInput: Record<string, Uint8Array> = {
+    ...zipInput,
+    "andrew-ota-meta.json": strToU8(JSON.stringify(meta, null, 2)),
+  };
+  const finalZip = zipSync(finalZipInput, { level: 6 });
+  meta.packageSizeBytes = finalZip.byteLength;
+
+  return {
+    meta,
+    zipBase64: Buffer.from(finalZip).toString("base64"),
+    versionSnapshot,
+  };
+}
+
+function addCleanDistToZip(
+  zipMap: Record<string, Uint8Array>,
+  cwd: string,
+  prefix = ""
+) {
+  const distDir = path.join(cwd, "dist");
+  const files = walkFiles(distDir, distDir, (rel) => {
+    if (rel.endsWith(".map")) return false;
+    if (isUnusedAistudioAttachment(rel)) return false;
+    return true;
+  });
+  for (const f of files) {
+    const targetPath = prefix ? `${prefix}/${f.relPath}` : f.relPath;
+    zipMap[targetPath] = new Uint8Array(fs.readFileSync(f.fullPath));
+  }
+}
+
+export async function createPlatformDownloadArtifact(
+  target: DownloadPackageTargetId,
+  cwd: string = process.cwd()
+): Promise<
+  | { kind: "file"; filePath: string; filename: string; contentType: string }
+  | { kind: "buffer"; buffer: Buffer; filename: string; contentType: string }
+> {
+  const env = await getBuildEnvironment(cwd);
+
+  if (target === "android_apk") {
+    if (!env.artifacts.androidApkPath) {
+      throw new Error("لم يتم بناء ملف Android APK بعد على هذا الجهاز.");
+    }
+    const full = path.join(cwd, env.artifacts.androidApkPath);
+    return {
+      kind: "file",
+      filePath: full,
+      filename: `Andrew-Tailor-v${env.appVersion}.apk`,
+      contentType: "application/vnd.android.package-archive",
+    };
+  }
+
+  if (target === "windows_exe") {
+    if (!env.artifacts.windowsExeName) {
+      throw new Error("لم يتم بناء ملف Windows EXE بعد داخل مجلد dist_exe.");
+    }
+    const full = path.join(cwd, "dist_exe", env.artifacts.windowsExeName);
+    return {
+      kind: "file",
+      filePath: full,
+      filename: env.artifacts.windowsExeName,
+      contentType: "application/vnd.microsoft.portable-executable",
+    };
+  }
+
+  const zipMap: Record<string, Uint8Array> = {};
+
+  if (target === "full_source_zip") {
+    const srcFiles = collectCleanProjectSourceFiles(cwd);
+    for (const f of srcFiles) {
+      zipMap[f.relPath] = new Uint8Array(fs.readFileSync(f.fullPath));
+    }
+    return {
+      kind: "buffer",
+      buffer: Buffer.from(zipSync(zipMap, { level: 6 })),
+      filename: `Andrew-Tailor-Full-Source-v${env.appVersion}.zip`,
+      contentType: "application/zip",
+    };
+  }
+
+  // Ensure web build exists before packaging any compiled ZIP
+  if (!env.distReady) {
+    const res = await runAllowlistedBuild("web", cwd);
+    if (!res.success && !fs.existsSync(path.join(cwd, "dist", "index.html"))) {
+      throw new Error(res.messageAr);
+    }
+  }
+
+  if (target === "web_zip") {
+    addCleanDistToZip(zipMap, cwd);
+    const firebaseJsonPath = path.join(cwd, "firebase.json");
+    if (fs.existsSync(firebaseJsonPath)) {
+      zipMap["firebase.json"] = new Uint8Array(fs.readFileSync(firebaseJsonPath));
+    }
+    zipMap["README_WEB_DEPLOY.txt"] = strToU8(
+      [
+        `Andrew Tailor App v${env.appVersion} - Web / PWA Package`,
+        "",
+        "How to deploy:",
+        "1. Upload all contents of this archive (except firebase.json unless using Firebase Hosting) to your web host (Nginx, Apache, cPanel, Netlify, Vercel, or Firebase Hosting).",
+        "2. Serve over HTTPS so Service Worker (/sw.js), Manifest (/manifest.json), browser installation, notifications, and Google Drive OTA updates work properly.",
+        "3. Ensure /sw.js and /manifest.json are served with Cache-Control: no-cache and Content-Type: application/manifest+json for /manifest.json.",
+        "",
+      ].join("\n")
+    );
+    return {
+      kind: "buffer",
+      buffer: Buffer.from(zipSync(zipMap, { level: 6 })),
+      filename: `Andrew-Web-PWA-v${env.appVersion}.zip`,
+      contentType: "application/zip",
+    };
+  }
+
+  if (target === "windows_zip") {
+    addCleanDistToZip(zipMap, cwd, "dist");
+    for (const dirName of ["electron"]) {
+      const files = walkFiles(path.join(cwd, dirName));
+      for (const f of files) {
+        zipMap[`${dirName}/${f.relPath}`] = new Uint8Array(fs.readFileSync(f.fullPath));
+      }
+    }
+    for (const single of [
+      "package.json",
+      "electron-builder.json",
+      "public/icon.ico",
+      "public/logo.png",
+      "public/pwa-192x192.png",
+      "public/pwa-512x512.png",
+      "WINDOWS_GUIDE.md",
+      "BUILD_GUIDE.md",
+    ]) {
+      const full = path.join(cwd, single);
+      if (fs.existsSync(full)) {
+        zipMap[single] = new Uint8Array(fs.readFileSync(full));
+      }
+    }
+    zipMap["Build_Windows_EXE.bat"] = strToU8(
+      [
+        "@echo off",
+        "title Build Andrew Tailor Windows EXE",
+        "cd /d \"%~dp0\"",
+        "if not exist node_modules (",
+        "  echo Installing desktop builder dependencies...",
+        "  call npm install",
+        ")",
+        "echo Building Windows Installer EXE...",
+        "call npx electron-builder --win",
+        "echo Done! Check the dist_exe folder.",
+        "pause",
+        "",
+      ].join("\r\n")
+    );
+    zipMap["Run_Desktop_App.bat"] = strToU8(
+      [
+        "@echo off",
+        "cd /d \"%~dp0\"",
+        "if not exist node_modules call npm install",
+        "call npx electron .",
+        "",
+      ].join("\r\n")
+    );
+    return {
+      kind: "buffer",
+      buffer: Buffer.from(zipSync(zipMap, { level: 6 })),
+      filename: `Andrew-Windows-Desktop-v${env.appVersion}.zip`,
+      contentType: "application/zip",
+    };
+  }
+
+  if (target === "android_zip") {
+    // Copy fresh dist assets into android project first when npx/cap exists
+    try {
+      await runAllowlistedBuild("android_sync", cwd);
+    } catch {}
+
+    const androidFiles = walkFiles(path.join(cwd, "android"), undefined, (rel) => {
+      if (
+        rel.startsWith("build/") ||
+        rel.startsWith("app/build/") ||
+        rel.startsWith(".gradle/") ||
+        rel.includes("/build/") ||
+        rel.endsWith(".iml")
+      ) {
+        return false;
+      }
+      return true;
+    });
+    for (const f of androidFiles) {
+      zipMap[`android/${f.relPath}`] = new Uint8Array(fs.readFileSync(f.fullPath));
+    }
+    for (const single of [
+      "capacitor.config.ts",
+      "ANDROID_GUIDE.md",
+      ".github/workflows/android-build.yml",
+    ]) {
+      const full = path.join(cwd, single);
+      if (fs.existsSync(full)) {
+        zipMap[single] = new Uint8Array(fs.readFileSync(full));
+      }
+    }
+    zipMap["Build_Android_APK.bat"] = strToU8(
+      [
+        "@echo off",
+        "cd /d \"%~dp0\\android\"",
+        "call gradlew.bat assembleDebug",
+        "echo APK output: android\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
+        "pause",
+        "",
+      ].join("\r\n")
+    );
+    zipMap["Build_Android_APK.sh"] = strToU8(
+      [
+        "#!/usr/bin/env bash",
+        "set -e",
+        "cd \"$(dirname \"$0\")/android\"",
+        "chmod +x gradlew",
+        "./gradlew assembleDebug",
+        "echo \"APK built at: android/app/build/outputs/apk/debug/app-debug.apk\"",
+        "",
+      ].join("\n")
+    );
+    return {
+      kind: "buffer",
+      buffer: Buffer.from(zipSync(zipMap, { level: 6 })),
+      filename: `Andrew-Android-Project-v${env.appVersion}.zip`,
+      contentType: "application/zip",
+    };
+  }
+
+  // ios_zip
+  addCleanDistToZip(zipMap, cwd, "dist");
+  const iosDir = path.join(cwd, "ios");
+  if (fs.existsSync(iosDir)) {
+    const iosFiles = walkFiles(iosDir, iosDir, (rel) => {
+      if (
+        rel.includes("/Pods/") ||
+        rel.includes("/DerivedData/") ||
+        rel.includes("/build/") ||
+        rel.startsWith("App/Pods/") ||
+        rel.startsWith("App/build/")
+      ) {
+        return false;
+      }
+      return true;
+    });
+    for (const f of iosFiles) {
+      zipMap[`ios/${f.relPath}`] = new Uint8Array(fs.readFileSync(f.fullPath));
+    }
+  }
+  const assetsDir = path.join(cwd, "assets");
+  if (fs.existsSync(assetsDir)) {
+    for (const assetFile of ["logo.png", "splash.png", "splash-dark.png"]) {
+      const fullAsset = path.join(assetsDir, assetFile);
+      if (fs.existsSync(fullAsset)) {
+        zipMap[`assets/${assetFile}`] = new Uint8Array(fs.readFileSync(fullAsset));
+      }
+    }
+  }
+  for (const single of ["capacitor.config.ts", "package.json", "IOS_GUIDE.md", ".env.example"]) {
+    const full = path.join(cwd, single);
+    if (fs.existsSync(full)) {
+      zipMap[single] = new Uint8Array(fs.readFileSync(full));
+    }
+  }
+  const workflowPath = path.join(cwd, ".github", "workflows", "ios-build.yml");
+  if (fs.existsSync(workflowPath)) {
+    zipMap[".github/workflows/ios-build.yml"] = new Uint8Array(fs.readFileSync(workflowPath));
+  } else {
+    zipMap[".github/workflows/ios-build.yml"] = strToU8(
+      [
+        "name: Build iOS App Archive (macOS)",
+        "on:",
+        "  workflow_dispatch:",
+        "jobs:",
+        "  build:",
+        "    runs-on: macos-latest",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        "      - uses: actions/setup-node@v4",
+        "        with:",
+        "          node-version: 20",
+        "      - run: npm install",
+        "      - run: npm run lint",
+        "      - run: npm run build",
+        "      - run: |",
+        "          if [ ! -d \"ios\" ]; then npx cap add ios; fi",
+        "          npx cap copy ios",
+        "          cd ios/App && pod install --repo-update",
+        "      - name: Build Unsigned iOS Archive",
+        "        run: |",
+        "          cd ios/App",
+        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath ../../build/Andrew-Tailor.xcarchive archive CODE_SIGN_IDENTITY=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
+        "      - name: Package IPA Payload",
+        "        run: |",
+        "          mkdir -p build/Payload",
+        "          cp -R build/Andrew-Tailor.xcarchive/Products/Applications/*.app build/Payload/",
+        "          cd build && zip -r Andrew-Tailor-iOS-Unsigned.ipa Payload",
+        "",
+      ].join("\n")
+    );
+  }
+  zipMap["Build_iOS_Xcode.sh"] = strToU8(
+    [
+      "#!/usr/bin/env bash",
+      "set -e",
+      "npm install",
+      "npm run build",
+      "if [ ! -d \"ios\" ]; then npx cap add ios; fi",
+      "npx cap sync ios || npx cap copy ios",
+      "npx cap open ios",
+      "",
+    ].join("\n")
+  );
+  return {
+    kind: "buffer",
+    buffer: Buffer.from(zipSync(zipMap, { level: 6 })),
+    filename: `Andrew-iOS-Package-v${env.appVersion}.zip`,
+    contentType: "application/zip",
+  };
+}
+
+const EXCLUDED_SOURCE_DIR_NAMES = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "dist-server",
+  "dist_exe",
+  "build",
+  "build_out",
+  ".aistudio",
+  ".data",
+  "Pods",
+  ".gradle",
+  "DerivedData",
+  ".cxx",
+]);
+
+function collectCleanProjectSourceFiles(
+  cwd: string
+): Array<{ relPath: string; fullPath: string; size: number }> {
+  const results: Array<{ relPath: string; fullPath: string; size: number }> = [];
+
+  const recurse = (dir: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.join(dir, entry.name);
+      const relPosix = path.relative(cwd, fullPath).replace(/\\/g, "/");
+
+      if (entry.isDirectory()) {
+        if (EXCLUDED_SOURCE_DIR_NAMES.has(entry.name)) continue;
+        if (
+          relPosix === "android/app/build" ||
+          relPosix === "android/build" ||
+          relPosix === "android/.gradle" ||
+          relPosix === "android/app/src/main/assets/public" ||
+          relPosix === "ios/App/Pods" ||
+          relPosix === "ios/App/build" ||
+          relPosix === "ios/App/DerivedData" ||
+          relPosix === "ios/App/App/public"
+        ) {
+          continue;
+        }
+        recurse(fullPath);
+      } else if (entry.isFile()) {
+        if (
+          relPosix === ".env" ||
+          relPosix === ".env.local" ||
+          relPosix === "webPushSubscriptions.json" ||
+          relPosix === "android/local.properties" ||
+          relPosix.endsWith(".map") ||
+          relPosix.endsWith(".iml") ||
+          relPosix.endsWith(".keystore") ||
+          relPosix.endsWith(".jks") ||
+          relPosix.endsWith(".p12") ||
+          isUnusedAistudioAttachment(relPosix)
+        ) {
+          continue;
+        }
+        try {
+          const stat = fs.statSync(fullPath);
+          if (stat.size <= 20 * 1024 * 1024) {
+            results.push({ relPath: relPosix, fullPath, size: stat.size });
+          }
+        } catch {}
+      }
+    }
+  };
+
+  if (fs.existsSync(cwd)) {
+    recurse(cwd);
+  }
+  return results;
+}
+
+const CLOUD_WORKFLOW_MAP: Record<Exclude<CloudBuildPlatformTarget, "sync_only">, string> = {
+  android: "android-build.yml",
+  windows: "windows-build.yml",
+  ios: "ios-build.yml",
+  all: "build-all-platforms.yml",
+};
+
+function normalizeGithubRepoSlug(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+}
+
+function validateRepoSlugOrThrow(slug: string): string {
+  const clean = normalizeGithubRepoSlug(slug);
+  if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(clean)) {
+    throw new Error("صيغة اسم المستودع غير صالحة. استخدم الصيغة owner/repo.");
+  }
+  return clean;
+}
+
+function computeGitBlobSha(buf: Buffer): string {
+  const header = Buffer.from(`blob ${buf.byteLength}\0`, "utf8");
+  return crypto.createHash("sha1").update(header).update(buf).digest("hex");
+}
+
+function classifyCloudArtifactKind(name: string): CloudBuildArtifactInfo["platformKind"] {
+  const lower = name.toLowerCase();
+  if (lower.includes("apk") || lower.includes("android")) return "android";
+  if (lower.includes("win") || lower.includes("exe")) return "windows";
+  if (lower.includes("ios") || lower.includes("ipa")) return "ios";
+  if (lower.includes("ota") || lower.includes("update")) return "ota";
+  return "other";
+}
+
+function resolveEffectiveCloudToken(token?: string): string {
+  return (
+    (token || "").trim() ||
+    (process.env.GITHUB_CLOUD_BUILD_TOKEN || process.env.CLOUD_BUILD_GITHUB_TOKEN || "").trim()
+  );
+}
+
+interface GhApiResult<T = any> {
+  status: number;
+  data: T | null;
+  rawText: string;
+  scopes: string[];
+  retryAfterSec: number | null;
+  rateLimitResetUnix: number | null;
+  rateLimitRemaining: number | null;
+  rateLimitLimit: number | null;
+}
+
+async function ghApiRequest<T = any>(
+  token: string,
+  apiPath: string,
+  init: RequestInit = {}
+): Promise<GhApiResult<T>> {
+  const url = apiPath.startsWith("https://") ? apiPath : `https://api.github.com${apiPath}`;
+  const headers = new Headers(init.headers || {});
+  headers.set("Accept", "application/vnd.github+json");
+  headers.set("Authorization", `Bearer ${token.trim()}`);
+  headers.set("X-GitHub-Api-Version", "2022-11-28");
+  headers.set("User-Agent", "Andrew-Tailor-Cloud-Builder");
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45000);
+  try {
+    const res = await fetch(url, { ...init, headers, signal: controller.signal });
+    const rawText = await res.text();
+    const rawScopes = res.headers.get("x-oauth-scopes") || "";
+    const scopes = rawScopes
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const retryAfterRaw = res.headers.get("retry-after");
+    const retryAfterSec = retryAfterRaw && /^\d+$/.test(retryAfterRaw.trim())
+      ? Number(retryAfterRaw.trim())
+      : null;
+    const resetRaw = res.headers.get("x-ratelimit-reset");
+    const rateLimitResetUnix = resetRaw && /^\d+$/.test(resetRaw.trim())
+      ? Number(resetRaw.trim())
+      : null;
+    const remRaw = res.headers.get("x-ratelimit-remaining");
+    const rateLimitRemaining = remRaw && /^\d+$/.test(remRaw.trim())
+      ? Number(remRaw.trim())
+      : null;
+    const limitRaw = res.headers.get("x-ratelimit-limit");
+    const rateLimitLimit = limitRaw && /^\d+$/.test(limitRaw.trim())
+      ? Number(limitRaw.trim())
+      : null;
+
+    let data: T | null = null;
+    try {
+      data = rawText ? (JSON.parse(rawText) as T) : null;
+    } catch {}
+    return {
+      status: res.status,
+      data,
+      rawText,
+      scopes,
+      retryAfterSec,
+      rateLimitResetUnix,
+      rateLimitRemaining,
+      rateLimitLimit,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function detectGithubAccountRestriction(options: {
+  username: string;
+  rateLimitLimit: number | null;
+}): Promise<{
+  accountFlagged: boolean;
+  rateLimitLimit: number | null;
+  publicProfile404: boolean;
+  accountFlaggedReason?: string;
+}> {
+  const cleanUser = (options.username || "").trim();
+  const cappedAtUnauthLimit = options.rateLimitLimit !== null && options.rateLimitLimit <= 60;
+  let publicProfile404 = false;
+
+  if (cleanUser) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const probeRes = await fetch(`https://github.com/${encodeURIComponent(cleanUser)}`, {
+        method: "HEAD",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "Andrew-Tailor-Cloud-Builder",
+        },
+      });
+      if (probeRes.status === 404) {
+        publicProfile404 = true;
+      }
+    } catch {
+      // Ignore transient network errors when probing public profile
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const accountFlagged = Boolean(cappedAtUnauthLimit || publicProfile404);
+  const accountFlaggedReason = accountFlagged
+    ? `حساب GitHub (@${cleanUser || "current"}) مقيّد حالياً من إدارة GitHub (حد الطلبات الممنوح ${options.rateLimitLimit ?? 60}/ساعة وصفحة الحساب العامة غير ظاهرة للعامة 404). هذا التقييد يمنع GitHub Actions من التشغيل وتظهر بسببه رسالة «Unable to enable Actions for this repository» وتبقى صفحة Releases فارغة حتى وإن كان المستودع عاماً.`
+    : undefined;
+
+  return {
+    accountFlagged,
+    rateLimitLimit: options.rateLimitLimit,
+    publicProfile404,
+    accountFlaggedReason,
+  };
+}
+
+function formatGithubApiError<T>(res: GhApiResult<T>, fallback: string): string {
+  const rawMsg = String((res.data as any)?.message || res.rawText || "").trim();
+  const lower = rawMsg.toLowerCase();
+  if ((res.status === 403 || res.status === 429) && (lower.includes("rate limit") || lower.includes("secondary rate"))) {
+    let waitHint = "دقيقتين إلى ٣ دقائق";
+    if (res.retryAfterSec && res.retryAfterSec > 0) {
+      const mins = Math.max(1, Math.ceil(res.retryAfterSec / 60));
+      waitHint = res.retryAfterSec < 90 ? `${res.retryAfterSec} ثانية` : `${mins} دقيقة`;
+    } else if (res.rateLimitRemaining === 0 && res.rateLimitResetUnix) {
+      const diffSec = Math.max(10, res.rateLimitResetUnix - Math.floor(Date.now() / 1000));
+      const mins = Math.max(1, Math.ceil(diffSec / 60));
+      waitHint = diffSec < 90 ? `${diffSec} ثانية` : `${mins} دقيقة`;
+    }
+    return `تم تجاوز حد طلبات GitHub المؤقت (Rate Limit) للحساب. يرجى الانتظار ${waitHint} ثم إعادة الضغط على الزر — أو ربط رمز لحساب GitHub آخر سليم إذا كان الحساب مقيّداً.`;
+  }
+  return rawMsg || fallback;
+}
+
+export async function verifyCloudBuildCredentials(options: {
+  token?: string;
+  repoSlug?: string;
+}): Promise<{
+  ok: boolean;
+  username: string;
+  repoSlug: string;
+  repoExists: boolean;
+  hasRepoScope: boolean;
+  hasWorkflowScope: boolean;
+  accountFlagged: boolean;
+  accountFlaggedReason?: string;
+  rateLimitLimit: number | null;
+  publicProfile404: boolean;
+  message: string;
+}> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) {
+    throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
+  }
+
+  const userRes = await ghApiRequest<{ login: string }>(token, "/user");
+  if (userRes.status === 401) {
+    throw new Error("رمز GitHub غير صالح أو منتهي الصلاحية. أنشئ رمزاً جديداً بصلاحية repo وworkflow.");
+  }
+  if (!userRes.data?.login) {
+    throw new Error(
+      formatGithubApiError(
+        userRes,
+        "رمز GitHub غير صالح أو تم تجاوز حد الطلبات مؤقتاً. تأكد من صلاحية repo وworkflow."
+      )
+    );
+  }
+
+  const username = userRes.data.login;
+  let cleanSlug = normalizeGithubRepoSlug(options.repoSlug || "");
+  if (!cleanSlug) {
+    cleanSlug = `${username}/andrew-tailor-app`;
+  } else if (!cleanSlug.includes("/")) {
+    cleanSlug = `${username}/${cleanSlug}`;
+  }
+  cleanSlug = validateRepoSlugOrThrow(cleanSlug);
+
+  // Classic tokens report x-oauth-scopes; fine-grained tokens leave header empty
+  const isClassicToken = userRes.scopes.length > 0;
+  const hasRepoScope = !isClassicToken || userRes.scopes.includes("repo") || userRes.scopes.includes("public_repo");
+  const hasWorkflowScope = !isClassicToken || userRes.scopes.includes("workflow");
+
+  let [repoRes, restriction] = await Promise.all([
+    ghApiRequest<{ full_name: string; permissions?: { push?: boolean } }>(token, `/repos/${cleanSlug}`),
+    detectGithubAccountRestriction({
+      username,
+      rateLimitLimit: userRes.rateLimitLimit,
+    }),
+  ]);
+
+  const slugOwner = cleanSlug.split("/")[0];
+  const slugRepoName = cleanSlug.split("/")[1] || "andrew-tailor-app";
+  if (
+    slugOwner.toLowerCase() !== username.toLowerCase() &&
+    (repoRes.status !== 200 || !repoRes.data?.permissions?.push)
+  ) {
+    cleanSlug = validateRepoSlugOrThrow(`${username}/${slugRepoName}`);
+    repoRes = await ghApiRequest<{ full_name: string; permissions?: { push?: boolean } }>(
+      token,
+      `/repos/${cleanSlug}`
+    );
+  }
+  const repoExists = repoRes.status === 200;
+
+  if (!hasRepoScope || !hasWorkflowScope) {
+    const missing: string[] = [];
+    if (!hasRepoScope) missing.push("repo");
+    if (!hasWorkflowScope) missing.push("workflow");
+    throw new Error(
+      `الرمز متصل بالحساب (${username}) لكنه يفتقر لصلاحية: ${missing.join(" + ")}. يرجى تفعيلها في GitHub.`
+    );
+  }
+
+  return {
+    ok: true,
+    username,
+    repoSlug: cleanSlug,
+    repoExists,
+    hasRepoScope,
+    hasWorkflowScope,
+    accountFlagged: restriction.accountFlagged,
+    accountFlaggedReason: restriction.accountFlaggedReason,
+    rateLimitLimit: restriction.rateLimitLimit,
+    publicProfile404: restriction.publicProfile404,
+    message: restriction.accountFlagged
+      ? `تم التحقق من الرمز (@${username})، لكن حساب GitHub مقيّد حالياً ويمنع تشغيل خوادم البناء Actions. اربط رمزاً لحساب GitHub آخر أو اطلب فك التقييد من دعم GitHub.`
+      : repoExists
+        ? `تم التحقق بنجاح! الحساب (@${username}) والمستودع (${cleanSlug}) جاهزان للبناء الفوري.`
+        : `تم التحقق بنجاح! الحساب (@${username}) جاهز وسيتم إنشاء المستودع (${cleanSlug}) تلقائياً عند أول بناء.`,
+  };
+}
+
+const INLINE_TEXT_EXTENSIONS = new Set([
+  ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".html", ".htm", ".css",
+  ".scss", ".md", ".txt", ".yml", ".yaml", ".xml", ".gradle", ".kts", ".properties",
+  ".pro", ".java", ".kt", ".swift", ".pbxproj", ".plist", ".strings", ".storyboard",
+  ".xib", ".sh", ".bat", ".svg", ".env", ".example", ".gitignore", ".npmrc",
+]);
+
+function isTextFileForInlineGitTree(relPath: string, buf: Buffer): boolean {
+  const base = path.basename(relPath).toLowerCase();
+  const ext = path.extname(relPath).toLowerCase();
+  if (
+    INLINE_TEXT_EXTENSIONS.has(ext) ||
+    base === "gradlew" ||
+    base === "podfile" ||
+    base === "gemfile" ||
+    base === ".gitignore"
+  ) {
+    // Reject only if buffer actually contains NUL bytes
+    return !buf.includes(0) && buf.byteLength <= 1_500_000;
+  }
+  return false;
+}
+
+async function runGitCmd(
+  args: string[],
+  cwd: string,
+  extraEnv: Record<string, string>,
+  timeoutMs = 120000
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync("git", args, {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 15 * 1024 * 1024,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        ...extraEnv,
+      },
+    });
+    return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
+  } catch (err: any) {
+    return {
+      ok: false,
+      stdout: String(err?.stdout || "").trim(),
+      stderr: String(err?.stderr || err?.message || "").trim(),
+    };
+  }
+}
+
+const CLOUD_TAG_PREFIX_MAP: Record<Exclude<CloudBuildPlatformTarget, "sync_only">, string> = {
+  android: "build-android",
+  windows: "build-windows",
+  ios: "build-ios",
+  all: "build-all",
+};
+
+function createGitAskPassEnv(token: string, tmpBase: string): {
+  askPassPath: string;
+  gitEnv: Record<string, string>;
+} {
+  const askPassPath = path.join(
+    tmpBase,
+    process.platform === "win32" ? "askpass.cmd" : "askpass.sh"
+  );
+  if (process.platform === "win32") {
+    fs.writeFileSync(
+      askPassPath,
+      `@echo off\r\nif "%~1"=="" goto tok\r\necho %~1 | findstr /I "Username" >nul && (echo x-access-token& exit /b 0)\r\n:tok\r\necho ${token}\r\n`,
+      "utf8"
+    );
+  } else {
+    fs.writeFileSync(
+      askPassPath,
+      `#!/bin/sh\ncase "$1" in\n  *Username*) printf 'x-access-token\\n' ;;\n  *) printf '%s\\n' "$ANDREW_GH_SYNC_TOKEN" ;;\nesac\n`,
+      "utf8"
+    );
+    fs.chmodSync(askPassPath, 0o700);
+  }
+
+  return {
+    askPassPath,
+    gitEnv: {
+      GIT_ASKPASS: askPassPath,
+      ANDREW_GH_SYNC_TOKEN: token,
+      GIT_AUTHOR_NAME: "Andrew Tailor Cloud Sync",
+      GIT_AUTHOR_EMAIL: "noreply@andrew-tailor.app",
+      GIT_COMMITTER_NAME: "Andrew Tailor Cloud Sync",
+      GIT_COMMITTER_EMAIL: "noreply@andrew-tailor.app",
+    },
+  };
+}
+
+async function detectRemoteDefaultBranchViaGit(
+  token: string,
+  repoSlug: string
+): Promise<string | null> {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "andrew-gh-ref-"));
+  try {
+    const { gitEnv } = createGitAskPassEnv(token, tmpBase);
+    const remoteUrl = `https://github.com/${repoSlug}.git`;
+    const lsRes = await runGitCmd(["ls-remote", "--symref", remoteUrl, "HEAD"], tmpBase, gitEnv, 25000);
+    if (lsRes.ok && lsRes.stdout) {
+      const m = lsRes.stdout.match(/ref:\s+refs\/heads\/([^\s]+)\s+HEAD/);
+      if (m?.[1]) return m[1];
+    }
+    return null;
+  } finally {
+    try {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+async function pushBuildTriggerTagViaGit(options: {
+  token: string;
+  repoSlug: string;
+  branch: string;
+  tagName: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "andrew-gh-tag-"));
+  const repoDir = path.join(tmpBase, "repo");
+  try {
+    const { gitEnv } = createGitAskPassEnv(options.token, tmpBase);
+    const remoteUrl = `https://github.com/${options.repoSlug}.git`;
+    const cloneRes = await runGitCmd(
+      ["clone", "--depth=1", "--single-branch", "--branch", options.branch, remoteUrl, repoDir],
+      tmpBase,
+      gitEnv,
+      60000
+    );
+    if (!cloneRes.ok) {
+      return { ok: false, error: cloneRes.stderr || cloneRes.stdout || "git clone failed for tag" };
+    }
+    await runGitCmd(["tag", "-f", options.tagName, "HEAD"], repoDir, gitEnv, 15000);
+    const pushRes = await runGitCmd(
+      ["push", "origin", `refs/tags/${options.tagName}`],
+      repoDir,
+      gitEnv,
+      60000
+    );
+    if (!pushRes.ok) {
+      return { ok: false, error: pushRes.stderr || pushRes.stdout || "git push tag failed" };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "git tag exception" };
+  } finally {
+    try {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+async function syncProjectViaNativeGitPush(options: {
+  token: string;
+  repoSlug: string;
+  branch: string;
+  projectFiles: Array<{ relPath: string; fullPath: string; size: number }>;
+  commitMessage: string;
+  triggerTagName?: string | null;
+}): Promise<{
+  ok: boolean;
+  uploadedFiles: number;
+  skippedUnchanged: number;
+  commitSha: string;
+  tagPushed: boolean;
+  error?: string;
+}> {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "andrew-gh-sync-"));
+  const repoDir = path.join(tmpBase, "repo");
+
+  try {
+    const { gitEnv } = createGitAskPassEnv(options.token, tmpBase);
+    const remoteUrl = `https://github.com/${options.repoSlug}.git`;
+
+    const cloneRes = await runGitCmd(
+      ["clone", "--depth=1", "--single-branch", "--branch", options.branch, remoteUrl, repoDir],
+      tmpBase,
+      gitEnv,
+      90000
+    );
+
+    if (!cloneRes.ok) {
+      fs.mkdirSync(repoDir, { recursive: true });
+      const initRes = await runGitCmd(["init", "-b", options.branch], repoDir, gitEnv, 15000);
+      if (!initRes.ok) {
+        await runGitCmd(["init"], repoDir, gitEnv, 15000);
+        await runGitCmd(["checkout", "-b", options.branch], repoDir, gitEnv, 15000);
+      }
+      await runGitCmd(["remote", "add", "origin", remoteUrl], repoDir, gitEnv, 15000);
+    }
+
+    // Build map of allowed target files and prune stale files from repoDir cleanly
+    const targetRelSet = new Set(options.projectFiles.map((f) => f.relPath));
+    const cleanRemovedFiles = (dir: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === ".git") continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(repoDir, full).replace(/\\/g, "/");
+        if (entry.isDirectory()) {
+          cleanRemovedFiles(full);
+          try {
+            if (fs.readdirSync(full).length === 0) fs.rmdirSync(full);
+          } catch {}
+        } else if (!targetRelSet.has(rel)) {
+          try {
+            fs.unlinkSync(full);
+          } catch {}
+        }
+      }
+    };
+    cleanRemovedFiles(repoDir);
+
+    for (const file of options.projectFiles) {
+      const dest = path.join(repoDir, file.relPath);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(file.fullPath, dest);
+      if (
+        process.platform !== "win32" &&
+        (file.relPath.endsWith("/gradlew") ||
+          file.relPath === "android/gradlew" ||
+          file.relPath.endsWith(".sh"))
+      ) {
+        try {
+          fs.chmodSync(dest, 0o755);
+        } catch {}
+      }
+    }
+
+    await runGitCmd(["config", "http.postBuffer", "157286400"], repoDir, gitEnv, 10000);
+    await runGitCmd(["add", "-A"], repoDir, gitEnv, 45000);
+
+    const statusRes = await runGitCmd(["status", "--porcelain"], repoDir, gitEnv, 20000);
+    const changedLines = statusRes.stdout
+      ? statusRes.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0)
+      : [];
+
+    let uploadedFiles = 0;
+    let skippedUnchanged = options.projectFiles.length;
+
+    if (changedLines.length > 0) {
+      const commitRes = await runGitCmd(
+        ["commit", "-m", options.commitMessage],
+        repoDir,
+        gitEnv,
+        45000
+      );
+      if (!commitRes.ok) {
+        return {
+          ok: false,
+          uploadedFiles: 0,
+          skippedUnchanged: 0,
+          commitSha: "",
+          tagPushed: false,
+          error: commitRes.stderr || commitRes.stdout || "git commit failed",
+        };
+      }
+
+      let pushRes = await runGitCmd(
+        ["push", "origin", `HEAD:${options.branch}`],
+        repoDir,
+        gitEnv,
+        150000
+      );
+      if (!pushRes.ok && !cloneRes.ok) {
+        pushRes = await runGitCmd(
+          ["push", "--force", "origin", `HEAD:${options.branch}`],
+          repoDir,
+          gitEnv,
+          150000
+        );
+      }
+      if (!pushRes.ok) {
+        return {
+          ok: false,
+          uploadedFiles: 0,
+          skippedUnchanged: 0,
+          commitSha: "",
+          tagPushed: false,
+          error: pushRes.stderr || pushRes.stdout || "git push failed",
+        };
+      }
+      uploadedFiles = changedLines.length;
+      skippedUnchanged = Math.max(0, options.projectFiles.length - changedLines.length);
+    }
+
+    let tagPushed = false;
+    if (options.triggerTagName) {
+      await runGitCmd(["tag", "-f", options.triggerTagName, "HEAD"], repoDir, gitEnv, 15000);
+      const pushTagRes = await runGitCmd(
+        ["push", "origin", `refs/tags/${options.triggerTagName}`],
+        repoDir,
+        gitEnv,
+        60000
+      );
+      tagPushed = pushTagRes.ok;
+    }
+
+    const headRes = await runGitCmd(["rev-parse", "HEAD"], repoDir, gitEnv, 10000);
+    return {
+      ok: true,
+      uploadedFiles,
+      skippedUnchanged,
+      commitSha: headRes.stdout || "HEAD",
+      tagPushed,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      uploadedFiles: 0,
+      skippedUnchanged: 0,
+      commitSha: "",
+      tagPushed: false,
+      error: err?.message || "git sync exception",
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+export async function syncProjectAndTriggerCloudBuild(options: {
+  token: string;
+  repoSlug?: string;
+  target: CloudBuildPlatformTarget;
+  autoCreateRepo?: boolean;
+  commitMessage?: string;
+  bumpVersion?: boolean;
+  bumpType?: VersionBumpKind;
+  cwd?: string;
+}): Promise<CloudSyncAndTriggerResponse> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) {
+    throw new Error("يرجى إدخال رمز GitHub Token أولاً لتشغيل بيئة التحويل السحابية.");
+  }
+
+  const cwd = options.cwd || process.cwd();
+  let cleanSlug = normalizeGithubRepoSlug(options.repoSlug || "");
+  let resolvedUsername = "";
+
+  const userRes = await ghApiRequest<{ login: string }>(token, "/user");
+  if (userRes.status === 401 || (!userRes.data?.login && userRes.status !== 403 && userRes.status !== 429)) {
+    throw new Error("رمز GitHub Token غير صالح أو منتهي الصلاحية. تأكد من اختيار صلاحية repo + workflow.");
+  }
+  if (userRes.data?.login) {
+    resolvedUsername = userRes.data.login;
+  }
+
+  if (!cleanSlug.includes("/")) {
+    if (!resolvedUsername) {
+      throw new Error(formatGithubApiError(userRes, "تعذر التحقق من حساب GitHub."));
+    }
+    cleanSlug = cleanSlug ? `${resolvedUsername}/${cleanSlug}` : `${resolvedUsername}/andrew-tailor-app`;
+  }
+
+  cleanSlug = validateRepoSlugOrThrow(cleanSlug);
+  let [owner, repoName] = cleanSlug.split("/");
+
+  let createdRepo = false;
+  let restApiRateLimited = false;
+  let branch = "main";
+  let repoUrl = `https://github.com/${cleanSlug}`;
+
+  let repoRes = await ghApiRequest<{
+    full_name: string;
+    html_url: string;
+    default_branch: string;
+    private: boolean;
+    permissions?: { push?: boolean };
+  }>(token, `/repos/${cleanSlug}`);
+
+  // If the token belongs to a different account and cannot push to the previously saved slug (e.g. flagged 2ndrw/andrew-tailor-app), retarget cleanly to the new owner's repo
+  if (
+    resolvedUsername &&
+    owner.toLowerCase() !== resolvedUsername.toLowerCase() &&
+    (repoRes.status === 404 || (repoRes.status === 200 && repoRes.data?.permissions && !repoRes.data.permissions.push))
+  ) {
+    cleanSlug = validateRepoSlugOrThrow(`${resolvedUsername}/${repoName}`);
+    [owner, repoName] = cleanSlug.split("/");
+    repoUrl = `https://github.com/${cleanSlug}`;
+    repoRes = await ghApiRequest<{
+      full_name: string;
+      html_url: string;
+      default_branch: string;
+      private: boolean;
+      permissions?: { push?: boolean };
+    }>(token, `/repos/${cleanSlug}`);
+  }
+
+  if (repoRes.status === 200 && repoRes.data) {
+    branch = repoRes.data.default_branch || "main";
+    repoUrl = repoRes.data.html_url || repoUrl;
+  } else if (repoRes.status === 404) {
+    if (options.autoCreateRepo === false) {
+      throw new Error(`المستودع ${cleanSlug} غير موجود على GitHub.`);
+    }
+    if (!resolvedUsername) {
+      const u = await ghApiRequest<{ login: string }>(token, "/user");
+      if (u.data?.login) resolvedUsername = u.data.login;
+    }
+    const createEndpoint =
+      resolvedUsername && owner.toLowerCase() === resolvedUsername.toLowerCase()
+        ? "/user/repos"
+        : `/orgs/${owner}/repos`;
+    const createRes = await ghApiRequest<{
+      full_name: string;
+      html_url: string;
+      default_branch: string;
+      private: boolean;
+      message?: string;
+    }>(token, createEndpoint, {
+      method: "POST",
+      body: JSON.stringify({
+        name: repoName,
+        description: "Andrew Tailor Manager - Multi-platform Cloud Build Repository",
+        private: false,
+        auto_init: true,
+      }),
+    });
+    if (createRes.status < 200 || createRes.status >= 300 || !createRes.data) {
+      throw new Error(
+        formatGithubApiError(
+          createRes,
+          `تعذر إنشاء مستودع البناء ${cleanSlug} تلقائياً على GitHub.`
+        )
+      );
+    }
+    createdRepo = true;
+    branch = createRes.data.default_branch || "main";
+    repoUrl = createRes.data.html_url || repoUrl;
+  } else if (repoRes.status === 403 || repoRes.status === 429) {
+    // REST API rate-limited: bypass REST completely and detect branch via Git Smart HTTP!
+    restApiRateLimited = true;
+    const detectedBranch = await detectRemoteDefaultBranchViaGit(token, cleanSlug);
+    if (detectedBranch) {
+      branch = detectedBranch;
+    }
+  } else {
+    throw new Error(
+      formatGithubApiError(repoRes, `تعذر الوصول للمستودع ${cleanSlug} (${repoRes.status}).`)
+    );
+  }
+
+  const versionSnapshot =
+    options.bumpVersion !== false
+      ? bumpAllPlatformVersions({ bumpType: options.bumpType || "patch", cwd })
+      : getMultiPlatformVersions(cwd);
+
+  const projectFiles = collectCleanProjectSourceFiles(cwd);
+  if (projectFiles.length === 0) {
+    throw new Error("لم يتم العثور على ملفات المشروع المصدرية للرفع.");
+  }
+
+  const appVer = versionSnapshot.version || readPackageVersion(cwd);
+  const commitMsg =
+    options.commitMessage?.trim() ||
+    `Cloud Build Sync v${appVer} (${new Date().toISOString()})`;
+  const triggerTagName =
+    options.target !== "sync_only"
+      ? `${CLOUD_TAG_PREFIX_MAP[options.target]}-v${appVer}-${Date.now().toString(36)}`
+      : null;
+
+  // 1) Primary fast path: Native Git Smart HTTP Push (1 packfile transfer, ZERO /git/blobs REST API calls!)
+  // When REST API is rate-limited, push the build trigger tag right inside the same Git push!
+  let uploadedFilesCount = 0;
+  let skippedUnchanged = 0;
+  let finalCommitSha = "HEAD";
+  let triggeredViaGitTag = false;
+
+  const gitPushRes = await syncProjectViaNativeGitPush({
+    token,
+    repoSlug: cleanSlug,
+    branch,
+    projectFiles,
+    commitMessage: commitMsg,
+    triggerTagName: restApiRateLimited ? triggerTagName : null,
+  });
+
+  if (gitPushRes.ok) {
+    uploadedFilesCount = gitPushRes.uploadedFiles;
+    skippedUnchanged = gitPushRes.skippedUnchanged;
+    finalCommitSha = gitPushRes.commitSha;
+    triggeredViaGitTag = Boolean(restApiRateLimited && gitPushRes.tagPushed);
+  } else {
+    if (restApiRateLimited) {
+      throw new Error(
+        `فشلت المزامنة عبر Git (${gitPushRes.error || "خطأ اتصال"}) أثناء التقييد المؤقت لـ GitHub REST API.`
+      );
+    }
+
+    // 2) Fallback path: Inline Git Trees for text files + throttled sequential blobs ONLY for binaries
+    let baseCommitSha: string | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const refRes = await ghApiRequest<{ object?: { sha?: string } }>(
+        token,
+        `/repos/${cleanSlug}/git/ref/heads/${encodeURIComponent(branch)}`
+      );
+      if (refRes.status === 200 && refRes.data?.object?.sha) {
+        baseCommitSha = refRes.data.object.sha;
+        break;
+      }
+      if (refRes.status === 404 || refRes.status === 409) break;
+      if (refRes.status === 403 || refRes.status === 429) {
+        throw new Error(formatGithubApiError(refRes, "تم تجاوز حد طلبات GitHub مؤقتاً."));
+      }
+      await new Promise((r) => setTimeout(r, 700));
+    }
+
+    if (!baseCommitSha) {
+      const bootstrapRes = await ghApiRequest<{ commit?: { sha?: string } }>(
+        token,
+        `/repos/${cleanSlug}/contents/README.md`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            message: "Initialize repository for Andrew Tailor Cloud Build",
+            content: Buffer.from("# Andrew Tailor Manager\n", "utf8").toString("base64"),
+            branch,
+          }),
+        }
+      );
+      if (bootstrapRes.status >= 200 && bootstrapRes.status < 300 && bootstrapRes.data?.commit?.sha) {
+        baseCommitSha = bootstrapRes.data.commit.sha;
+      } else {
+        throw new Error(formatGithubApiError(bootstrapRes, "تعذر تهيئة الفرع الأساسي في المستودع."));
+      }
+    }
+
+    const commitObjRes = await ghApiRequest<{ tree?: { sha?: string } }>(
+      token,
+      `/repos/${cleanSlug}/git/commits/${baseCommitSha}`
+    );
+    const baseTreeSha = commitObjRes.data?.tree?.sha;
+    if (!baseTreeSha) {
+      throw new Error(formatGithubApiError(commitObjRes, "تعذر قراءة شجرة الملفات الحالية في المستودع."));
+    }
+
+    const remoteTreeRes = await ghApiRequest<{
+      tree?: Array<{ path: string; sha: string; type: string }>;
+    }>(token, `/repos/${cleanSlug}/git/trees/${baseTreeSha}?recursive=1`);
+    const remoteBlobMap = new Map<string, string>();
+    if (remoteTreeRes.status === 200 && Array.isArray(remoteTreeRes.data?.tree)) {
+      for (const item of remoteTreeRes.data.tree) {
+        if (item.type === "blob") remoteBlobMap.set(item.path, item.sha);
+      }
+    }
+
+    const treeEntries: Array<{
+      path: string;
+      mode: string;
+      type: "blob";
+      sha?: string;
+      content?: string;
+    }> = [];
+    const binaryFilesToUpload: Array<{ relPath: string; mode: string; contentBase64: string }> = [];
+
+    for (const file of projectFiles) {
+      const buf = fs.readFileSync(file.fullPath);
+      const localSha = computeGitBlobSha(buf);
+      const mode =
+        file.relPath.endsWith("/gradlew") ||
+        file.relPath === "android/gradlew" ||
+        file.relPath.endsWith(".sh")
+          ? "100755"
+          : "100644";
+      const remoteSha = remoteBlobMap.get(file.relPath);
+      if (remoteSha && remoteSha === localSha) {
+        skippedUnchanged++;
+        treeEntries.push({ path: file.relPath, mode, type: "blob", sha: remoteSha });
+      } else if (isTextFileForInlineGitTree(file.relPath, buf)) {
+        uploadedFilesCount++;
+        treeEntries.push({
+          path: file.relPath,
+          mode,
+          type: "blob",
+          content: buf.toString("utf8"),
+        });
+      } else {
+        uploadedFilesCount++;
+        binaryFilesToUpload.push({
+          relPath: file.relPath,
+          mode,
+          contentBase64: buf.toString("base64"),
+        });
+      }
+    }
+
+    // Sequential upload ONLY for changed binary files to respect secondary rate limits
+    for (let idx = 0; idx < binaryFilesToUpload.length; idx++) {
+      const item = binaryFilesToUpload[idx];
+      if (idx > 0) await new Promise((r) => setTimeout(r, 350));
+      const blobRes = await ghApiRequest<{ sha: string; message?: string }>(
+        token,
+        `/repos/${cleanSlug}/git/blobs`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            content: item.contentBase64,
+            encoding: "base64",
+          }),
+        }
+      );
+      if (blobRes.status < 200 || blobRes.status >= 300 || !blobRes.data?.sha) {
+        throw new Error(
+          formatGithubApiError(blobRes, `فشل رفع الملف ${item.relPath} إلى بيئة البناء.`)
+        );
+      }
+      treeEntries.push({
+        path: item.relPath,
+        mode: item.mode,
+        type: "blob",
+        sha: blobRes.data.sha,
+      });
+    }
+
+    finalCommitSha = baseCommitSha;
+    if (uploadedFilesCount > 0) {
+      const newTreeRes = await ghApiRequest<{ sha: string; message?: string }>(
+        token,
+        `/repos/${cleanSlug}/git/trees`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            base_tree: baseTreeSha,
+            tree: treeEntries,
+          }),
+        }
+      );
+      if (newTreeRes.status < 200 || newTreeRes.status >= 300 || !newTreeRes.data?.sha) {
+        throw new Error(formatGithubApiError(newTreeRes, "فشل إنشاء شجرة التحديثات على GitHub."));
+      }
+
+      const newCommitRes = await ghApiRequest<{ sha: string; message?: string }>(
+        token,
+        `/repos/${cleanSlug}/git/commits`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            message: commitMsg,
+            tree: newTreeRes.data.sha,
+            parents: [baseCommitSha],
+          }),
+        }
+      );
+      if (newCommitRes.status < 200 || newCommitRes.status >= 300 || !newCommitRes.data?.sha) {
+        throw new Error(formatGithubApiError(newCommitRes, "فشل حفظ التعديل في المستودع السحابي."));
+      }
+
+      const updateRefRes = await ghApiRequest(
+        token,
+        `/repos/${cleanSlug}/git/refs/heads/${encodeURIComponent(branch)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            sha: newCommitRes.data.sha,
+            force: true,
+          }),
+        }
+      );
+      if (updateRefRes.status < 200 || updateRefRes.status >= 300) {
+        throw new Error(formatGithubApiError(updateRefRes, "فشل تحديث الفرع الرئيسي بالملفات الجديدة."));
+      }
+      finalCommitSha = newCommitRes.data.sha;
+    }
+  }
+
+  let dispatchedWorkflow: string | null = null;
+  if (options.target !== "sync_only") {
+    const accountRestriction = await detectGithubAccountRestriction({
+      username: resolvedUsername || owner,
+      rateLimitLimit: repoRes.rateLimitLimit,
+    });
+    if (accountRestriction.accountFlagged) {
+      throw new Error(
+        `تم رفع الكود إلى المستودع (${cleanSlug})، لكن GitHub أوقف خوادم البناء Actions على الحساب (@${resolvedUsername || owner}) لأن الحساب مقيّد حالياً (${accountRestriction.rateLimitLimit ?? 60} طلب/ساعة وصفحة الحساب العامة غير متاحة). لهذا تظهر رسالة «Unable to enable Actions» وتبقى Releases فارغة. الحل: اربط رمز GitHub من حساب آخر سليم في الإعدادات المتقدمة أو قدّم طلباً لفك التقييد في support.github.com/contact/account.`
+      );
+    }
+
+    // Auto-sync Android Release Keystore secrets to the target repo if configured locally
+    if ((options.target === "android" || options.target === "all") && hasConfiguredAndroidKeystore()) {
+      try {
+        const ksStatus = getAndroidKeystoreStatus(cleanSlug);
+        if (!ksStatus.syncedToRepo) {
+          await syncAndroidKeystoreToGithub({ token, repoSlug: cleanSlug });
+        }
+      } catch {}
+    }
+
+    dispatchedWorkflow = CLOUD_WORKFLOW_MAP[options.target];
+    let dispatchOk = triggeredViaGitTag;
+    let dispatchError = "";
+
+    if (!dispatchOk) {
+      // Proactively ensure Actions is enabled and permissions set to write
+      try {
+        await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions`, {
+          method: "PUT",
+          body: JSON.stringify({ enabled: true, allowed_actions: "all" }),
+        });
+        await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions/workflow`, {
+          method: "PUT",
+          body: JSON.stringify({
+            default_workflow_permissions: "write",
+            can_approve_pull_request_reviews: true,
+          }),
+        });
+      } catch {}
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0 || uploadedFilesCount > 0) {
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 1200 : 1500));
+        }
+        const dispRes = await ghApiRequest<{ message?: string }>(
+          token,
+          `/repos/${cleanSlug}/actions/workflows/${encodeURIComponent(dispatchedWorkflow)}/dispatches`,
+          {
+            method: "POST",
+            body: JSON.stringify({ ref: branch }),
+          }
+        );
+        if (dispRes.status === 204 || (dispRes.status >= 200 && dispRes.status < 300)) {
+          dispatchOk = true;
+          break;
+        }
+
+        const rawErr = String((dispRes.data as any)?.message || dispRes.rawText || "");
+        // If Actions is disabled on a private repo (or status 403/422 with Actions error), auto-heal by making it Public!
+        if (
+          (dispRes.status === 403 || dispRes.status === 422) &&
+          (rawErr.toLowerCase().includes("action") || rawErr.toLowerCase().includes("disabled") || repoRes.data?.private)
+        ) {
+          try {
+            await ghApiRequest(token, `/repos/${cleanSlug}`, {
+              method: "PATCH",
+              body: JSON.stringify({ private: false }),
+            });
+            await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions`, {
+              method: "PUT",
+              body: JSON.stringify({ enabled: true, allowed_actions: "all" }),
+            });
+            await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions/workflow`, {
+              method: "PUT",
+              body: JSON.stringify({
+                default_workflow_permissions: "write",
+                can_approve_pull_request_reviews: true,
+              }),
+            });
+            const retryRes = await ghApiRequest(
+              token,
+              `/repos/${cleanSlug}/actions/workflows/${encodeURIComponent(dispatchedWorkflow)}/dispatches`,
+              { method: "POST", body: JSON.stringify({ ref: branch }) }
+            );
+            if (retryRes.status === 204 || (retryRes.status >= 200 && retryRes.status < 300)) {
+              dispatchOk = true;
+              break;
+            }
+          } catch {}
+        }
+
+        dispatchError = formatGithubApiError(dispRes, `HTTP ${dispRes.status}`);
+        // If REST dispatch is rate-limited (403/429) or still indexing (404), break out to zero-API Git Tag fallback immediately
+        if (dispRes.status === 403 || dispRes.status === 429) {
+          restApiRateLimited = true;
+          break;
+        }
+        if (dispRes.status !== 404) break;
+      }
+    }
+
+    // Zero-REST-API Git Tag Fallback Trigger (works 100% even when REST rate limit is 0!)
+    if (!dispatchOk && triggerTagName) {
+      const tagRes = await pushBuildTriggerTagViaGit({
+        token,
+        repoSlug: cleanSlug,
+        branch,
+        tagName: triggerTagName,
+      });
+      if (tagRes.ok) {
+        dispatchOk = true;
+        triggeredViaGitTag = true;
+      } else if (!dispatchError) {
+        dispatchError = tagRes.error || "تعذر دفع وسم التشغيل السحابي.";
+      }
+    }
+
+    if (!dispatchOk) {
+      throw new Error(
+        `تمت مزامنة الكود بنجاح لكن تعذر تشغيل البناء (${dispatchedWorkflow}): ${dispatchError}`
+      );
+    }
+  }
+
+  const actionsUrl = `https://github.com/${cleanSlug}/actions`;
+  return {
+    ok: true,
+    repoSlug: cleanSlug,
+    repoUrl,
+    createdRepo,
+    uploadedFiles: uploadedFilesCount,
+    skippedUnchanged,
+    totalFiles: projectFiles.length,
+    commitSha: finalCommitSha,
+    dispatchedWorkflow,
+    actionsUrl,
+    versionSnapshot,
+    message: dispatchedWorkflow
+      ? triggeredViaGitTag
+        ? `تمت ترقية الإصدار إلى v${versionSnapshot.version} ورفع الكود وبدء البناء السحابي (${dispatchedWorkflow}) تلقائياً عبر Git بنجاح (دون استهلاك حصة REST API)!`
+        : `تمت ترقية الإصدار إلى v${versionSnapshot.version} ورفع ${uploadedFilesCount} ملف وبدء البناء السحابي (${dispatchedWorkflow}) تلقائياً!`
+      : `تمت ترقية الإصدار إلى v${versionSnapshot.version} ومزامنة ${uploadedFilesCount} ملف بنجاح (وتخطي ${skippedUnchanged} ملف مطابق).`,
+  };
+}
+
+export async function getCloudBuildStatus(options: {
+  token: string;
+  repoSlug: string;
+}): Promise<CloudBuildStatusResponse> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) {
+    throw new Error("يرجى إدخال GitHub Token أولاً.");
+  }
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+  const owner = cleanSlug.split("/")[0];
+  const repoUrl = `https://github.com/${cleanSlug}`;
+  const actionsUrl = `${repoUrl}/actions`;
+  const releasesUrl = `${repoUrl}/releases`;
+
+  const [runsRes, artifactsRes, releasesRes, repoRes, permsRes] = await Promise.all([
+    ghApiRequest<{ workflow_runs?: any[] }>(
+      token,
+      `/repos/${cleanSlug}/actions/runs?per_page=8`
+    ),
+    ghApiRequest<{ artifacts?: any[] }>(
+      token,
+      `/repos/${cleanSlug}/actions/artifacts?per_page=15`
+    ),
+    ghApiRequest<any[]>(
+      token,
+      `/repos/${cleanSlug}/releases?per_page=4`
+    ).catch(() => null),
+    ghApiRequest<{ private: boolean; html_url?: string; default_branch?: string }>(
+      token,
+      `/repos/${cleanSlug}`
+    ).catch(() => null),
+    ghApiRequest<{ enabled: boolean }>(
+      token,
+      `/repos/${cleanSlug}/actions/permissions`
+    ).catch(() => null),
+  ]);
+
+  const effectiveRateLimit = runsRes.rateLimitLimit ?? repoRes?.rateLimitLimit ?? null;
+  const restriction = await detectGithubAccountRestriction({
+    username: owner,
+    rateLimitLimit: effectiveRateLimit,
+  });
+
+  const rawReleases = Array.isArray(releasesRes?.data) ? releasesRes!.data : [];
+  const releaseAssets: CloudReleaseAssetInfo[] = [];
+  for (const rel of rawReleases) {
+    const tagName = String(rel?.tag_name || "");
+    const assetsList = Array.isArray(rel?.assets) ? rel.assets : [];
+    for (const asset of assetsList) {
+      const name = String(asset?.name || "");
+      if (!name) continue;
+      releaseAssets.push({
+        id: Number(asset.id),
+        name,
+        sizeInBytes: Number(asset.size || 0),
+        createdAt: String(asset.updated_at || asset.created_at || rel.published_at || ""),
+        tagName,
+        browserDownloadUrl: String(asset.browser_download_url || ""),
+        apiUrl: String(asset.url || ""),
+        platformKind: classifyCloudArtifactKind(name),
+      });
+    }
+  }
+
+  if (runsRes.status === 403 || runsRes.status === 429) {
+    return {
+      ok: true,
+      repoSlug: cleanSlug,
+      repoUrl,
+      actionsUrl,
+      releasesUrl,
+      isPrivate: Boolean(repoRes?.data?.private ?? false),
+      actionsEnabled: restriction.accountFlagged ? false : true,
+      actionsMayBeDisabled: restriction.accountFlagged,
+      accountFlagged: restriction.accountFlagged,
+      accountFlaggedReason: restriction.accountFlaggedReason,
+      rateLimitLimit: restriction.rateLimitLimit,
+      publicProfile404: restriction.publicProfile404,
+      defaultBranch: "main",
+      runs: [],
+      artifacts: [],
+      releaseAssets,
+      rateLimited: true,
+      rateLimitMessage: restriction.accountFlagged
+        ? restriction.accountFlaggedReason
+        : formatGithubApiError(
+            runsRes,
+            "تم تجاوز حد استعلامات GitHub مؤقتاً. يمكنك فتح صفحة الإصدارات أو سجل Actions مباشرة لتنزيل ملف APK المبني."
+          ),
+    };
+  }
+  if (runsRes.status < 200 || runsRes.status >= 300) {
+    throw new Error(formatGithubApiError(runsRes, "تعذر قراءة حالة مستودع البناء السحابي."));
+  }
+
+  const rawRuns = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data.workflow_runs : [];
+  let activeJobFetches = 0;
+  const runs: CloudBuildRunInfo[] = await Promise.all(
+    rawRuns.slice(0, 6).map(async (run) => {
+      let steps: CloudBuildStepInfo[] | undefined = undefined;
+      const isRunActive =
+        run.status === "in_progress" || run.status === "queued" || run.status === "waiting";
+      if (isRunActive && activeJobFetches < 3) {
+        activeJobFetches++;
+        const jobsRes = await ghApiRequest<{ jobs?: Array<{ steps?: any[] }> }>(
+          token,
+          `/repos/${cleanSlug}/actions/runs/${run.id}/jobs`
+        ).catch(() => null);
+        const firstJobs = jobsRes?.data?.jobs || [];
+        if (firstJobs.length > 0) {
+          steps = firstJobs.flatMap((j) =>
+            (j.steps || []).map((s) => ({
+              name: String(s.name || ""),
+              status: String(s.status || ""),
+              conclusion: s.conclusion ? String(s.conclusion) : null,
+              number: Number(s.number || 0),
+            }))
+          );
+        }
+      }
+      return {
+        id: Number(run.id),
+        name: String(run.name || run.display_title || "Cloud Build"),
+        workflowPath: String(run.path || ""),
+        status: String(run.status || "queued"),
+        conclusion: run.conclusion ? String(run.conclusion) : null,
+        createdAt: String(run.created_at || ""),
+        updatedAt: String(run.updated_at || ""),
+        htmlUrl: String(run.html_url || actionsUrl),
+        steps,
+      };
+    })
+  );
+
+  const rawArtifacts = Array.isArray(artifactsRes.data?.artifacts) ? artifactsRes.data.artifacts : [];
+  const artifacts: CloudBuildArtifactInfo[] = rawArtifacts
+    .filter((a) => !a.expired)
+    .map((a) => ({
+      id: Number(a.id),
+      name: String(a.name || "artifact"),
+      sizeInBytes: Number(a.size_in_bytes || 0),
+      createdAt: String(a.created_at || ""),
+      expiresAt: String(a.expires_at || ""),
+      workflowRunId: a.workflow_run?.id ? Number(a.workflow_run.id) : null,
+      expired: Boolean(a.expired),
+      platformKind: classifyCloudArtifactKind(String(a.name || "")),
+    }));
+
+  const firstHeadRepo = rawRuns[0]?.repository;
+  const isPrivate = Boolean(repoRes?.data?.private ?? (firstHeadRepo?.private ?? true));
+  const actionsEnabled = restriction.accountFlagged ? false : (permsRes?.data?.enabled ?? true);
+  const actionsMayBeDisabled = restriction.accountFlagged || (isPrivate && rawRuns.length === 0);
+
+  return {
+    ok: true,
+    repoSlug: cleanSlug,
+    repoUrl: repoRes?.data?.html_url || firstHeadRepo?.html_url || repoUrl,
+    actionsUrl,
+    releasesUrl,
+    isPrivate,
+    actionsEnabled,
+    actionsMayBeDisabled,
+    accountFlagged: restriction.accountFlagged,
+    accountFlaggedReason: restriction.accountFlaggedReason,
+    rateLimitLimit: restriction.rateLimitLimit,
+    publicProfile404: restriction.publicProfile404,
+    defaultBranch: String(repoRes?.data?.default_branch || rawRuns[0]?.head_branch || "main"),
+    runs,
+    artifacts,
+    releaseAssets,
+  };
+}
+
+export async function downloadCloudReleaseAssetPayload(options: {
+  token: string;
+  repoSlug: string;
+  assetId: number;
+  fallbackFilename?: string;
+}): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) {
+    throw new Error("يرجى إدخال GitHub Token أولاً.");
+  }
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+  const apiUrl = `https://api.github.com/repos/${cleanSlug}/releases/assets/${Number(options.assetId)}`;
+
+  const metaRes = await ghApiRequest<{ name?: string; content_type?: string }>(token, apiUrl).catch(() => null);
+  const resolvedName =
+    metaRes?.data?.name || options.fallbackFilename || `andrew-release-asset-${options.assetId}`;
+
+  const initRes = await fetch(apiUrl, {
+    method: "GET",
+    redirect: "manual",
+    headers: {
+      Accept: "application/octet-stream",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "Andrew-Tailor-Cloud-Builder",
+    },
+  });
+
+  let binRes: Response;
+  if (initRes.status >= 300 && initRes.status < 400) {
+    const location = initRes.headers.get("location");
+    if (!location) {
+      throw new Error("تعذر الحصول على رابط تنزيل الملف من صفحة الإصدارات.");
+    }
+    binRes = await fetch(location, { method: "GET" });
+  } else {
+    binRes = initRes;
+  }
+
+  if (!binRes.ok) {
+    throw new Error(`فشل تنزيل ملف التثبيت من الإصدار السحابي (${binRes.status}).`);
+  }
+
+  const buffer = Buffer.from(await binRes.arrayBuffer());
+  const lower = resolvedName.toLowerCase();
+  const contentType = lower.endsWith(".apk")
+    ? "application/vnd.android.package-archive"
+    : lower.endsWith(".exe")
+      ? "application/vnd.microsoft.portable-executable"
+      : lower.endsWith(".ipa")
+        ? "application/octet-stream"
+        : metaRes?.data?.content_type || "application/zip";
+
+  return {
+    buffer,
+    filename: resolvedName,
+    contentType,
+  };
+}
+
+export async function downloadCloudBuildArtifactPayload(options: {
+  token: string;
+  repoSlug: string;
+  artifactId: number;
+  extractSingle?: boolean;
+}): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) {
+    throw new Error("يرجى إدخال GitHub Token أولاً.");
+  }
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+  const artifactUrl = `https://api.github.com/repos/${cleanSlug}/actions/artifacts/${Number(options.artifactId)}/zip`;
+
+  const initRes = await fetch(artifactUrl, {
+    method: "GET",
+    redirect: "manual",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "Andrew-Tailor-Cloud-Builder",
+    },
+  });
+
+  let zipRes: Response;
+  if (initRes.status >= 300 && initRes.status < 400) {
+    const location = initRes.headers.get("location");
+    if (!location) {
+      throw new Error("تعذر الحصول على رابط تنزيل الملف من خادم البناء.");
+    }
+    zipRes = await fetch(location, { method: "GET" });
+  } else {
+    zipRes = initRes;
+  }
+
+  if (!zipRes.ok) {
+    throw new Error(`فشل تنزيل حزمة البناء من السحابة (${zipRes.status}).`);
+  }
+
+  const zipBuffer = Buffer.from(await zipRes.arrayBuffer());
+
+  if (options.extractSingle !== false) {
+    try {
+      const unpacked = unzipSync(new Uint8Array(zipBuffer));
+      const fileEntries = Object.entries(unpacked).filter(
+        ([entryName, bytes]) => !entryName.endsWith("/") && bytes && bytes.byteLength > 0
+      );
+      const installerEntry =
+        fileEntries.find(([n]) => /setup.*\.exe$/i.test(n)) ||
+        fileEntries.find(([n]) => /\.(apk|exe|ipa)$/i.test(n)) ||
+        (fileEntries.length === 1 ? fileEntries[0] : null);
+
+      if (installerEntry) {
+        const [entryName, entryBytes] = installerEntry;
+        const baseName = path.basename(entryName);
+        const lower = baseName.toLowerCase();
+        const contentType = lower.endsWith(".apk")
+          ? "application/vnd.android.package-archive"
+          : lower.endsWith(".exe")
+            ? "application/vnd.microsoft.portable-executable"
+            : lower.endsWith(".ipa")
+              ? "application/octet-stream"
+              : "application/zip";
+        return {
+          buffer: Buffer.from(entryBytes),
+          filename: baseName,
+          contentType,
+        };
+      }
+    } catch {
+      // Fallback to raw zip response if unpacking fails
+    }
+  }
+
+  return {
+    buffer: zipBuffer,
+    filename: `andrew-cloud-artifact-${options.artifactId}.zip`,
+    contentType: "application/zip",
+  };
+}
+
+export async function setCloudRepoVisibility(options: {
+  token: string;
+  repoSlug: string;
+  isPrivate: boolean;
+}): Promise<{ ok: boolean; repoSlug: string; isPrivate: boolean; message: string }> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+
+  const res = await ghApiRequest<{ private: boolean }>(token, `/repos/${cleanSlug}`, {
+    method: "PATCH",
+    body: JSON.stringify({ private: options.isPrivate }),
+  });
+  if (res.status < 200 || res.status >= 300 || !res.data) {
+    throw new Error(formatGithubApiError(res, "تعذر تغيير حالة خصوصية المستودع على GitHub."));
+  }
+
+  // If set to public, ensure Actions permissions are enabled as well
+  if (!options.isPrivate) {
+    try {
+      await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled: true, allowed_actions: "all" }),
+      });
+      await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions/workflow`, {
+        method: "PUT",
+        body: JSON.stringify({
+          default_workflow_permissions: "write",
+          can_approve_pull_request_reviews: true,
+        }),
+      });
+    } catch {}
+  }
+
+  const isNowPrivate = Boolean(res.data.private);
+  return {
+    ok: true,
+    repoSlug: cleanSlug,
+    isPrivate: isNowPrivate,
+    message: isNowPrivate
+      ? "تم تحويل المستودع إلى خاص (Private). ملاحظة: قد يتطلب تشغيل Actions بطاقة بنكية مسجلة في حساب GitHub."
+      : "تم تحويل المستودع إلى عام (Public) بنجاح! خوادم البناء (Actions) وصفحة التحميل (Releases) مفتوحة الآن مجاناً ١٠٠٪ بدون أي بطاقة.",
+  };
+}
+
+export async function enableCloudRepoActionsAndPermissions(options: {
+  token: string;
+  repoSlug: string;
+}): Promise<{ ok: boolean; repoSlug: string; actionsEnabled: boolean; message: string }> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+
+  const actPermRes = await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled: true, allowed_actions: "all" }),
+  });
+  if (actPermRes.status < 200 || actPermRes.status >= 300) {
+    throw new Error(formatGithubApiError(actPermRes, "تعذر تفعيل خوادم GitHub Actions عبر API."));
+  }
+
+  await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions/workflow`, {
+    method: "PUT",
+    body: JSON.stringify({
+      default_workflow_permissions: "write",
+      can_approve_pull_request_reviews: true,
+    }),
+  }).catch(() => null);
+
+  return {
+    ok: true,
+    repoSlug: cleanSlug,
+    actionsEnabled: true,
+    message: "تم تفعيل خوادم GitHub Actions وصلاحيات كتابة الإصدارات (Releases) بنجاح!",
+  };
+}
+
+export async function fixAndEnableCloudRepoActions(options: {
+  token: string;
+  repoSlug: string;
+  makePublic?: boolean;
+  triggerBuild?: boolean;
+}): Promise<{
+  ok: boolean;
+  repoSlug: string;
+  isPrivate: boolean;
+  actionsEnabled: boolean;
+  triggered: boolean;
+  message: string;
+}> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+  const owner = cleanSlug.split("/")[0];
+
+  let isPrivate = false;
+  let observedLimit: number | null = null;
+  // 1. If makePublic is requested (defaults to true), switch repo to Public
+  if (options.makePublic !== false) {
+    const patchRes = await ghApiRequest<{ private: boolean }>(token, `/repos/${cleanSlug}`, {
+      method: "PATCH",
+      body: JSON.stringify({ private: false }),
+    });
+    observedLimit = patchRes.rateLimitLimit;
+    if (patchRes.status === 200 && patchRes.data) {
+      isPrivate = Boolean(patchRes.data.private);
+    }
+  } else {
+    const getRes = await ghApiRequest<{ private: boolean }>(token, `/repos/${cleanSlug}`);
+    observedLimit = getRes.rateLimitLimit;
+    if (getRes.status === 200 && getRes.data) {
+      isPrivate = Boolean(getRes.data.private);
+    }
+  }
+
+  const restriction = await detectGithubAccountRestriction({
+    username: owner,
+    rateLimitLimit: observedLimit,
+  });
+  if (restriction.accountFlagged) {
+    throw new Error(
+      restriction.accountFlaggedReason ||
+        `تعذر تفعيل خوادم Actions لأن حساب GitHub (@${owner}) مقيّد حالياً. اربط رمز لحساب GitHub آخر سليم أو اطلب فك التقييد من support.github.com/contact/account.`
+    );
+  }
+
+  // 2. Enable Actions permissions
+  const actPermRes = await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled: true, allowed_actions: "all" }),
+  });
+
+  // 3. Set workflow permissions to write
+  await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions/workflow`, {
+    method: "PUT",
+    body: JSON.stringify({
+      default_workflow_permissions: "write",
+      can_approve_pull_request_reviews: true,
+    }),
+  }).catch(() => null);
+
+  // 4. Optionally trigger build workflow immediately
+  let triggered = false;
+  let triggerMsg = "";
+  if (options.triggerBuild !== false) {
+    let branch = "main";
+    const repoInfo = await ghApiRequest<{ default_branch: string }>(token, `/repos/${cleanSlug}`);
+    if (repoInfo.data?.default_branch) branch = repoInfo.data.default_branch;
+
+    const dispRes = await ghApiRequest(
+      token,
+      `/repos/${cleanSlug}/actions/workflows/build-all-platforms.yml/dispatches`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ref: branch }),
+      }
+    );
+    if (dispRes.status === 204 || (dispRes.status >= 200 && dispRes.status < 300)) {
+      triggered = true;
+      triggerMsg = "وتم إطلاق بناء جميع المنصات (APK + EXE + IPA) بنجاح!";
+    } else {
+      const snap = getMultiPlatformVersions();
+      const appVer = snap.version || "3.2.1";
+      const tag = `build-all-v${appVer}-${Date.now().toString(36)}`;
+      const tagRes = await pushBuildTriggerTagViaGit({
+        token,
+        repoSlug: cleanSlug,
+        branch,
+        tagName: tag,
+      });
+      if (tagRes.ok) {
+        triggered = true;
+        triggerMsg = "وتم إطلاق البناء السحابي عبر وسم Git بنجاح!";
+      }
+    }
+  }
+
+  const actionsEnabled = actPermRes.status >= 200 && actPermRes.status < 300;
+  const statusDesc = isPrivate
+    ? "تم تفعيل خوادم GitHub Actions للمستودع الخاص"
+    : "تم تحويل المستودع إلى عام (Public) بنجاح وتفعيل خوادم GitHub Actions المجانية وصلاحيات النشر";
+
+  return {
+    ok: true,
+    repoSlug: cleanSlug,
+    isPrivate,
+    actionsEnabled,
+    triggered,
+    message: `${statusDesc}. ${triggerMsg}`,
+  };
+}
+
+let cachedServerIdentity: { tokenHash: string; username: string; defaultRepoSlug: string; resolvedAt: number } | null = null;
+
+async function resolveCachedServerIdentity(
+  token: string
+): Promise<{ username: string; defaultRepoSlug: string } | null> {
+  const hash = crypto.createHash("sha256").update(token).digest("hex").slice(0, 12);
+  if (
+    cachedServerIdentity &&
+    cachedServerIdentity.tokenHash === hash &&
+    Date.now() - cachedServerIdentity.resolvedAt < 30 * 60 * 1000
+  ) {
+    return {
+      username: cachedServerIdentity.username,
+      defaultRepoSlug: cachedServerIdentity.defaultRepoSlug,
+    };
+  }
+  try {
+    const userRes = await ghApiRequest<{ login: string }>(token, "/user");
+    const login = userRes.data?.login;
+    if (login) {
+      const slug = `${login}/andrew-tailor-app`;
+      cachedServerIdentity = {
+        tokenHash: hash,
+        username: login,
+        defaultRepoSlug: slug,
+        resolvedAt: Date.now(),
+      };
+      return { username: login, defaultRepoSlug: slug };
+    }
+  } catch {}
+  return null;
+}
+
+export async function checkGithubOtaUpdates(options: {
+  token?: string;
+  repoSlug?: string;
+}): Promise<GithubOtaCheckResponse> {
+  const token = resolveEffectiveCloudToken(options.token);
+  let cleanSlug = normalizeGithubRepoSlug(options.repoSlug || "");
+  if (!cleanSlug || !cleanSlug.includes("/")) {
+    if (!token) {
+      throw new Error("يرجى إدخال اسم المستودع أو رمز GitHub لفحص التحديثات.");
+    }
+    const id = await resolveCachedServerIdentity(token);
+    if (!id) {
+      throw new Error("تعذر تحديد حساب GitHub من الرمز. يرجى التأكد من صلاحية الرمز.");
+    }
+    cleanSlug = cleanSlug ? `${id.username}/${cleanSlug}` : id.defaultRepoSlug;
+  }
+  cleanSlug = validateRepoSlugOrThrow(cleanSlug);
+
+  const repoUrl = `https://github.com/${cleanSlug}`;
+  const releasesUrl = `${repoUrl}/releases`;
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "Andrew-Tailor-Cloud-Builder",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const fetchGh = async <T = any>(apiPath: string) => {
+    const res = await fetch(`https://api.github.com${apiPath}`, { headers });
+    const text = await res.text();
+    let data: T | null = null;
+    try {
+      data = text ? (JSON.parse(text) as T) : null;
+    } catch {}
+    return { status: res.status, data };
+  };
+
+  const [repoRes, releasesRes, artifactsRes] = await Promise.all([
+    fetchGh<{ private?: boolean; html_url?: string }>(`/repos/${cleanSlug}`).catch(() => null),
+    fetchGh<any[]>(`/repos/${cleanSlug}/releases?per_page=5`).catch(() => null),
+    token ? fetchGh<{ artifacts?: any[] }>(`/repos/${cleanSlug}/actions/artifacts?per_page=15`).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  if (releasesRes && (releasesRes.status === 403 || releasesRes.status === 429)) {
+    return {
+      ok: true,
+      repoSlug: cleanSlug,
+      repoUrl,
+      releasesUrl,
+      isPrivate: Boolean(repoRes?.data?.private),
+      latestVersion: "",
+      tagName: "",
+      publishedAt: "",
+      releaseNotes: "",
+      remoteMeta: null,
+      otaReleaseAsset: null,
+      otaArtifact: null,
+      apkAsset: null,
+      exeAsset: null,
+      ipaAsset: null,
+      apkArtifact: null,
+      exeArtifact: null,
+      ipaArtifact: null,
+      rateLimited: true,
+      message: "تم تجاوز حد طلبات GitHub مؤقتاً. حاول بعد دقيقة أو افتح صفحة الإصدارات مباشرة.",
+    };
+  }
+
+  const rawReleases = Array.isArray(releasesRes?.data) ? releasesRes!.data.filter((r) => !r.draft) : [];
+  let latestRel: any = rawReleases[0] || null;
+  let otaReleaseAsset: CloudReleaseAssetInfo | null = null;
+  let metaReleaseAssetId: number | null = null;
+  let apkAsset: CloudReleaseAssetInfo | null = null;
+  let exeAsset: CloudReleaseAssetInfo | null = null;
+  let ipaAsset: CloudReleaseAssetInfo | null = null;
+
+  for (const rel of rawReleases) {
+    const tag = String(rel?.tag_name || "");
+    const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+    let metaInThisRel: number | null = null;
+    let otaFoundInThisRel = false;
+    for (const asset of assets) {
+      const name = String(asset?.name || "");
+      const lower = name.toLowerCase();
+      const mapped: CloudReleaseAssetInfo = {
+        id: Number(asset.id),
+        name,
+        sizeInBytes: Number(asset.size || 0),
+        createdAt: String(asset.updated_at || asset.created_at || rel.published_at || ""),
+        tagName: tag,
+        browserDownloadUrl: String(asset.browser_download_url || ""),
+        apiUrl: String(asset.url || ""),
+        platformKind: classifyCloudArtifactKind(name),
+      };
+      if (lower === "andrew_app_update_meta.json") {
+        metaInThisRel = Number(asset.id);
+      } else if (lower === "andrew_app_update_package.zip" && !otaReleaseAsset) {
+        otaReleaseAsset = mapped;
+        otaFoundInThisRel = true;
+        latestRel = rel;
+      } else if (lower.endsWith(".apk") && !apkAsset) {
+        apkAsset = mapped;
+      } else if (lower.endsWith(".exe") && !exeAsset) {
+        exeAsset = mapped;
+      } else if (lower.endsWith(".ipa") && !ipaAsset) {
+        ipaAsset = mapped;
+      }
+    }
+    if (otaFoundInThisRel && metaInThisRel) {
+      metaReleaseAssetId = metaInThisRel;
+    }
+    if (otaReleaseAsset && apkAsset && exeAsset && ipaAsset) break;
+  }
+
+  const rawArtifacts = Array.isArray(artifactsRes?.data?.artifacts) ? artifactsRes!.data!.artifacts! : [];
+  const validArtifacts: CloudBuildArtifactInfo[] = rawArtifacts
+    .filter((a) => !a.expired)
+    .map((a) => ({
+      id: Number(a.id),
+      name: String(a.name || "artifact"),
+      sizeInBytes: Number(a.size_in_bytes || 0),
+      createdAt: String(a.created_at || ""),
+      expiresAt: String(a.expires_at || ""),
+      workflowRunId: a.workflow_run?.id ? Number(a.workflow_run.id) : null,
+      expired: Boolean(a.expired),
+      platformKind: classifyCloudArtifactKind(String(a.name || "")),
+    }));
+
+  const otaArtifact = validArtifacts.find((a) => a.platformKind === "ota") || null;
+  const apkArtifact = validArtifacts.find((a) => a.platformKind === "android") || null;
+  const exeArtifact = validArtifacts.find((a) => a.platformKind === "windows") || null;
+  const ipaArtifact = validArtifacts.find((a) => a.platformKind === "ios") || null;
+
+  let remoteMeta: OtaUpdateMeta | null = null;
+  if (metaReleaseAssetId && token) {
+    try {
+      const metaPayload = await downloadCloudReleaseAssetPayload({
+        token,
+        repoSlug: cleanSlug,
+        assetId: metaReleaseAssetId,
+        fallbackFilename: "Andrew_App_Update_Meta.json",
+      });
+      const parsed = JSON.parse(metaPayload.buffer.toString("utf8"));
+      if (parsed && typeof parsed.buildId === "string") {
+        remoteMeta = parsed as OtaUpdateMeta;
+      }
+    } catch {}
+  }
+
+  const tagName = String(latestRel?.tag_name || otaReleaseAsset?.tagName || "");
+  const cleanTagVer = tagName.replace(/^v/i, "").match(/\d+\.\d+\.\d+/)?.[0] || "";
+  const latestVersion = remoteMeta?.appVersion || cleanTagVer || "";
+  const publishedAt =
+    remoteMeta?.publishedAt ||
+    String(latestRel?.published_at || otaReleaseAsset?.createdAt || otaArtifact?.createdAt || "");
+  const releaseNotes =
+    remoteMeta?.releaseNotes ||
+    String(latestRel?.body || latestRel?.name || (otaArtifact ? "حزمة تحديث جاهزة من خادم بناء GitHub" : "")).trim();
+
+  if (!remoteMeta && (otaReleaseAsset || otaArtifact)) {
+    const assetSize = otaReleaseAsset?.sizeInBytes || otaArtifact?.sizeInBytes || 0;
+    const assetTs = (publishedAt || new Date().toISOString()).replace(/[-:T.Z]/g, "").slice(0, 14);
+    const derivedVer = latestVersion || readPackageVersion(process.cwd());
+    remoteMeta = {
+      schemaVersion: 1,
+      appVersion: derivedVer,
+      buildId: `${derivedVer}+gh.${assetTs}.${otaReleaseAsset?.id || otaArtifact?.id || assetSize}`,
+      publishedAt: publishedAt || new Date().toISOString(),
+      releaseNotes: releaseNotes || "تحديث مباشر من GitHub Releases",
+      filesCount: 0,
+      rawBytes: assetSize,
+      packageSizeBytes: assetSize,
+      checksum: `gh-${otaReleaseAsset?.id || otaArtifact?.id || assetSize}`,
+      includesWasm: false,
+      targetPlatforms: ["web", "windows", "android", "ios"],
+    };
+  }
+
+  const hasAnyRemote = Boolean(otaReleaseAsset || otaArtifact || apkAsset || exeAsset || ipaAsset || apkArtifact || exeArtifact || ipaArtifact);
+  return {
+    ok: true,
+    repoSlug: cleanSlug,
+    repoUrl: repoRes?.data?.html_url || repoUrl,
+    releasesUrl,
+    isPrivate: Boolean(repoRes?.data?.private),
+    latestVersion: remoteMeta?.appVersion || latestVersion,
+    tagName,
+    publishedAt,
+    releaseNotes,
+    remoteMeta,
+    otaReleaseAsset,
+    otaArtifact,
+    apkAsset,
+    exeAsset,
+    ipaAsset,
+    apkArtifact,
+    exeArtifact,
+    ipaArtifact,
+    message: hasAnyRemote
+      ? `تم العثور على إصدار سحابي على GitHub (${tagName || (remoteMeta ? `v${remoteMeta.appVersion}` : "حزمة بناء")}).`
+      : "لم يتم نشر أي إصدار أو حزمة بناء على GitHub بعد. اضغط «بناء الكل» لإنشاء أول إصدار تلقائياً.",
+  };
+}
+
+export async function cancelCloudBuildRun(options: {
+  token?: string;
+  repoSlug: string;
+  runId: number;
+}): Promise<{ ok: boolean; runId: number; message: string }> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) {
+    throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
+  }
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+  const runId = Number(options.runId);
+  if (!runId || Number.isNaN(runId)) {
+    throw new Error("معرف عملية البناء غير صالح.");
+  }
+
+  const res = await ghApiRequest(
+    token,
+    `/repos/${cleanSlug}/actions/runs/${runId}/cancel`,
+    { method: "POST" }
+  );
+  if (res.status !== 202 && (res.status < 200 || res.status >= 300)) {
+    if (res.status === 409) {
+      return {
+        ok: true,
+        runId,
+        message: "تم إرسال طلب الإيقاف أو أن العملية انتهت بالفعل.",
+      };
+    }
+    throw new Error(formatGithubApiError(res, "تعذر إيقاف عملية البناء السحابي."));
+  }
+
+  return {
+    ok: true,
+    runId,
+    message: "تم إرسال أمر إيقاف البناء السحابي بنجاح.",
+  };
+}
+
+export interface CloudBuildJobStepDiag {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  number: number;
+}
+
+export interface CloudBuildJobDiag {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string;
+  completedAt: string;
+  failedStepName: string | null;
+  steps: CloudBuildJobStepDiag[];
+}
+
+export interface CloudBuildRunDiagnostics {
+  ok: boolean;
+  runId: number;
+  runName: string;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string;
+  failedJobName: string | null;
+  failedStepName: string | null;
+  diagnosisTitleAr: string;
+  diagnosisAr: string;
+  solutionAr: string;
+  errorLines: string[];
+  logTail: string;
+  jobs: CloudBuildJobDiag[];
+}
+
+function stripAnsiAndTimestamps(raw: string): string {
+  return raw
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s?/, ""))
+    .join("\n");
+}
+
+function extractErrorLinesFromLog(cleanLog: string): string[] {
+  const lines = cleanLog.split(/\r?\n/);
+  const matchedIndices: number[] = [];
+  const errPattern =
+    /(##\[error\]|FAILURE:|Execution failed for task|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|spawn .* ENOENT)/i;
+
+  for (let i = 0; i < lines.length; i++) {
+    if (errPattern.test(lines[i])) {
+      matchedIndices.push(i);
+    }
+  }
+
+  if (matchedIndices.length === 0) {
+    return lines.filter((l) => l.trim().length > 0).slice(-25);
+  }
+
+  const pickedSet = new Set<number>();
+  for (const idx of matchedIndices.slice(-12)) {
+    const start = Math.max(0, idx - 1);
+    const end = Math.min(lines.length - 1, idx + 3);
+    for (let j = start; j <= end; j++) {
+      if (lines[j].trim()) pickedSet.add(j);
+    }
+  }
+
+  return Array.from(pickedSet)
+    .sort((a, b) => a - b)
+    .map((i) => lines[i])
+    .slice(-45);
+}
+
+function diagnoseCloudBuildFailureAr(options: {
+  conclusion: string | null;
+  failedJobName: string | null;
+  failedStepName: string | null;
+  cleanLog: string;
+}): {
+  diagnosisTitleAr: string;
+  diagnosisAr: string;
+  solutionAr: string;
+} {
+  const text = `${options.failedJobName || ""}\n${options.failedStepName || ""}\n${options.cleanLog}`;
+  const lower = text.toLowerCase();
+
+  if (
+    lower.includes("unable to enable actions") ||
+    lower.includes("account has been flagged") ||
+    lower.includes("billing") ||
+    lower.includes("payments") ||
+    lower.includes("spending limit")
+  ) {
+    return {
+      diagnosisTitleAr: "حظر أو تقييد تشغيل الخوادم في حساب GitHub",
+      diagnosisAr:
+        "حساب GitHub الحالي مقيّد من تشغيل خوادم Actions أو أن حد الإنفاق للمستودعات الخاصة يساوي صفراً.",
+      solutionAr:
+        "حوّل المستودع إلى عام (Public) أو الصق رمز دخول لحساب GitHub آخر سليم في إعدادات الربط، أو أكمل طلب فك التقييد من دعم GitHub.",
+    };
+  }
+
+  if (
+    lower.includes("resource not accessible by integration") ||
+    lower.includes("http 403") ||
+    lower.includes("permission to release") ||
+    lower.includes("gh release")
+  ) {
+    return {
+      diagnosisTitleAr: "نقص صلاحية نشر الإصدارات (Releases)",
+      diagnosisAr:
+        "فشل رفع ملف التثبيت النهائي لصفحة Releases بسبب صلاحيات GitHub Actions داخل المستودع.",
+      solutionAr:
+        "اضغط «فحص وحفظ الرمز السحابي» أو «تفعيل البناء عبر API» لمنح خوادم البناء صلاحية الكتابة (Read and write permissions) ثم أعد المحاولة.",
+    };
+  }
+
+  if (lower.includes("error ts") || (options.failedStepName || "").toLowerCase().includes("lint") || lower.includes("tsc --noemit")) {
+    return {
+      diagnosisTitleAr: "خطأ في فحص أنواع TypeScript أو الكود",
+      diagnosisAr:
+        "توقف البناء أثناء مرحلة التحقق من الكود (Type check) بسبب عدم تطابق أو نقص في أحد تعريفات TypeScript.",
+      solutionAr:
+        "راجع السطر الموضح في السجل أدناه وصحح الخطأ ثم أعد مزامنة الكود وتشغيل البناء.",
+    };
+  }
+
+  if (
+    lower.includes("keystore") ||
+    lower.includes("pkcs12") ||
+    lower.includes("signingconfig") ||
+    lower.includes("apksigner") ||
+    lower.includes("password was incorrect")
+  ) {
+    return {
+      diagnosisTitleAr: "خطأ في مفتاح توقيع أندرويد (Keystore)",
+      diagnosisAr:
+        "لم يتمكن Gradle من فتح ملف توقيع Release APK بسبب عدم تطابق كلمة المرور أو اسم المفتاح (Alias) أو تلف الملف.",
+      solutionAr:
+        "افتح قسم «توقيع أندرويد الرسمي» في التبويبة وأعد «إنشاء ومزامنة مفتاح توقيع رسمي» أو تأكد من صحة كلمة المرور والـ Alias عند الاستيراد.",
+    };
+  }
+
+  if (
+    lower.includes("execution failed for task") ||
+    lower.includes("gradle") ||
+    lower.includes("aapt") ||
+    lower.includes("android sdk") ||
+    lower.includes("gradlew")
+  ) {
+    return {
+      diagnosisTitleAr: "فشل تجميع تطبيق أندرويد في Gradle",
+      diagnosisAr:
+        "حدث خطأ أثناء بناء ملف الأندرويد APK داخل بيئة Gradle (غالباً بسبب تعارض حزمة Capacitor أو صلاحيات gradlew أو أحد الموارد).",
+      solutionAr:
+        "تأكد من السطر الذي يبدأ بـ FAILURE أو Execution failed في السجل أدناه، وغالباً يكفي تصحيح الملف المذكور أو الضغط على «إعادة».",
+    };
+  }
+
+  if (
+    lower.includes("electron-builder") ||
+    lower.includes("nsis") ||
+    lower.includes("makensis") ||
+    lower.includes("dist_exe") ||
+    lower.includes("icon.ico")
+  ) {
+    return {
+      diagnosisTitleAr: "فشل تغليف برنامج ويندوز (EXE)",
+      diagnosisAr:
+        "تعذر إتمام بناء مثبت ويندوز عبر Electron Builder (قد يكون بسبب أيقونة غير صالحة أو تعذر تحميل حزمة البناء على خادم ويندوز).",
+      solutionAr:
+        "راجع سطر الخطأ الأخير في السجل أدناه، وتأكد من وجود ملف الأيقونة في مجلد public ثم أعد تشغيل البناء.",
+    };
+  }
+
+  if (
+    lower.includes("xcodebuild") ||
+    lower.includes("pod install") ||
+    lower.includes("cocoapods") ||
+    lower.includes("iphoneos")
+  ) {
+    return {
+      diagnosisTitleAr: "فشل بناء حزمة الآيفون (iOS IPA)",
+      diagnosisAr:
+        "حدث خطأ على خادم macOS أثناء تحديث CocoaPods أو أرشفة المشروع عبر Xcode.",
+      solutionAr:
+        "راجع السطور الأخيرة في السجل؛ وإذا كان الخطأ مؤقتاً في شبكة CocoaPods فاضغط زر «إعادة» ليعيد المحاولة.",
+    };
+  }
+
+  if (lower.includes("npm err") || lower.includes("npm error") || lower.includes("eresolve")) {
+    return {
+      diagnosisTitleAr: "تعذر تثبيت مكتبات المشروع (npm)",
+      diagnosisAr:
+        "واجهت بيئة البناء مشكلة أثناء تثبيت حزم package.json أو تنزيلها من الخادم.",
+      solutionAr:
+        "اضغط زر «إعادة» للتأكد من أنه ليس انقطاعاً مؤقتاً في الشبكة، أو راجع الحزمة المذكورة في السجل.",
+    };
+  }
+
+  if (lower.includes("no space left on device")) {
+    return {
+      diagnosisTitleAr: "نفاد المساحة المؤقتة على خادم البناء",
+      diagnosisAr: "امتلأت مساحة القرص المؤقتة في الخادم أثناء تجهيز الملفات.",
+      solutionAr: "أعد تشغيل المهمة بالضغط على زر «إعادة» للحصول على خادم بناء جديد فارغ.",
+    };
+  }
+
+  if (options.conclusion === "cancelled") {
+    return {
+      diagnosisTitleAr: "تم إيقاف البناء يدوياً أو انتهت المهلة",
+      diagnosisAr: "أُلغيت عملية البناء قبل اكتمال جميع خطواتها.",
+      solutionAr: "اضغط «إعادة» لتشغيل البناء مرة أخرى.",
+    };
+  }
+
+  if (options.conclusion === "success") {
+    return {
+      diagnosisTitleAr: "اكتملت عملية البناء بنجاح",
+      diagnosisAr: "انتهت جميع خطوات البناء السحابي دون أخطاء.",
+      solutionAr: "يمكنك تنزيل ملف التثبيت المباشر من قسم «ملفات التثبيت المباشرة الجاهزة».",
+    };
+  }
+
+  return {
+    diagnosisTitleAr: options.failedStepName
+      ? `توقف البناء عند خطوة: ${options.failedStepName}`
+      : "فشل غير مصنف في البناء السحابي",
+    diagnosisAr:
+      "توقف البناء أثناء تنفيذ المهمة على خوادم GitHub. السطور المستخرجة أدناه توضح الرسالة التقنية الدقيقة.",
+    solutionAr:
+      "راجع السطور المظللة في السجل أدناه أو اضغط «إعادة» إذا كان خطأ شبكة مؤقتاً.",
+  };
+}
+
+export async function getCloudBuildRunDiagnostics(options: {
+  token?: string;
+  repoSlug: string;
+  runId: number;
+}): Promise<CloudBuildRunDiagnostics> {
+  const token = resolveEffectiveCloudToken(options.token);
+  if (!token) {
+    throw new Error("يرجى إدخال رمز GitHub Token أولاً لقراءة سجل البناء.");
+  }
+  const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
+  const runId = Number(options.runId);
+  if (!runId || Number.isNaN(runId)) {
+    throw new Error("معرف عملية البناء غير صالح.");
+  }
+
+  const [runRes, jobsRes] = await Promise.all([
+    ghApiRequest<{
+      id: number;
+      name?: string;
+      status?: string;
+      conclusion?: string | null;
+      html_url?: string;
+    }>(token, `/repos/${cleanSlug}/actions/runs/${runId}`),
+    ghApiRequest<{ jobs?: any[] }>(token, `/repos/${cleanSlug}/actions/runs/${runId}/jobs`),
+  ]);
+
+  if (runRes.status < 200 || runRes.status >= 300 || !runRes.data) {
+    throw new Error(formatGithubApiError(runRes, "تعذر قراءة تفاصيل عملية البناء من GitHub."));
+  }
+
+  const rawJobs = Array.isArray(jobsRes.data?.jobs) ? jobsRes.data!.jobs! : [];
+  const jobs: CloudBuildJobDiag[] = rawJobs.map((j) => {
+    const steps: CloudBuildJobStepDiag[] = Array.isArray(j.steps)
+      ? j.steps.map((s: any) => ({
+          name: String(s.name || "Step"),
+          status: String(s.status || ""),
+          conclusion: s.conclusion ? String(s.conclusion) : null,
+          number: Number(s.number || 0),
+        }))
+      : [];
+    const failedStep = steps.find(
+      (s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
+    );
+    return {
+      id: Number(j.id),
+      name: String(j.name || "Job"),
+      status: String(j.status || ""),
+      conclusion: j.conclusion ? String(j.conclusion) : null,
+      startedAt: String(j.started_at || ""),
+      completedAt: String(j.completed_at || ""),
+      failedStepName: failedStep ? failedStep.name : null,
+      steps,
+    };
+  });
+
+  const targetJob =
+    jobs.find((j) => j.conclusion && j.conclusion !== "success" && j.conclusion !== "skipped") ||
+    jobs[0] ||
+    null;
+
+  let cleanLog = "";
+  if (targetJob?.id) {
+    try {
+      const logInitRes = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/actions/jobs/${targetJob.id}/logs`,
+        {
+          method: "GET",
+          redirect: "manual",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${token}`,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Andrew-Tailor-Cloud-Builder",
+          },
+        }
+      );
+
+      let finalLogRes: Response | null = null;
+      if (logInitRes.status >= 300 && logInitRes.status < 400) {
+        const loc = logInitRes.headers.get("location");
+        if (loc) {
+          finalLogRes = await fetch(loc, { method: "GET" });
+        }
+      } else if (logInitRes.ok) {
+        finalLogRes = logInitRes;
+      }
+
+      if (finalLogRes && finalLogRes.ok) {
+        const rawText = await finalLogRes.text();
+        // Limit to the tail ~250KB to avoid huge JSON payloads on mobile
+        const bounded = rawText.length > 250_000 ? rawText.slice(-250_000) : rawText;
+        cleanLog = stripAnsiAndTimestamps(bounded);
+      }
+    } catch {}
+  }
+
+  const errorLines = cleanLog ? extractErrorLinesFromLog(cleanLog) : [];
+  const logTailLines = cleanLog ? cleanLog.split(/\r?\n/).slice(-75) : [];
+  const logTail = logTailLines.join("\n").trim();
+
+  const diagnosis = diagnoseCloudBuildFailureAr({
+    conclusion: runRes.data.conclusion ?? null,
+    failedJobName: targetJob?.name || null,
+    failedStepName: targetJob?.failedStepName || null,
+    cleanLog,
+  });
+
+  return {
+    ok: true,
+    runId,
+    runName: String(runRes.data.name || "Cloud Build"),
+    status: String(runRes.data.status || ""),
+    conclusion: runRes.data.conclusion ? String(runRes.data.conclusion) : null,
+    htmlUrl: String(runRes.data.html_url || `https://github.com/${cleanSlug}/actions/runs/${runId}`),
+    failedJobName: targetJob?.name || null,
+    failedStepName: targetJob?.failedStepName || null,
+    diagnosisTitleAr: diagnosis.diagnosisTitleAr,
+    diagnosisAr: diagnosis.diagnosisAr,
+    solutionAr: diagnosis.solutionAr,
+    errorLines,
+    logTail,
+    jobs,
+  };
+}
+

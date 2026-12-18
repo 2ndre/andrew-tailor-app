@@ -1,0 +1,938 @@
+/**
+ * Dynamic App Icon, Notification Brand Logo & Cross-Platform Screen Icon Manager Service
+ * Multi-platform support: Web Browser, PWA, Windows Desktop (Electron), Android & iOS (Capacitor / Safari)
+ * Ensures the custom Appearance tab logo (appSettings.logo) is used across:
+ * - External notifications & cloud sync progress notifications
+ * - Phone Home Screen / Android Widget / Pinned Launcher Shortcut / iOS apple-touch-icon / PWA WebAPK
+ * - Computer Desktop shortcut, Taskbar, Window Icon, System Tray & Jump List
+ */
+
+import { Capacitor } from "@capacitor/core";
+import { Preferences } from "@capacitor/preferences";
+import {
+  isElectron,
+  getIpcRenderer,
+  getNativeBackgroundNotificationsPlugin,
+} from "./platformService";
+import {
+  extractCleanLogoMaskDataUrl,
+  generateExternalGoldMaskIconDataUrl,
+  invalidateLogoMaskCache,
+  saveBootMaskedLogoCache,
+} from "./logoMaskService";
+import { loadSettings } from "./settingsService";
+
+let dynamicManifestBlobUrl: string | null = null;
+const DYNAMIC_ICON_STORAGE_KEY = "andrew_dynamic_app_icon";
+const CUSTOM_BRAND_LOGO_KEY = "andrew_custom_brand_logo";
+const CUSTOM_BRAND_LOGO_TS_KEY = "andrew_custom_brand_logo_ts";
+const CUSTOM_NOTIF_BRAND_LOGO_KEY = "andrew_custom_notif_brand_logo";
+const CUSTOM_NOTIF_BADGE_LOGO_KEY = "andrew_custom_notif_badge_logo";
+const MASKED_EXTERNAL_ICON_KEY = "andrew_masked_external_icon";
+const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";
+const BG_SYNC_STORE_NAME = "syncStore";
+const DEFAULT_APP_NAME = "أندرو";
+const DEFAULT_APP_DESC = "لا ندعي التميز بل نصنعه";
+
+export type IconPresetType =
+  | "needle"
+  | "scissors"
+  | "crown"
+  | "machine"
+  | "initials"
+  | "gold_badge"
+  | "custom";
+
+function openBgIconDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") {
+      resolve(null);
+      return;
+    }
+    try {
+      const req = indexedDB.open(BG_SYNC_DB_NAME, 1);
+      req.onupgradeneeded = (event) => {
+        const db = (event.target as IDBOpenDBRequest).result;
+        if (!db.objectStoreNames.contains(BG_SYNC_STORE_NAME)) {
+          db.createObjectStore(BG_SYNC_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSetIconKey(key: string, value: unknown): Promise<void> {
+  try {
+    const db = await openBgIconDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(BG_SYNC_STORE_NAME, "readwrite");
+      tx.objectStore(BG_SYNC_STORE_NAME).put(value, key);
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {}
+        resolve();
+      };
+      tx.onerror = () => {
+        try {
+          db.close();
+        } catch {}
+        resolve();
+      };
+    });
+  } catch {}
+}
+
+async function idbDeleteIconKey(key: string): Promise<void> {
+  try {
+    const db = await openBgIconDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(BG_SYNC_STORE_NAME, "readwrite");
+      tx.objectStore(BG_SYNC_STORE_NAME).delete(key);
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {}
+        resolve();
+      };
+      tx.onerror = () => {
+        try {
+          db.close();
+        } catch {}
+        resolve();
+      };
+    });
+  } catch {}
+}
+
+/**
+ * Converts any image source, SVG, or Data URL into a square PNG Canvas Data URL
+ * preserving aspect ratio cleanly without stretching.
+ */
+export function convertToPngDataUrl(
+  sourceUrl: string,
+  size: number = 512,
+  backgroundFill?: string
+): Promise<string> {
+  return new Promise((resolve) => {
+    if (!sourceUrl || typeof window === "undefined") {
+      resolve(sourceUrl);
+      return;
+    }
+
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(sourceUrl);
+          return;
+        }
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+
+        if (backgroundFill) {
+          ctx.fillStyle = backgroundFill;
+          ctx.fillRect(0, 0, size, size);
+        } else {
+          ctx.clearRect(0, 0, size, size);
+        }
+
+        const padding = backgroundFill ? Math.round(size * 0.08) : Math.round(size * 0.03);
+        const avail = size - padding * 2;
+        const w = Math.max(1, img.naturalWidth || img.width || size);
+        const h = Math.max(1, img.naturalHeight || img.height || size);
+        const scale = Math.min(avail / w, avail / h);
+        const drawW = Math.round(w * scale);
+        const drawH = Math.round(h * scale);
+        const offsetX = Math.round((size - drawW) / 2);
+        const offsetY = Math.round((size - drawH) / 2);
+
+        ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+        resolve(canvas.toDataURL("image/png"));
+      } catch (err) {
+        console.warn("Canvas conversion to PNG fallback:", err);
+        resolve(sourceUrl);
+      }
+    };
+    img.onerror = () => {
+      resolve(sourceUrl);
+    };
+    img.src = sourceUrl;
+  });
+}
+
+/**
+ * Returns the cached PNG Data URL for the active Appearance tab logo (or empty string if default).
+ */
+export function getNotificationBrandDataUrl(): string {
+  if (typeof localStorage === "undefined") return "";
+  try {
+    return localStorage.getItem(CUSTOM_BRAND_LOGO_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function computeBrandVersionHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * Synchronous icon URL helper for external Web/PWA notifications and progress bars.
+ * Always returns inline PNG Data URL when cached so Service Worker / WebAPK notification builders
+ * never fall back to domain letter monograms (A) due to SW self-fetch bypass or offline mode.
+ */
+export function getNotificationBrandIconSync(): string {
+  if (typeof window === "undefined") return "/pwa-192x192.png";
+  try {
+    const inlineIcon =
+      localStorage.getItem(CUSTOM_NOTIF_BRAND_LOGO_KEY) ||
+      localStorage.getItem(CUSTOM_BRAND_LOGO_KEY) ||
+      localStorage.getItem(MASKED_EXTERNAL_ICON_KEY) ||
+      "";
+    if (inlineIcon.startsWith("data:image/")) {
+      return inlineIcon;
+    }
+    if (inlineIcon) {
+      const ts = localStorage.getItem(CUSTOM_BRAND_LOGO_TS_KEY) || "1";
+      if ("serviceWorker" in navigator && navigator.serviceWorker.controller) {
+        return `/custom-app-icon.png?v=${ts}`;
+      }
+      return inlineIcon;
+    }
+  } catch {}
+  return "/pwa-192x192.png";
+}
+
+/**
+ * Synchronous transparent-background mask URL helper for notification `badge` (status bar monochrome icon).
+ */
+export function getNotificationBadgeIconSync(): string {
+  if (typeof window === "undefined") return "/logo.png";
+  try {
+    const hasCustom = Boolean(localStorage.getItem(CUSTOM_BRAND_LOGO_KEY));
+    if (hasCustom) {
+      const inlineBadge = localStorage.getItem(CUSTOM_NOTIF_BADGE_LOGO_KEY) || "";
+      if (inlineBadge.startsWith("data:image/")) {
+        return inlineBadge;
+      }
+      const ts = localStorage.getItem(CUSTOM_BRAND_LOGO_TS_KEY) || "1";
+      if ("serviceWorker" in navigator && navigator.serviceWorker.controller) {
+        return `/logo.png?v=${ts}`;
+      }
+    }
+  } catch {}
+  return "/logo.png";
+}
+
+/**
+ * Synchronizes the active branding logo across Web/PWA/SW, iOS Home Screen, Android Native, and Windows Desktop.
+ * Priority: Appearance tab `logo` -> `dynamicAppIcon` -> bundled defaults (when cleared).
+ */
+export async function syncBrandLogoAcrossPlatforms(options: {
+  logo?: string;
+  dynamicAppIcon?: string;
+  appName?: string;
+  appDescription?: string;
+  theme?: string;
+  logoBgColor?: string;
+  splashBgColor?: string;
+  logoMaskColor?: string;
+}): Promise<string> {
+  if (typeof window === "undefined") return "";
+
+  const appName = (options.appName || "").trim() || DEFAULT_APP_NAME;
+  const shortName = appName.length > 14 ? appName.slice(0, 14) : appName;
+  const description = (options.appDescription || "").trim() || DEFAULT_APP_DESC;
+  document.title = appName;
+
+  const rawPrimary =
+    (options.logo && options.logo.trim()) ||
+    (options.dynamicAppIcon && options.dynamicAppIcon.trim()) ||
+    "";
+
+  const hasCustomLogo = Boolean(rawPrimary);
+  const effectiveSource = rawPrimary || "/logo.png";
+
+  const splashBg = (options.splashBgColor || "").trim() || "#0f172a";
+  const logoBg = (options.logoBgColor || "").trim() || "transparent";
+  const maskColor = (options.logoMaskColor || "").trim() || "gold";
+  const iconTileBg = logoBg !== "transparent" ? logoBg : (splashBg || "#0f172a");
+
+  try {
+    // 1. Extract clean transparent-background alpha mask for UI / Splash / SW /logo.png
+    const cleanMaskUrl = await extractCleanLogoMaskDataUrl(effectiveSource, 512);
+    saveBootMaskedLogoCache(cleanMaskUrl);
+
+    // 2. Render Chosen Mask Color Icon with tile background fill
+    const pngIconUrl = await generateExternalGoldMaskIconDataUrl(effectiveSource, 512, {
+      backgroundFill: iconTileBg,
+      shape: "rounded",
+      paddingRatio: 0.1,
+      maskColor,
+    });
+    // Compact 192x192 notification icon + 96x96 badge for fast, reliable inline Web/SW notifications
+    const notifIconUrl = await generateExternalGoldMaskIconDataUrl(effectiveSource, 192, {
+      backgroundFill: null,
+      paddingRatio: 0.04,
+      maskColor,
+    });
+    const notifBadgeUrl = await extractCleanLogoMaskDataUrl(effectiveSource, 96);
+    // Opaque square icon strictly for iOS apple-touch-icon and PWA maskable icon
+    const appleTouchUrl = await generateExternalGoldMaskIconDataUrl(effectiveSource, 512, {
+      backgroundFill: iconTileBg,
+      shape: "square",
+      paddingRatio: 0.14,
+      maskColor,
+    });
+    const updatedAt = computeBrandVersionHash(
+      `${hasCustomLogo ? "custom" : "default"}|${effectiveSource}|${appName}|${shortName}|${description}|${splashBg}|${logoBg}|${maskColor}|v4`
+    );
+
+    try {
+      localStorage.setItem(MASKED_EXTERNAL_ICON_KEY, pngIconUrl);
+      localStorage.setItem(CUSTOM_BRAND_LOGO_TS_KEY, String(updatedAt));
+      localStorage.setItem("andrew_splash_bg_color", splashBg);
+      localStorage.setItem("andrew_logo_bg_color", logoBg);
+      localStorage.setItem("andrew_logo_mask_color", maskColor);
+      if (notifIconUrl.startsWith("data:image/")) {
+        localStorage.setItem(CUSTOM_NOTIF_BRAND_LOGO_KEY, notifIconUrl);
+      } else {
+        localStorage.removeItem(CUSTOM_NOTIF_BRAND_LOGO_KEY);
+      }
+      if (hasCustomLogo) {
+        localStorage.setItem(CUSTOM_BRAND_LOGO_KEY, pngIconUrl);
+        localStorage.setItem(DYNAMIC_ICON_STORAGE_KEY, pngIconUrl);
+        if (notifBadgeUrl.startsWith("data:image/")) {
+          localStorage.setItem(CUSTOM_NOTIF_BADGE_LOGO_KEY, notifBadgeUrl);
+        } else {
+          localStorage.removeItem(CUSTOM_NOTIF_BADGE_LOGO_KEY);
+        }
+      } else {
+        localStorage.removeItem(CUSTOM_BRAND_LOGO_KEY);
+        localStorage.removeItem(DYNAMIC_ICON_STORAGE_KEY);
+        localStorage.removeItem(CUSTOM_NOTIF_BADGE_LOGO_KEY);
+      }
+    } catch {}
+
+    // Always wipe legacy unversioned mask key so previously poisoned icon badges never leak into /logo.png
+    await idbDeleteIconKey("custom_app_logo_mask_png");
+
+    if (hasCustomLogo) {
+      await Preferences.set({
+        key: DYNAMIC_ICON_STORAGE_KEY,
+        value: pngIconUrl,
+      }).catch(() => {});
+      await idbSetIconKey("custom_user_logo_mask_v2", cleanMaskUrl);
+      await idbSetIconKey("custom_app_logo_badge_png", notifBadgeUrl);
+    } else {
+      await Preferences.remove({ key: DYNAMIC_ICON_STORAGE_KEY }).catch(() => {});
+      await idbDeleteIconKey("custom_user_logo_mask_v2");
+      await idbDeleteIconKey("custom_app_logo_badge_png");
+    }
+
+    await idbSetIconKey("custom_app_logo_png", pngIconUrl);
+    await idbSetIconKey("custom_app_maskable_png", appleTouchUrl);
+    await idbSetIconKey("custom_app_logo_notif_png", notifIconUrl);
+    await idbSetIconKey("custom_app_logo_meta", {
+      hasCustomLogo,
+      maskVersion: 3,
+      hasExternalMaskedIcon: true,
+      updatedAt,
+      appName,
+      shortName,
+      description,
+      splashBg,
+      logoBg,
+      maskColor,
+    });
+
+    invalidateLogoMaskCache("/logo.png");
+    try {
+      window.dispatchEvent(new CustomEvent("andrew-logo-cache-updated"));
+    } catch {}
+
+    updateIconLink("icon", pngIconUrl, "image/png");
+    updateIconLink("shortcut icon", pngIconUrl, "image/png");
+    updateIconLink("apple-touch-icon", appleTouchUrl, "image/png");
+    updateIconLink("apple-touch-icon-precomposed", appleTouchUrl, "image/png");
+    updateMetaTag("property", "og:image", pngIconUrl);
+    updateMetaTag("name", "twitter:image", pngIconUrl);
+    updateMetaTag("name", "theme-color", splashBg);
+    updateDynamicManifest(
+      `/custom-app-icon.png?v=${updatedAt}`,
+      `/custom-app-icon.png?v=${updatedAt}`,
+      appName,
+      description,
+      `/manifest.json?v=${updatedAt}`,
+      shortName,
+      splashBg
+    );
+
+    updateElectronAppIcon(pngIconUrl, appName, splashBg);
+    await updateAndroidNativeLogo(pngIconUrl, appName);
+    notifyServiceWorkerLogoChanged(hasCustomLogo, updatedAt, appName);
+
+    return pngIconUrl;
+  } catch (err) {
+    console.warn("Failed to sync brand logo across platforms:", err);
+    return rawPrimary || "/pwa-192x192.png";
+  }
+}
+
+function notifyServiceWorkerLogoChanged(
+  hasCustomLogo: boolean,
+  updatedAt: number | string,
+  appName: string
+): void {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    navigator.serviceWorker.controller?.postMessage({
+      type: "CUSTOM_LOGO_UPDATED",
+      hasCustomLogo,
+      updatedAt,
+      appName,
+    });
+  } catch {}
+}
+
+async function updateAndroidNativeLogo(
+  pngDataUrl: string | null,
+  appName: string
+): Promise<void> {
+  const nativeBg = getNativeBackgroundNotificationsPlugin();
+  if (!nativeBg?.setCustomAppLogo) return;
+  try {
+    await nativeBg.setCustomAppLogo({
+      logoBase64: pngDataUrl || "",
+      appName,
+    });
+  } catch (err) {
+    console.warn("Android setCustomAppLogo failed:", err);
+  }
+}
+
+/**
+ * Legacy helper kept for backward compatibility (preserves Appearance tab priority flow).
+ */
+export async function updateDynamicAppIcon(
+  iconUrl: string,
+  appName: string = DEFAULT_APP_NAME
+): Promise<string> {
+  return syncBrandLogoAcrossPlatforms({
+    logo: iconUrl,
+    appName,
+  });
+}
+
+/**
+ * Helper to update or create a <link> tag in <head>
+ */
+function updateIconLink(
+  rel: string,
+  href: string,
+  type: string = "image/png"
+): void {
+  let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = rel;
+    document.head.appendChild(link);
+  }
+
+  link.href = href;
+  link.type = type;
+}
+
+/**
+ * Helper to update or create a <meta> tag in <head>
+ */
+function updateMetaTag(
+  attrName: "name" | "property",
+  attrValue: string,
+  content: string
+): void {
+  let meta = document.querySelector<HTMLMetaElement>(
+    `meta[${attrName}="${attrValue}"]`
+  );
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.setAttribute(attrName, attrValue);
+    document.head.appendChild(meta);
+  }
+  meta.content = content;
+}
+
+function resetManifestLink(
+  updatedAt: number | string,
+  appName: string,
+  shortName: string,
+  description: string
+): void {
+  const isDefaultBranding =
+    (!appName || appName === DEFAULT_APP_NAME || appName === "أندرو للخياطة") &&
+    (!description || description === DEFAULT_APP_DESC);
+  updateDynamicManifest(
+    "/pwa-192x192.png",
+    "/pwa-512x512.png",
+    appName,
+    description,
+    isDefaultBranding ? "/manifest.json" : `/manifest.json?v=${updatedAt}`,
+    shortName
+  );
+}
+
+/**
+ * Updates PWA Web App Manifest link (points to SW-intercepted /manifest.json when controlled,
+ * or Data URI fallback containing the active icon URL).
+ */
+function updateDynamicManifest(
+  icon192Url: string,
+  icon512Url: string,
+  appName: string,
+  description: string = DEFAULT_APP_DESC,
+  preferredManifestHref?: string,
+  shortNameOverride?: string,
+  splashBgColor: string = "#0f172a"
+): void {
+  const shortName =
+    shortNameOverride || (appName.length > 14 ? appName.slice(0, 14) : appName);
+
+  const manifestData = {
+    short_name: shortName,
+    name: appName,
+    id: "/",
+    start_url: "/",
+    scope: "/",
+    display: "standalone",
+    prefer_related_applications: false,
+    theme_color: splashBgColor,
+    background_color: splashBgColor,
+    orientation: "any",
+    lang: "ar",
+    dir: "rtl",
+    categories: ["productivity", "business", "utilities"],
+    description,
+    icons: [
+      {
+        src: icon192Url,
+        type: "image/png",
+        sizes: "192x192",
+        purpose: "any",
+      },
+      {
+        src: icon512Url,
+        type: "image/png",
+        sizes: "512x512",
+        purpose: "any",
+      },
+      {
+        src: icon192Url.startsWith("/custom-app-icon.png")
+          ? icon192Url.replace("/custom-app-icon.png", "/custom-app-maskable-icon.png")
+          : "/pwa-maskable-192x192.png",
+        type: "image/png",
+        sizes: "192x192",
+        purpose: "maskable",
+      },
+      {
+        src: icon512Url.startsWith("/custom-app-icon.png")
+          ? icon512Url.replace("/custom-app-icon.png", "/custom-app-maskable-icon.png")
+          : "/pwa-maskable-512x512.png",
+        type: "image/png",
+        sizes: "512x512",
+        purpose: "maskable",
+      },
+    ],
+  };
+
+  const manifestHref = preferredManifestHref || "/manifest.json";
+
+  let manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  if (!manifestLink) {
+    manifestLink = document.createElement("link");
+    manifestLink.rel = "manifest";
+    document.head.appendChild(manifestLink);
+  }
+  manifestLink.removeAttribute("crossorigin");
+  if (manifestLink.getAttribute("href") !== manifestHref) {
+    manifestLink.href = manifestHref;
+  }
+
+  try {
+    const manifestJson = JSON.stringify(manifestData, null, 2);
+    const blob = new Blob([manifestJson], { type: "application/json" });
+    if (dynamicManifestBlobUrl) {
+      URL.revokeObjectURL(dynamicManifestBlobUrl);
+    }
+    dynamicManifestBlobUrl = URL.createObjectURL(blob);
+  } catch {}
+}
+
+/**
+ * Send IPC message to Electron (Windows / Desktop) to update app window, taskbar, tray, jump list & desktop .ico
+ */
+function updateElectronAppIcon(
+  iconUrl: string | null,
+  appName: string = DEFAULT_APP_NAME,
+  splashBgColor: string = "#0f172a"
+): void {
+  if (typeof window === "undefined" || !isElectron()) return;
+
+  try {
+    const ipcRenderer = getIpcRenderer();
+    if (ipcRenderer && typeof ipcRenderer.invoke === "function") {
+      ipcRenderer
+        .invoke("set-app-icon", { iconBase64: iconUrl, appName, splashBgColor })
+        .catch((err: any) => {
+          console.warn("Electron set-app-icon IPC error:", err);
+        });
+    }
+  } catch (e) {
+    console.warn("Electron IPC check failed:", e);
+  }
+}
+
+/**
+ * Installs, creates, or updates the App Icon on the user's Device Screen
+ * (Windows Desktop .lnk shortcut, Android Home Screen Pinned Icon + Widget, or Web/iOS PWA Home Icon).
+ */
+export async function installOrUpdateScreenAppIcon(options?: {
+  logo?: string;
+  appName?: string;
+  appDescription?: string;
+  theme?: string;
+  logoBgColor?: string;
+  splashBgColor?: string;
+  logoMaskColor?: string;
+}): Promise<{
+  success: boolean;
+  platform: "windows" | "android" | "ios" | "web";
+  message: string;
+}> {
+  const name = (options?.appName || "").trim() || DEFAULT_APP_NAME;
+  const shortLabel = name.length > 14 ? name.slice(0, 14) : name;
+
+  const syncedPng = await syncBrandLogoAcrossPlatforms({
+    logo: options?.logo,
+    appName: name,
+    appDescription: options?.appDescription,
+    theme: options?.theme,
+    logoBgColor: options?.logoBgColor,
+    splashBgColor: options?.splashBgColor,
+    logoMaskColor: options?.logoMaskColor,
+  });
+
+  // 1. Windows Electron Desktop Shortcut (.lnk on Desktop + Taskbar/Tray update)
+  if (isElectron()) {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      try {
+        const res = await ipc.invoke("create-desktop-shortcut", {
+          appName: name,
+          iconBase64: syncedPng && syncedPng.startsWith("data:image/") ? syncedPng : null,
+          splashBgColor: (options?.splashBgColor || "").trim() || "#0f172a",
+        });
+        if (res?.success) {
+          return {
+            success: true,
+            platform: "windows",
+            message:
+              "تم تحديث أيقونة شريط المهام وإنشاء اختصار التطبيق بالشعار والألوان المحددة على سطح المكتب.",
+          };
+        }
+      } catch (err: any) {
+        return {
+          success: false,
+          platform: "windows",
+          message: `تعذر إنشاء اختصار سطح المكتب: ${err?.message || "خطأ غير معروف"}`,
+        };
+      }
+    }
+  }
+
+  // 2. Android Native (Pin custom app launch icon on Home Screen + refresh Home Widget)
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+    const nativeBg = getNativeBackgroundNotificationsPlugin();
+    if (nativeBg) {
+      try {
+        const pinRes = await nativeBg.pinAppShortcut({
+          id: "app_home_icon",
+          action: "app_launch",
+          shortLabel,
+          longLabel: name,
+          useCustomLogo: true,
+        });
+        if (pinRes?.pinned) {
+          return {
+            success: true,
+            platform: "android",
+            message:
+              "تم إرسال أيقونة التطبيق بالشعار وألوان المظهر المحددة إلى الشاشة الرئيسية وتحديث الويدجت بنجاح.",
+          };
+        }
+        return {
+          success: false,
+          platform: "android",
+          message:
+            "تعذر تثبيت الأيقونة تلقائياً لأن مشغل الشاشة الرئيسية يقيّد التثبيت؛ تم تحديث الويدجت والإشعارات بالشعار المرفق.",
+        };
+      } catch {}
+    }
+  }
+
+  // 3. Web / PWA / iPhone Safari
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isIos =
+    Capacitor.getPlatform() === "ios" ||
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (typeof navigator !== "undefined" &&
+      navigator.platform === "MacIntel" &&
+      navigator.maxTouchPoints > 1);
+
+  if (isIos) {
+    return {
+      success: true,
+      platform: "ios",
+      message:
+        "تم تجهيز الشعار وخلفية الشاشة الافتتاحية لأيقونة الآيفون؛ افتح قائمة المشاركة في Safari ثم اختر (إضافة إلى الشاشة الرئيسية Add to Home Screen).",
+    };
+  }
+
+  return {
+    success: true,
+    platform: "web",
+    message:
+      "تم تحديث شعار التطبيق ولون خلفيته والشاشة الافتتاحية على المتصفح وملف التثبيت (PWA) وجميع الإشعارات الخارجية.",
+  };
+}
+
+/**
+ * Saves chosen icon to persistent storage
+ */
+export async function saveStoredIcon(iconUrl: string): Promise<void> {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(DYNAMIC_ICON_STORAGE_KEY, iconUrl);
+    }
+    await Preferences.set({
+      key: DYNAMIC_ICON_STORAGE_KEY,
+      value: iconUrl,
+    }).catch(() => {});
+  } catch {}
+}
+
+/**
+ * Restores stored icon on startup
+ */
+export async function initStoredAppIcon(): Promise<string | null> {
+  try {
+    const settings = loadSettings();
+    const rawLogo = settings?.logo || undefined;
+    const rawDynamic = settings?.dynamicAppIcon || undefined;
+    await syncBrandLogoAcrossPlatforms({
+      logo: rawLogo,
+      dynamicAppIcon: rawDynamic,
+      appName: settings?.appName,
+      appDescription: settings?.appDescription,
+      theme: settings?.theme,
+      logoBgColor: settings?.logoBgColor,
+      splashBgColor: settings?.splashBgColor,
+      logoMaskColor: settings?.logoMaskColor,
+    });
+    return rawLogo || rawDynamic || null;
+  } catch (e) {
+    console.warn("Failed to restore dynamic app icon:", e);
+  }
+  return null;
+}
+
+/**
+ * Downloads the high-resolution PNG icon for Windows desktop shortcuts or phone storage
+ */
+export function downloadAppIconPng(
+  iconUrl: string,
+  filename: string = "andrew-tailor-app-icon.png"
+): void {
+  if (typeof window === "undefined" || !iconUrl) return;
+  const a = document.createElement("a");
+  a.href = iconUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+/**
+ * Processes a custom uploaded image file, data URL, or camera photo
+ * and renders it on a high-fidelity 512x512 app icon canvas.
+ */
+export function processCustomAppIcon(
+  source: File | string,
+  shape: "squircle" | "circle" | "square" = "squircle"
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const renderImage = (img: HTMLImageElement) => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("فشل إنشاء محرك الرسوم Canvas"));
+          return;
+        }
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+
+        ctx.fillStyle = "#0f172a";
+        ctx.beginPath();
+
+        if (shape === "squircle") {
+          drawSquircle(ctx, 0, 0, 512, 512, 110);
+        } else if (shape === "circle") {
+          ctx.arc(256, 256, 256, 0, Math.PI * 2);
+        } else {
+          ctx.rect(0, 0, 512, 512);
+        }
+        ctx.fill();
+
+        ctx.save();
+        ctx.beginPath();
+        if (shape === "squircle") {
+          drawSquircle(ctx, 16, 16, 480, 480, 96);
+        } else if (shape === "circle") {
+          ctx.arc(256, 256, 240, 0, Math.PI * 2);
+        } else {
+          ctx.rect(16, 16, 480, 480);
+        }
+        ctx.clip();
+
+        const targetSize = 480;
+        let drawWidth = targetSize;
+        let drawHeight = targetSize;
+        let offsetX = 16;
+        let offsetY = 16;
+
+        const imgAspect = img.width / img.height;
+        if (imgAspect > 1) {
+          drawHeight = targetSize;
+          drawWidth = targetSize * imgAspect;
+          offsetX = 16 - (drawWidth - targetSize) / 2;
+        } else {
+          drawWidth = targetSize;
+          drawHeight = targetSize / imgAspect;
+          offsetY = 16 - (drawHeight - targetSize) / 2;
+        }
+
+        ctx.drawImage(img, offsetX, offsetY, drawWidth, drawHeight);
+        ctx.restore();
+
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        if (shape === "squircle") {
+          drawSquircle(ctx, 8, 8, 496, 496, 104);
+        } else if (shape === "circle") {
+          ctx.arc(256, 256, 248, 0, Math.PI * 2);
+        } else {
+          ctx.rect(8, 8, 496, 496);
+        }
+        ctx.stroke();
+
+        resolve(canvas.toDataURL("image/png"));
+      } catch (err: any) {
+        reject(new Error(err?.message || "فشل معالجة الصورة في Canvas"));
+      }
+    };
+
+    if (typeof source === "string") {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => renderImage(img);
+      img.onerror = () => reject(new Error("فشل قراءة بيانات الصورة الممررة"));
+      img.src = source;
+    } else if (source instanceof File) {
+      if (!source.type.startsWith("image/")) {
+        reject(new Error("الملف المختار ليس صورة صالحة"));
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.readAsDataURL(source);
+      reader.onload = () => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => renderImage(img);
+        img.onerror = () => reject(new Error("فشل قراءة بيانات الصورة"));
+        img.src = reader.result as string;
+      };
+      reader.onerror = () => reject(new Error("فشل قراءة الملف من الجهاز"));
+    } else {
+      reject(new Error("مصدر الصورة غير صالح"));
+    }
+  });
+}
+
+export function processCustomAppIconFile(
+  file: File,
+  shape: "squircle" | "circle" | "square" = "squircle"
+): Promise<string> {
+  return processCustomAppIcon(file, shape);
+}
+
+function drawSquircle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+export function generatePresetIconDataUrl(
+  type: IconPresetType,
+  accentColor: string = "#f59e0b"
+): string {
+  const svgMap: Record<string, string> = {
+    needle: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="120" fill="#0f172a"/><circle cx="256" cy="256" r="236" fill="none" stroke="${accentColor}" stroke-width="12"/><path d="M160 352 L352 160 M330 140 L370 180" stroke="${accentColor}" stroke-width="28" stroke-linecap="round"/><circle cx="340" cy="170" r="12" fill="#0f172a"/><path d="M160 352 Q 130 380 90 352 Q 70 320 120 300" fill="none" stroke="${accentColor}" stroke-width="14" stroke-dasharray="10 8"/></svg>`,
+    scissors: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="120" fill="#0f172a"/><circle cx="256" cy="256" r="236" fill="none" stroke="${accentColor}" stroke-width="12"/><path d="M180 180 L330 330 M180 330 L330 180" stroke="${accentColor}" stroke-width="28" stroke-linecap="round"/><circle cx="150" cy="150" r="40" fill="none" stroke="${accentColor}" stroke-width="20"/><circle cx="150" cy="360" r="40" fill="none" stroke="${accentColor}" stroke-width="20"/></svg>`,
+    crown: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="120" fill="#0f172a"/><circle cx="256" cy="256" r="236" fill="none" stroke="${accentColor}" stroke-width="12"/><path d="M120 360 L120 220 L200 280 L256 160 L312 280 L392 220 L392 360 Z" fill="${accentColor}"/><circle cx="256" cy="130" r="18" fill="${accentColor}"/><circle cx="120" cy="190" r="14" fill="${accentColor}"/><circle cx="392" cy="190" r="14" fill="${accentColor}"/></svg>`,
+    machine: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="120" fill="#0f172a"/><circle cx="256" cy="256" r="236" fill="none" stroke="${accentColor}" stroke-width="12"/><rect x="120" y="320" width="272" height="32" rx="8" fill="${accentColor}"/><path d="M160 320 V180 H320 V240 H280 V320" fill="none" stroke="${accentColor}" stroke-width="24" stroke-linecap="round"/><circle cx="360" cy="220" r="30" fill="none" stroke="${accentColor}" stroke-width="16"/></svg>`,
+    initials: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="120" fill="#0f172a"/><circle cx="256" cy="256" r="236" fill="none" stroke="${accentColor}" stroke-width="12"/><text x="256" y="325" font-family="'Cairo', sans-serif" font-weight="900" font-size="240" fill="${accentColor}" text-anchor="middle">أ</text></svg>`,
+    gold_badge: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="120" fill="#0f172a"/><path d="M256 64 L384 140 V280 C384 370 256 448 256 448 C256 448 128 370 128 280 V140 Z" fill="none" stroke="${accentColor}" stroke-width="20"/><path d="M200 240 L256 180 L312 240 L280 320 L232 320 Z" fill="${accentColor}"/></svg>`,
+  };
+
+  const svgContent = svgMap[type] || svgMap.initials;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svgContent)}`;
+}

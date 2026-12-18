@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ar</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>ar</string>
+		<string>en</string>
+	</array>
+	<key>CFBundleDisplayName</key>
+	<string>أندرو</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+	<key>UILaunchStoryboardName</key>
+	<string>LaunchScreen</string>
+	<key>UIMainStoryboardFile</key>
+	<string>Main</string>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>armv7</string>
+	</array>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleLightContent</string>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>يستخدم تطبيق أندرو الكاميرا لمسح باركود المنتجات ورموز الـ QR المخصصة للطلبات والتقاط صور الأقمشة والعملاء بشكل فوري.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يطلب تطبيق أندرو صلاحية الوصول لمعرض الصور لتمكينك من رفع صور الأقمشة والموديلات والشعارات وتصاميم الخياطة الخاصة بالعملاء.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>يطلب تطبيق أندرو إذناً لحفظ صور أعمال التفصيل وسكتشات التصميم وصور الفواتير مباشرة إلى معرض الصور الخاص بجهازك.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>يستخدم تطبيق أندرو الميكروفون لتسجيل وإرفاق الملاحظات الصوتية مع طلبات ومقاسات العملاء لتسهيل عمل الخياطين.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>يستخدم تطبيق أندرو ميزة التعرف على الكلام لتحويل الملاحظات الصوتية وأوصاف التعديلات إلى نص مكتوب داخل الطلبات.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>يستخدم تطبيق أندرو تقنية بصمة الوجه (Face ID) لتوفير تسجيل دخول آمن وسريع وحماية بيانات المحل والكاشير.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>يستخدم تطبيق أندرو جهات الاتصال لاختيار أرقام العملاء بسرعة عند إرسال الفواتير أو صور معرض الأعمال عبر واتساب.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>يطلب تطبيق أندرو صلاحية البلوتوث للربط والاتصال بالطابعات الحرارية وماسحات الباركود لطباعة الفواتير وتذاكر المقاسات فوراً.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>يطلب تطبيق أندرو صلاحية البلوتوث للاتصال بالأجهزة الطرفية مثل الطابعات الحرارية لإصدار الإيصالات والفواتير للعملاء.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>يستخدم التطبيق الموقع للتعرف على الطابعات الحرارية وأجهزة البلوتوث القريبة والربط معها لطباعة الفواتير.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>يستخدم التطبيق صلاحية الموقع للبحث التلقائي عن الطابعات الحرارية المحيطة والاتصال بها عند تشغيل التطبيق.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>يطلب تطبيق أندرو صلاحية الوصول للشبكة المحلية للبحث والاتصال بالطابعات الحرارية وطابعات AirPrint والمكتبية الموصلة بالواي فاي والراوتر.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ipp._tcp</string>
+		<string>_ipps._tcp</string>
+		<string>_printer._tcp</string>
+		<string>_pdl-datastream._tcp</string>
+	</array>
+	<key>UISupportedExternalAccessoryProtocols</key>
+	<array>
+		<string>com.starmicronics.line</string>
+		<string>com.epson.escpos</string>
+		<string>com.zebra.rawport</string>
+		<string>jp.star-m.starpro</string>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>whatsapp</string>
+		<string>whatsapp-smb</string>
+		<string>tel</string>
+		<string>mailto</string>
+		<string>sms</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>processing</string>
+		<string>remote-notification</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.andrew.tailorapp.cloudsync</string>
+		<string>com.andrew.tailorapp.notifications</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.andrew.tailorapp</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>andrewtailor</string>
+			</array>
+		</dict>
+	</array>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>new_order</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>طلب جديد</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>إضافة طلب تفصيل جديد</string>
+			<key>UIApplicationShortcutItemIconType</key>
+			<string>UIApplicationShortcutIconTypeAdd</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>barcode</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>مسح باركود</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>فتح كاميرا الباركود للبحث الفوري</string>
+			<key>UIApplicationShortcutItemIconType</key>
+			<string>UIApplicationShortcutIconTypeCapturePhoto</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>pos</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>نقطة البيع</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>بيع مباشر وسريع</string>
+			<key>UIApplicationShortcutItemIconType</key>
+			<string>UIApplicationShortcutIconTypeCompose</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>quick_expense</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>مصروف سريع</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>تسجيل مصروف سريع</string>
+			<key>UIApplicationShortcutItemIconType</key>
+			<string>UIApplicationShortcutIconTypeBookmark</string>
+		</dict>
+	</array>
+</dict>
+</plist>

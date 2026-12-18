@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    // Validation Helpers
+    function isValidOrder(data) {
+        return data.id is string && data.customerName is string && data.status is string && data.price is string;
+    }
+    function isValidNote(data) {
+        return data.id is string && data.title is string;
+    }
+    function isValidCustomer(data) {
+        return data.id is string && data.name is string;
+    }
+    function isValidInventoryItem(data) {
+        return data.id is string && data.name is string && data.sellingPrice is number && data.minStockLevel is number;
+    }
+
+    // Global catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // User-specific collections
+    match /users/{userId} {
+      
+      match /orders/{orderId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(orderId) && isValidOrder(incoming());
+        allow delete: if isOwner(userId);
+      }
+      match /notes/{noteId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(noteId) && isValidNote(incoming());
+        allow delete: if isOwner(userId);
+      }
+      match /customers/{customerId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(customerId) && isValidCustomer(incoming());
+        allow delete: if isOwner(userId);
+      }
+      match /inventory/{inventoryId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(inventoryId) && isValidInventoryItem(incoming());
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

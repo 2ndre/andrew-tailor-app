@@ -1,0 +1,73 @@
+{
+  "appId": "com.andrew.tailorapp",
+  "productName": "Andrew Tailor Manager",
+  "copyright": "Copyright © 2025 Andrew",
+  "directories": {
+    "output": "dist_exe",
+    "buildResources": "public"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json",
+    "!**/node_modules/**/android/**/*",
+    "!**/node_modules/**/ios/**/*"
+  ],
+  "extraResources": [
+    {
+      "from": "public/icon.ico",
+      "to": "public/icon.ico"
+    },
+    {
+      "from": "public/logo.png",
+      "to": "public/logo.png"
+    },
+    {
+      "from": "public/pwa-192x192.png",
+      "to": "public/pwa-192x192.png"
+    }
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      },
+      {
+        "target": "portable",
+        "arch": [
+          "x64"
+        ]
+      },
+      {
+        "target": "zip",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "public/icon.ico",
+    "requestedExecutionLevel": "asInvoker"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": true,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "deleteAppDataOnUninstall": false,
+    "unicode": true,
+    "shortcutName": "أندرو",
+    "installerIcon": "public/icon.ico",
+    "uninstallerIcon": "public/icon.ico",
+    "runAfterFinish": true,
+    "artifactName": "${productName} Setup ${version}.${ext}"
+  },
+  "portable": {
+    "artifactName": "${productName} Portable ${version}.${ext}"
+  },
+  "asar": true,
+  "extends": null
+}

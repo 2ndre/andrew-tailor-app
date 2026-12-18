@@ -1,0 +1,2723 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Filesystem, Directory } from "@capacitor/filesystem";
+import { Browser } from "@capacitor/browser";
+import { Share } from "@capacitor/share";
+import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
+import * as googleDrive from "./googleDriveService";
+import {
+  getIpcRenderer,
+  isElectron,
+  uint8ArrayToBase64,
+  base64ToUint8Array,
+} from "./platformService";
+
+declare const __APP_BUNDLE_VERSION__: string | undefined;
+declare const __APP_BUILD_TIMESTAMP__: string | undefined;
+
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.3";
+export const APP_BUNDLE_VERSION: string =
+  typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
+    ? __APP_BUNDLE_VERSION__.trim()
+    : APP_BUNDLE_VERSION_FALLBACK;
+
+export const DRIVE_OTA_META_FILENAME = "Andrew_App_Update_Meta.json";
+export const DRIVE_OTA_PACKAGE_FILENAME = "Andrew_App_Update_Package.zip";
+
+const FACTORY_BUILT_AT_MS = (() => {
+  try {
+    return typeof __APP_BUILD_TIMESTAMP__ === "string" && __APP_BUILD_TIMESTAMP__
+      ? Date.parse(__APP_BUILD_TIMESTAMP__)
+      : 0;
+  } catch {
+    return 0;
+  }
+})();
+
+const LS_INSTALLED_OTA_KEY = "andrew_ota_installed_v1";
+const LS_PUBLISHED_OTA_KEY = "andrew_ota_last_published_v1";
+const LS_ACKNOWLEDGED_UPDATE_KEY = "andrew_ota_acknowledged_v1";
+const OTA_WEB_CACHE_NAME = "andrew-ota-live-v1";
+
+export type VersionBumpKind = "patch" | "minor" | "major";
+
+export interface PlatformVersionsMap {
+  web: string;
+  electron: string;
+  androidVersion: string;
+  androidCode: number;
+  iosVersion: string;
+  iosBuildNumber: number;
+  swCacheVersion: number;
+}
+
+export interface MultiPlatformVersionSnapshot {
+  version: string;
+  previousVersion?: string;
+  buildCode: number;
+  swCacheVersion: number;
+  updatedAt: string;
+  platforms: PlatformVersionsMap;
+  updatedFiles?: string[];
+}
+
+export type AppUpdateStageId =
+  | "checking"
+  | "bump_version"
+  | "building"
+  | "downloading"
+  | "extracting"
+  | "installing"
+  | "restarting"
+  | "uploading"
+  | "done"
+  | "error";
+
+export interface AppUpdateProgressState {
+  active: boolean;
+  mode: "install" | "publish" | "sw" | "build";
+  stage: AppUpdateStageId;
+  title: string;
+  message: string;
+  percent: number;
+  targetVersion?: string;
+  stepIndex: number;
+  totalSteps: number;
+  canMinimize?: boolean;
+}
+
+let currentUpdateProgress: AppUpdateProgressState | null = null;
+const updateProgressListeners = new Set<(state: AppUpdateProgressState | null) => void>();
+const otaAvailabilityListeners = new Set<(hasUpdate: boolean) => void>();
+
+export function getAppUpdateProgress(): AppUpdateProgressState | null {
+  return currentUpdateProgress;
+}
+
+export function subscribeAppUpdateProgress(
+  listener: (state: AppUpdateProgressState | null) => void
+): () => void {
+  updateProgressListeners.add(listener);
+  listener(currentUpdateProgress);
+  return () => {
+    updateProgressListeners.delete(listener);
+  };
+}
+
+export function emitAppUpdateProgress(state: AppUpdateProgressState | null): void {
+  currentUpdateProgress = state;
+  updateProgressListeners.forEach((fn) => {
+    try {
+      fn(state);
+    } catch {}
+  });
+}
+
+export function clearAppUpdateProgress(): void {
+  emitAppUpdateProgress(null);
+}
+
+export function subscribeOtaAvailabilityChange(
+  listener: (hasUpdate: boolean) => void
+): () => void {
+  otaAvailabilityListeners.add(listener);
+  return () => {
+    otaAvailabilityListeners.delete(listener);
+  };
+}
+
+export function emitOtaAvailabilityChange(hasUpdate: boolean): void {
+  otaAvailabilityListeners.forEach((fn) => {
+    try {
+      fn(hasUpdate);
+    } catch {}
+  });
+}
+
+export function parseSemverTuple(raw?: string | null): [number, number, number] {
+  const m = String(raw || "")
+    .trim()
+    .match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [
+    Math.max(0, Number(m[1]) || 0),
+    Math.max(0, Number(m[2]) || 0),
+    Math.max(0, Number(m[3]) || 0),
+  ];
+}
+
+export function compareSemver(a?: string | null, b?: string | null): number {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+export type RuntimePlatformKind = "web" | "electron" | "android" | "ios";
+
+export type BuildTargetId =
+  | "web"
+  | "android_sync"
+  | "android_apk"
+  | "windows_exe"
+  | "ios_sync";
+
+export type DownloadPackageTargetId =
+  | "web_zip"
+  | "windows_zip"
+  | "android_zip"
+  | "ios_zip"
+  | "full_source_zip"
+  | "android_apk"
+  | "windows_exe";
+
+export type CloudBuildPlatformTarget = "android" | "windows" | "ios" | "all" | "sync_only";
+
+export interface CloudBuildStepInfo {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  number: number;
+}
+
+export interface CloudBuildRunInfo {
+  id: number;
+  name: string;
+  workflowPath: string;
+  status: string;
+  conclusion: string | null;
+  createdAt: string;
+  updatedAt: string;
+  htmlUrl: string;
+  steps?: CloudBuildStepInfo[];
+}
+
+export interface CloudBuildArtifactInfo {
+  id: number;
+  name: string;
+  sizeInBytes: number;
+  createdAt: string;
+  expiresAt: string;
+  workflowRunId: number | null;
+  expired: boolean;
+  platformKind: "android" | "windows" | "ios" | "ota" | "other";
+}
+
+export interface CloudReleaseAssetInfo {
+  id: number;
+  name: string;
+  sizeInBytes: number;
+  createdAt: string;
+  tagName: string;
+  browserDownloadUrl: string;
+  apiUrl: string;
+  platformKind: "android" | "windows" | "ios" | "ota" | "other";
+}
+
+export interface CloudBuildStatusResponse {
+  ok: boolean;
+  repoSlug: string;
+  repoUrl: string;
+  actionsUrl?: string;
+  releasesUrl?: string;
+  isPrivate: boolean;
+  actionsEnabled?: boolean;
+  actionsMayBeDisabled?: boolean;
+  accountFlagged?: boolean;
+  accountFlaggedReason?: string;
+  rateLimitLimit?: number | null;
+  publicProfile404?: boolean;
+  defaultBranch: string;
+  runs: CloudBuildRunInfo[];
+  artifacts: CloudBuildArtifactInfo[];
+  releaseAssets?: CloudReleaseAssetInfo[];
+  rateLimited?: boolean;
+  rateLimitMessage?: string;
+}
+
+export interface CloudSyncAndTriggerResponse {
+  ok: boolean;
+  repoSlug: string;
+  repoUrl: string;
+  createdRepo: boolean;
+  uploadedFiles: number;
+  skippedUnchanged: number;
+  totalFiles: number;
+  commitSha: string;
+  dispatchedWorkflow: string | null;
+  actionsUrl: string;
+  message: string;
+  versionSnapshot?: MultiPlatformVersionSnapshot;
+}
+
+export interface OtaUpdateMeta {
+  schemaVersion: 1;
+  appVersion: string;
+  buildId: string;
+  publishedAt: string;
+  releaseNotes: string;
+  filesCount: number;
+  rawBytes: number;
+  packageSizeBytes: number;
+  checksum: string;
+  includesWasm: boolean;
+  targetPlatforms: Array<"web" | "windows" | "android" | "ios">;
+}
+
+export interface InstalledOtaRecord {
+  buildId: string;
+  remoteMetaBuildId?: string;
+  packageFileId?: string;
+  packageModifiedTime?: string;
+  checksum?: string;
+  appVersion: string;
+  installedAt: string;
+  publishedAt: string;
+  releaseNotes?: string;
+  filesCount?: number;
+  platform: RuntimePlatformKind;
+}
+
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  justPublishedHere?: boolean;
+  reason: "newer_remote" | "up_to_date" | "no_remote_package" | "not_connected";
+  remoteMeta: OtaUpdateMeta | null;
+  packageFileId: string | null;
+  metaFileId: string | null;
+  installedOta: InstalledOtaRecord | null;
+}
+
+export interface AndroidKeystoreStatus {
+  configured: boolean;
+  alias: string;
+  commonName: string;
+  orgName: string;
+  sha1: string;
+  sha256: string;
+  createdAt: string;
+  sizeBytes: number;
+  syncedToRepo: boolean;
+  lastSyncedAt: string | null;
+  syncedRepoSlugs: string[];
+}
+
+export interface CloudBuildJobStepDiag {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  number: number;
+}
+
+export interface CloudBuildJobDiag {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string;
+  completedAt: string;
+  failedStepName: string | null;
+  steps: CloudBuildJobStepDiag[];
+}
+
+export interface CloudBuildRunDiagnostics {
+  ok: boolean;
+  runId: number;
+  runName: string;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string;
+  failedJobName: string | null;
+  failedStepName: string | null;
+  diagnosisTitleAr: string;
+  diagnosisAr: string;
+  solutionAr: string;
+  errorLines: string[];
+  logTail: string;
+  jobs: CloudBuildJobDiag[];
+}
+
+export interface BuildEnvironmentInfo {
+  platform: string;
+  arch: string;
+  nodeVersion: string;
+  appVersion: string;
+  distReady: boolean;
+  distFileCount: number;
+  distBuiltAt: string | null;
+  distCoreBytes: number;
+  hasElectronBuilder: boolean;
+  hasJava: boolean;
+  javaVersion: string | null;
+  hasAndroidSdk: boolean;
+  androidSdkPath: string | null;
+  hasGradleWrapper: boolean;
+  hasWine: boolean;
+  hasXcode: boolean;
+  hasIosDir: boolean;
+  hasServerCloudToken?: boolean;
+  serverTokenMasked?: string;
+  serverGithubUsername?: string;
+  serverDefaultRepoSlug?: string;
+  activeBuildTarget: string | null;
+  versionSnapshot?: MultiPlatformVersionSnapshot;
+  androidKeystore?: AndroidKeystoreStatus;
+  artifacts: {
+    androidApkPath: string | null;
+    androidApkSize: number | null;
+    windowsExeName: string | null;
+    windowsExeSize: number | null;
+  };
+}
+
+export interface GithubOtaCheckResult {
+  ok: boolean;
+  hasUpdate: boolean;
+  reason: "newer_remote" | "up_to_date" | "no_remote_package" | "rate_limited";
+  repoSlug: string;
+  repoUrl: string;
+  releasesUrl: string;
+  isPrivate: boolean;
+  latestVersion: string;
+  tagName: string;
+  publishedAt: string;
+  releaseNotes: string;
+  remoteMeta: OtaUpdateMeta | null;
+  otaReleaseAsset: CloudReleaseAssetInfo | null;
+  otaArtifact: CloudBuildArtifactInfo | null;
+  apkAsset: CloudReleaseAssetInfo | null;
+  exeAsset: CloudReleaseAssetInfo | null;
+  ipaAsset: CloudReleaseAssetInfo | null;
+  apkArtifact: CloudBuildArtifactInfo | null;
+  exeArtifact: CloudBuildArtifactInfo | null;
+  ipaArtifact: CloudBuildArtifactInfo | null;
+  installedOta: InstalledOtaRecord | null;
+  message: string;
+}
+
+export interface BuildRunResult {
+  success: boolean;
+  target: BuildTargetId;
+  durationMs: number;
+  logs: string;
+  code?: string;
+  missingTools?: string[];
+  messageAr: string;
+  artifactUrl?: string;
+  versionSnapshot?: MultiPlatformVersionSnapshot;
+}
+
+interface CapacitorWebViewPlugin {
+  setServerBasePath(options: { path: string }): Promise<void>;
+  setServerAssetPath(options: { path: string }): Promise<void>;
+  getServerBasePath(): Promise<{ path: string }>;
+  persistServerBasePath(): Promise<void>;
+}
+
+const CapacitorWebView = registerPlugin<CapacitorWebViewPlugin>("WebView");
+
+export function getRuntimePlatform(): RuntimePlatformKind {
+  if (isElectron()) return "electron";
+  if (Capacitor.isNativePlatform()) {
+    const p = Capacitor.getPlatform();
+    if (p === "ios") return "ios";
+    return "android";
+  }
+  return "web";
+}
+
+const DEFAULT_CLOUD_SERVER_BASES = [
+  "https://ais-pre-rasdtfi2qyoftmcxklyp4b-177952784165.europe-west3.run.app",
+  "https://ais-dev-rasdtfi2qyoftmcxklyp4b-177952784165.europe-west3.run.app",
+];
+
+async function resolveServerBaseCandidates(): Promise<string[]> {
+  const bases: string[] = [];
+  if (typeof window !== "undefined") {
+    const origin = window.location.origin;
+    if (
+      origin &&
+      !origin.includes("localhost") &&
+      !origin.startsWith("file://") &&
+      !origin.startsWith("capacitor://")
+    ) {
+      bases.push("");
+      bases.push(origin);
+    } else if (!Capacitor.isNativePlatform() && !isElectron() && origin.startsWith("http://localhost")) {
+      bases.push("");
+    }
+  }
+  try {
+    const saved = await googleDrive.getStoredValue("saved_cloud_run_url");
+    if (saved && saved.startsWith("http") && !bases.includes(saved)) {
+      bases.push(saved.replace(/\/+$/, ""));
+    }
+  } catch {}
+  for (const url of DEFAULT_CLOUD_SERVER_BASES) {
+    if (!bases.includes(url)) bases.push(url);
+  }
+  return bases;
+}
+
+async function fetchApiWithFallback(apiPath: string, init?: RequestInit): Promise<Response> {
+  const candidates = await resolveServerBaseCandidates();
+  let lastError: unknown = null;
+  let lastRes: Response | null = null;
+  for (const base of candidates) {
+    const targetUrl = base ? `${base}${apiPath}` : apiPath;
+    try {
+      const res = await fetch(targetUrl, init);
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      const isHtmlProxyWall = contentType.includes("text/html");
+      const isJsonResponse = contentType.includes("application/json");
+      if (!isHtmlProxyWall) {
+        if (res.ok) {
+          return res;
+        }
+        if (res.status >= 400 && res.status < 500 && res.status !== 404 && isJsonResponse) {
+          return res;
+        }
+      }
+      lastRes = res;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (lastRes) return lastRes;
+  throw lastError instanceof Error ? lastError : new Error("تعذر الاتصال بخادم البناء السحابي.");
+}
+
+async function writeSwOtaStateDirectlyToIdb(state: {
+  buildId: string;
+  appVersion: string;
+  publishedAt: string;
+}): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  await new Promise<void>((resolve) => {
+    try {
+      const req = indexedDB.open("AndrewBackgroundSyncDB", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("syncStore")) {
+          db.createObjectStore("syncStore");
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const tx = db.transaction("syncStore", "readwrite");
+          tx.objectStore("syncStore").put(
+            { ...state, active: true, updatedAt: Date.now() },
+            "ota_update_state"
+          );
+          tx.oncomplete = () => {
+            try { db.close(); } catch {}
+            resolve();
+          };
+          tx.onerror = () => {
+            try { db.close(); } catch {}
+            resolve();
+          };
+        } catch {
+          try { db.close(); } catch {}
+          resolve();
+        }
+      };
+      req.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function clearSwOtaStateInIdb(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  await new Promise<void>((resolve) => {
+    try {
+      const req = indexedDB.open("AndrewBackgroundSyncDB", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("syncStore")) {
+          db.createObjectStore("syncStore");
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const tx = db.transaction("syncStore", "readwrite");
+          tx.objectStore("syncStore").delete("ota_update_state");
+          tx.oncomplete = () => {
+            try { db.close(); } catch {}
+            resolve();
+          };
+          tx.onerror = () => {
+            try { db.close(); } catch {}
+            resolve();
+          };
+        } catch {
+          try { db.close(); } catch {}
+          resolve();
+        }
+      };
+      req.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function postSwMessageWithAck(message: Record<string, unknown>, timeoutMs = 1500): Promise<void> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    let reg = await navigator.serviceWorker.getRegistration().catch(() => undefined);
+    if (!reg) {
+      reg = await navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+    const targetWorker = navigator.serviceWorker.controller || reg?.active || reg?.waiting || reg?.installing;
+    if (!targetWorker) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      try {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        targetWorker.postMessage(message, [ch.port2]);
+      } catch {
+        clearTimeout(timer);
+        try {
+          targetWorker.postMessage(message);
+        } catch {}
+        resolve();
+      }
+    });
+  } catch {}
+}
+
+interface AcknowledgedOtaStore {
+  buildIds: string[];
+  checksums: string[];
+  latestPublishedAtMs: number;
+  latestAppVersion: string;
+}
+
+function getAcknowledgedUpdates(): AcknowledgedOtaStore {
+  try {
+    const raw = localStorage.getItem(LS_ACKNOWLEDGED_UPDATE_KEY);
+    if (!raw) {
+      return { buildIds: [], checksums: [], latestPublishedAtMs: 0, latestAppVersion: "" };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      buildIds: Array.isArray(parsed?.buildIds) ? parsed.buildIds.slice(-20) : [],
+      checksums: Array.isArray(parsed?.checksums) ? parsed.checksums.slice(-20) : [],
+      latestPublishedAtMs: Number(parsed?.latestPublishedAtMs || 0),
+      latestAppVersion: typeof parsed?.latestAppVersion === "string" ? parsed.latestAppVersion : "",
+    };
+  } catch {
+    return { buildIds: [], checksums: [], latestPublishedAtMs: 0, latestAppVersion: "" };
+  }
+}
+
+function recordAcknowledgedUpdate(info: {
+  buildIds?: Array<string | undefined | null>;
+  checksum?: string | null;
+  publishedAt?: string | null;
+  appVersion?: string | null;
+}): void {
+  try {
+    const prev = getAcknowledgedUpdates();
+    const buildIdSet = new Set(prev.buildIds);
+    for (const id of info.buildIds || []) {
+      if (id && typeof id === "string") buildIdSet.add(id);
+    }
+    const checksumSet = new Set(prev.checksums);
+    if (info.checksum) checksumSet.add(info.checksum);
+
+    const pubMs = info.publishedAt ? Date.parse(info.publishedAt) : 0;
+    const latestPublishedAtMs =
+      !Number.isNaN(pubMs) && pubMs > prev.latestPublishedAtMs
+        ? pubMs
+        : prev.latestPublishedAtMs;
+
+    const candidateVer = info.appVersion || "";
+    const latestAppVersion =
+      candidateVer &&
+      (!prev.latestAppVersion || compareSemver(candidateVer, prev.latestAppVersion) >= 0)
+        ? candidateVer
+        : prev.latestAppVersion;
+
+    localStorage.setItem(
+      LS_ACKNOWLEDGED_UPDATE_KEY,
+      JSON.stringify({
+        buildIds: Array.from(buildIdSet).slice(-20),
+        checksums: Array.from(checksumSet).slice(-20),
+        latestPublishedAtMs,
+        latestAppVersion,
+      })
+    );
+  } catch {}
+}
+
+function isFactoryStrictlyNewerThanOta(ota: InstalledOtaRecord): boolean {
+  const verDiff = compareSemver(APP_BUNDLE_VERSION, ota.appVersion);
+  if (verDiff > 0) return true;
+  if (verDiff < 0) return false;
+  if (FACTORY_BUILT_AT_MS > 0 && ota.publishedAt) {
+    const pubMs = Date.parse(ota.publishedAt);
+    if (!Number.isNaN(pubMs) && FACTORY_BUILT_AT_MS > pubMs + 180_000) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getStoredInstalledOta(): InstalledOtaRecord | null {
+  try {
+    const raw = localStorage.getItem(LS_INSTALLED_OTA_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed.buildId === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getEffectiveAppVersion(): string {
+  const installed = getStoredInstalledOta();
+  if (installed && !isFactoryStrictlyNewerThanOta(installed) && installed.appVersion) {
+    return compareSemver(installed.appVersion, APP_BUNDLE_VERSION) >= 0
+      ? installed.appVersion
+      : APP_BUNDLE_VERSION;
+  }
+  return APP_BUNDLE_VERSION;
+}
+
+export async function reconcileStaleOtaRecord(): Promise<InstalledOtaRecord | null> {
+  const stored = getStoredInstalledOta();
+  if (!stored) return null;
+  if (!isFactoryStrictlyNewerThanOta(stored)) return stored;
+
+  recordAcknowledgedUpdate({
+    buildIds: [stored.buildId, stored.remoteMetaBuildId],
+    checksum: stored.checksum,
+    publishedAt: stored.publishedAt,
+    appVersion: stored.appVersion,
+  });
+
+  try {
+    localStorage.removeItem(LS_INSTALLED_OTA_KEY);
+  } catch {}
+
+  const platform = getRuntimePlatform();
+  if (platform === "web") {
+    await clearSwOtaStateInIdb().catch(() => {});
+    if (typeof window !== "undefined" && "caches" in window) {
+      await caches.delete(OTA_WEB_CACHE_NAME).catch(() => {});
+    }
+    await postSwMessageWithAck({ type: "CLEAR_OTA_CACHE" }).catch(() => {});
+  }
+  return null;
+}
+
+export function getStoredLastPublishedOta(): {
+  buildId: string;
+  checksum?: string;
+  publishedAt: string;
+  appVersion: string;
+} | null {
+  try {
+    const raw = localStorage.getItem(LS_PUBLISHED_OTA_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActiveOtaStatus(): Promise<{
+  platform: RuntimePlatformKind;
+  isOtaActive: boolean;
+  installedOta: InstalledOtaRecord | null;
+  basePath?: string;
+}> {
+  const platform = getRuntimePlatform();
+  const stored = await reconcileStaleOtaRecord();
+
+  if (platform === "electron") {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      try {
+        const res = await ipc.invoke("get-ota-status");
+        if (res?.hasOta) {
+          return {
+            platform,
+            isOtaActive: true,
+            installedOta: stored || (res.meta
+              ? {
+                  buildId: res.meta.buildId,
+                  checksum: res.meta.checksum,
+                  appVersion: res.meta.appVersion || APP_BUNDLE_VERSION,
+                  installedAt: res.meta.publishedAt || new Date().toISOString(),
+                  publishedAt: res.meta.publishedAt || new Date().toISOString(),
+                  releaseNotes: res.meta.releaseNotes,
+                  filesCount: res.meta.filesCount,
+                  platform,
+                }
+              : null),
+            basePath: res.updateDir,
+          };
+        }
+        return { platform, isOtaActive: false, installedOta: null };
+      } catch {}
+    }
+  }
+
+  if (platform === "android" || platform === "ios") {
+    try {
+      const res = await CapacitorWebView.getServerBasePath();
+      const basePath = res?.path || "";
+      const isOta = Boolean(basePath && basePath.includes("andrew_update"));
+      return {
+        platform,
+        isOtaActive: isOta,
+        installedOta: isOta ? stored : null,
+        basePath,
+      };
+    } catch {}
+  }
+
+  return {
+    platform,
+    isOtaActive: Boolean(stored),
+    installedOta: stored,
+  };
+}
+
+function getMimeTypeForPath(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html; charset=utf-8";
+  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript; charset=utf-8";
+  if (lower.endsWith(".css")) return "text/css; charset=utf-8";
+  if (lower.endsWith(".json") || lower.endsWith(".webmanifest")) return "application/json; charset=utf-8";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  if (lower.endsWith(".ico")) return "image/x-icon";
+  if (lower.endsWith(".wasm")) return "application/wasm";
+  if (lower.endsWith(".woff2")) return "font/woff2";
+  if (lower.endsWith(".woff")) return "font/woff";
+  if (lower.endsWith(".ttf")) return "font/ttf";
+  if (lower.endsWith(".txt")) return "text/plain; charset=utf-8";
+  return "application/octet-stream";
+}
+
+function sanitizeArchiveEntries(rawEntries: Record<string, Uint8Array>): Record<string, Uint8Array> {
+  const keys = Object.keys(rawEntries)
+    .map((k) => k.replace(/\\/g, "/").replace(/^\/+/, ""))
+    .filter((k) => k && !k.endsWith("/") && !k.includes("..") && !k.startsWith("__MACOSX/"));
+
+  // Auto-strip single leading folder such as "dist/index.html" -> "index.html"
+  let stripPrefix = "";
+  if (!keys.includes("index.html")) {
+    const idxEntry = keys.find((k) => k.endsWith("/index.html"));
+    if (idxEntry) {
+      stripPrefix = idxEntry.slice(0, idxEntry.length - "index.html".length);
+    }
+  }
+
+  const normalized: Record<string, Uint8Array> = {};
+  for (const rawKey of Object.keys(rawEntries)) {
+    let rel = rawKey.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!rel || rel.endsWith("/") || rel.includes("..") || rel.startsWith("__MACOSX/")) continue;
+    if (stripPrefix && rel.startsWith(stripPrefix)) {
+      rel = rel.slice(stripPrefix.length);
+    }
+    if (!rel) continue;
+    if (rel.endsWith(".map")) continue;
+    if (rel.startsWith("assets/aistudio/") && !rel.endsWith("/1024__55_cc0518bd.png")) continue;
+    normalized[rel] = rawEntries[rawKey];
+  }
+
+  return normalized;
+}
+
+async function computeQuickChecksum(bytes: Uint8Array): Promise<string> {
+  try {
+    if (typeof crypto !== "undefined" && crypto.subtle) {
+      const digest = await crypto.subtle.digest("SHA-256", bytes.slice().buffer);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("")
+        .slice(0, 16);
+    }
+  } catch {}
+  let hash = 2166136261;
+  for (let i = 0; i < bytes.byteLength; i += Math.max(1, Math.floor(bytes.byteLength / 4096))) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function unwrapNestedZipIfNeeded(zipBytes: Uint8Array): Record<string, Uint8Array> {
+  const unpacked = unzipSync(zipBytes);
+  const nonDirKeys = Object.keys(unpacked).filter(
+    (k) => k && !k.endsWith("/") && unpacked[k] && unpacked[k].byteLength > 0
+  );
+  if (
+    !nonDirKeys.some((k) => k.endsWith("index.html")) &&
+    nonDirKeys.length === 1 &&
+    nonDirKeys[0].toLowerCase().endsWith(".zip")
+  ) {
+    return unzipSync(unpacked[nonDirKeys[0]]);
+  }
+  return unpacked;
+}
+
+export async function publishCurrentBuildToDrive(options: {
+  releaseNotes?: string;
+  rebuildFirst?: boolean;
+  bumpVersion?: boolean;
+  bumpType?: VersionBumpKind;
+  includeWasm?: boolean;
+  customZipFile?: File;
+  customOtaZipBytes?: Uint8Array;
+  customOtaSourceLabel?: string;
+  customFolderFiles?: FileList | File[];
+  cloudFallback?: {
+    token: string;
+    repoSlug: string;
+    releaseAssetId?: number;
+    artifactId?: number;
+  };
+  onProgress?: (pct: number, msg: string) => void;
+}): Promise<{
+  meta: OtaUpdateMeta;
+  packageFileId: string;
+  metaFileId: string;
+  versionSnapshot?: MultiPlatformVersionSnapshot;
+}> {
+  const reportPublishProgress = (
+    pct: number,
+    msg: string,
+    stage: AppUpdateStageId = "building",
+    stepIndex = 1
+  ) => {
+    options.onProgress?.(pct, msg);
+    emitAppUpdateProgress({
+      active: true,
+      mode: "publish",
+      stage,
+      title: "نشر تحديث جديد إلى Google Drive",
+      message: msg,
+      percent: pct,
+      stepIndex,
+      totalSteps: 4,
+      canMinimize: true,
+    });
+  };
+
+  const connected =
+    googleDrive.hasToken() || (await googleDrive.restoreSession().catch(() => false));
+  if (!connected) {
+    throw new Error("يرجى ربط حساب Google Drive أولاً قبل نشر التحديث.");
+  }
+
+  let meta: OtaUpdateMeta | null = null;
+  let zipBytes: Uint8Array | null = null;
+  let versionSnapshot: MultiPlatformVersionSnapshot | undefined;
+
+  const packSanitizedArchiveToOta = async (
+    rawMap: Record<string, Uint8Array>,
+    defaultNotes: string
+  ): Promise<{ meta: OtaUpdateMeta; zipBytes: Uint8Array }> => {
+    let embeddedMeta: Partial<OtaUpdateMeta> | null = null;
+    for (const k of Object.keys(rawMap)) {
+      if (k.replace(/\\/g, "/").endsWith("andrew-ota-meta.json")) {
+        try {
+          embeddedMeta = JSON.parse(strFromU8(rawMap[k]));
+        } catch {}
+        break;
+      }
+    }
+    const cleaned = sanitizeArchiveEntries(rawMap);
+    if (!cleaned["index.html"]) {
+      throw new Error("الحزمة المختارة لا تحتوي على index.html لتطبيق الويب المبني.");
+    }
+    delete cleaned["andrew-ota-meta.json"];
+    const publishedAt = new Date().toISOString();
+    const rawBytes = Object.values(cleaned).reduce((s, u) => s + u.byteLength, 0);
+    const compressed = zipSync(cleaned, { level: 6 });
+    const checksum = await computeQuickChecksum(compressed);
+    const embeddedVer =
+      typeof embeddedMeta?.appVersion === "string" && embeddedMeta.appVersion.trim()
+        ? embeddedMeta.appVersion.trim()
+        : "";
+    const ver =
+      embeddedVer && compareSemver(embeddedVer, APP_BUNDLE_VERSION) > 0
+        ? embeddedVer
+        : embeddedVer || getEffectiveAppVersion();
+    const buildId = `${ver}+${publishedAt.replace(/[-:T.Z]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`;
+    const nextMeta: OtaUpdateMeta = {
+      schemaVersion: 1,
+      appVersion: ver,
+      buildId,
+      publishedAt,
+      releaseNotes: options.releaseNotes?.trim() || embeddedMeta?.releaseNotes || defaultNotes,
+      filesCount: Object.keys(cleaned).length,
+      rawBytes,
+      packageSizeBytes: compressed.byteLength,
+      checksum,
+      includesWasm: Object.keys(cleaned).some((k) => k.endsWith(".wasm")),
+      targetPlatforms: ["web", "windows", "android", "ios"],
+    };
+    const finalArchive = zipSync(
+      { ...cleaned, "andrew-ota-meta.json": strToU8(JSON.stringify(nextMeta, null, 2)) },
+      { level: 6 }
+    );
+    nextMeta.packageSizeBytes = finalArchive.byteLength;
+    return { meta: nextMeta, zipBytes: finalArchive };
+  };
+
+  try {
+    if (options.customZipFile) {
+      reportPublishProgress(15, "جاري فحص حزمة التحديث (.zip)...", "extracting", 1);
+      const buf = new Uint8Array(await options.customZipFile.arrayBuffer());
+      const unpacked = unwrapNestedZipIfNeeded(buf);
+      const packed = await packSanitizedArchiveToOta(
+        unpacked,
+        `تحديث مرفوع يدوياً (${options.customZipFile.name})`
+      );
+      meta = packed.meta;
+      zipBytes = packed.zipBytes;
+    } else if (options.customOtaZipBytes && options.customOtaZipBytes.byteLength > 0) {
+      reportPublishProgress(15, "جاري فحص الحزمة السحابية الجاهزة...", "extracting", 1);
+      const unpacked = unwrapNestedZipIfNeeded(options.customOtaZipBytes);
+      const packed = await packSanitizedArchiveToOta(
+        unpacked,
+        options.customOtaSourceLabel || "تحديث جاهز من بيئة البناء السحابية"
+      );
+      meta = packed.meta;
+      zipBytes = packed.zipBytes;
+    } else if (options.customFolderFiles && options.customFolderFiles.length > 0) {
+      reportPublishProgress(15, "جاري تجميع ملفات المجلد وضغطها للتحديث...", "building", 1);
+      const fileArr = Array.from(options.customFolderFiles);
+      const rawMap: Record<string, Uint8Array> = {};
+      for (const f of fileArr) {
+        const relRaw = (f as any).webkitRelativePath || f.name;
+        const parts = String(relRaw).replace(/\\/g, "/").split("/");
+        const rel = parts.length > 1 ? parts.slice(1).join("/") : parts[0];
+        if (!rel || rel.endsWith(".map")) continue;
+        rawMap[rel] = new Uint8Array(await f.arrayBuffer());
+      }
+      const packed = await packSanitizedArchiveToOta(rawMap, "تحديث جديد للتطبيق");
+      meta = packed.meta;
+      zipBytes = packed.zipBytes;
+    } else {
+      reportPublishProgress(
+        10,
+        options.rebuildFirst !== false
+          ? "ترقية الإصدار في جميع البيئات وبناء أحدث الأكواد..."
+          : "جاري تجهيز حزمة التحديث من السيرفر...",
+        "bump_version",
+        1
+      );
+      const qs = new URLSearchParams({
+        rebuild: options.rebuildFirst !== false ? "1" : "0",
+        bumpVersion: options.bumpVersion !== false ? "1" : "0",
+        bumpType: options.bumpType || "patch",
+        includeWasm: options.includeWasm ? "1" : "0",
+        releaseNotes: options.releaseNotes?.trim() || "",
+      });
+      let serverBundleOk = false;
+      try {
+        const res = await fetchApiWithFallback(`/api/ota/bundle?${qs.toString()}`);
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (res.ok && !ct.includes("text/html")) {
+          const payload = await res.json();
+          if (payload?.meta && payload?.zipBase64) {
+            meta = payload.meta;
+            zipBytes = base64ToUint8Array(payload.zipBase64);
+            versionSnapshot = payload.versionSnapshot;
+            serverBundleOk = true;
+          }
+        }
+      } catch {}
+
+      if (!serverBundleOk) {
+        if (options.cloudFallback?.releaseAssetId) {
+          reportPublishProgress(22, "جاري سحب حزمة التحديث المبنية من السحابة...", "downloading", 1);
+          const cloudBytes = await fetchCloudReleaseAssetBytes({
+            token: options.cloudFallback.token,
+            repoSlug: options.cloudFallback.repoSlug,
+            assetId: options.cloudFallback.releaseAssetId,
+          });
+          const packed = await packSanitizedArchiveToOta(
+            unwrapNestedZipIfNeeded(cloudBytes),
+            "تحديث جاهز من الإصدار السحابي"
+          );
+          meta = packed.meta;
+          zipBytes = packed.zipBytes;
+        } else if (options.cloudFallback?.artifactId) {
+          reportPublishProgress(22, "جاري سحب حزمة التحديث من خادم البناء السحابي...", "downloading", 1);
+          const cloudBytes = await fetchCloudBuildArtifactBytes({
+            token: options.cloudFallback.token,
+            repoSlug: options.cloudFallback.repoSlug,
+            artifactId: options.cloudFallback.artifactId,
+            extractSingle: true,
+          });
+          const packed = await packSanitizedArchiveToOta(
+            unwrapNestedZipIfNeeded(cloudBytes),
+            "تحديث جاهز من خادم البناء السحابي"
+          );
+          meta = packed.meta;
+          zipBytes = packed.zipBytes;
+        } else {
+          throw new Error(
+            "خادم البناء غير متاح حالياً. يمكنك رفع ملف ZIP أو مجلد dist/ أو استخدام الحزمة السحابية الجاهزة للنشر إلى Google Drive."
+          );
+        }
+      }
+    }
+
+    if (!meta || !zipBytes) {
+      throw new Error("تعذر تجهيز حزمة التحديث.");
+    }
+
+    reportPublishProgress(
+      40,
+      `جاري رفع حزمة الإصدار v${meta.appVersion} (${Math.round(zipBytes.byteLength / 1024)} KB) إلى Google Drive...`,
+      "uploading",
+      2
+    );
+    const packageFileId = await googleDrive.upsertNamedFileToDrive(
+      DRIVE_OTA_PACKAGE_FILENAME,
+      zipBytes,
+      "application/zip",
+      (pct, msg) => {
+        const mapped = Math.min(88, Math.max(40, Math.round(40 + (pct / 100) * 48)));
+        reportPublishProgress(mapped, msg, "uploading", 2);
+      }
+    );
+
+    reportPublishProgress(92, "جاري نشر بيانات الإصدار والتحديث...", "installing", 3);
+    const metaFileId = await googleDrive.upsertNamedFileToDrive(
+      DRIVE_OTA_META_FILENAME,
+      JSON.stringify(meta, null, 2),
+      "application/json"
+    );
+
+    try {
+      localStorage.setItem(
+        LS_PUBLISHED_OTA_KEY,
+        JSON.stringify({
+          buildId: meta.buildId,
+          checksum: meta.checksum,
+          publishedAt: meta.publishedAt,
+          appVersion: meta.appVersion,
+        })
+      );
+    } catch {}
+
+    recordAcknowledgedUpdate({
+      buildIds: [meta.buildId],
+      checksum: meta.checksum,
+      publishedAt: meta.publishedAt,
+      appVersion: meta.appVersion,
+    });
+    emitOtaAvailabilityChange(false);
+
+    emitAppUpdateProgress({
+      active: true,
+      mode: "publish",
+      stage: "done",
+      title: `تم نشر الإصدار v${meta.appVersion} بنجاح`,
+      message: "تم رفع حزمة التحديث إلى Google Drive لجميع الأجهزة.",
+      percent: 100,
+      targetVersion: meta.appVersion,
+      stepIndex: 4,
+      totalSteps: 4,
+    });
+    setTimeout(() => {
+      if (currentUpdateProgress?.mode === "publish" && currentUpdateProgress?.stage === "done") {
+        clearAppUpdateProgress();
+      }
+    }, 1800);
+
+    return { meta, packageFileId, metaFileId, versionSnapshot };
+  } catch (err: any) {
+    emitAppUpdateProgress({
+      active: true,
+      mode: "publish",
+      stage: "error",
+      title: "تعذر نشر التحديث",
+      message: err?.message || "حدث خطأ أثناء تجهيز أو رفع ملفات التحديث.",
+      percent: 0,
+      stepIndex: 1,
+      totalSteps: 4,
+    });
+    throw err;
+  }
+}
+
+export async function checkDriveForAppUpdate(): Promise<UpdateCheckResult> {
+  const installedOta = await reconcileStaleOtaRecord();
+  const hasSession =
+    googleDrive.hasToken() || (await googleDrive.restoreSession().catch(() => false));
+
+  if (!hasSession) {
+    return {
+      hasUpdate: false,
+      reason: "not_connected",
+      remoteMeta: null,
+      packageFileId: null,
+      metaFileId: null,
+      installedOta,
+    };
+  }
+
+  const [metaFile, packageFile] = await Promise.all([
+    googleDrive.findFileMetaByName(DRIVE_OTA_META_FILENAME).catch(() => null),
+    googleDrive.findFileMetaByName(DRIVE_OTA_PACKAGE_FILENAME).catch(() => null),
+  ]);
+
+  let remoteMeta: OtaUpdateMeta | null = null;
+  if (metaFile?.id) {
+    try {
+      const rawJson = await googleDrive.downloadFile(metaFile.id);
+      const parsed = JSON.parse(rawJson);
+      if (parsed && typeof parsed.buildId === "string") {
+        remoteMeta = parsed as OtaUpdateMeta;
+      }
+    } catch {}
+  }
+
+  // Fallback: user uploaded Andrew_App_Update_Package.zip directly to Google Drive without meta JSON
+  if (!remoteMeta && packageFile?.id) {
+    const sizeNum = Number(packageFile.size || 0);
+    if (sizeNum > 1024) {
+      const modTime = packageFile.modifiedTime || packageFile.createdTime || new Date().toISOString();
+      remoteMeta = {
+        schemaVersion: 1,
+        appVersion: APP_BUNDLE_VERSION,
+        buildId: `manual+${modTime.replace(/[-:T.Z]/g, "").slice(0, 14)}.${sizeNum}`,
+        publishedAt: modTime,
+        releaseNotes: "حزمة تحديث مرفوعة على Google Drive",
+        filesCount: 0,
+        rawBytes: sizeNum,
+        packageSizeBytes: sizeNum,
+        checksum: String(sizeNum),
+        includesWasm: false,
+        targetPlatforms: ["web", "windows", "android", "ios"],
+      };
+    }
+  }
+
+  const pkgSize = Number(packageFile?.size || 0);
+  if (!remoteMeta || !packageFile?.id || (packageFile && pkgSize > 0 && pkgSize < 1024)) {
+    emitOtaAvailabilityChange(false);
+    return {
+      hasUpdate: false,
+      reason: "no_remote_package",
+      remoteMeta: null,
+      packageFileId: null,
+      metaFileId: metaFile?.id || null,
+      installedOta,
+    };
+  }
+
+  const lastPublished = getStoredLastPublishedOta();
+  const ack = getAcknowledgedUpdates();
+  const remotePublishedMs = remoteMeta.publishedAt ? Date.parse(remoteMeta.publishedAt) : 0;
+  const effectiveCurrentVer = installedOta?.appVersion || APP_BUNDLE_VERSION;
+
+  const matchesInstalledRecord = Boolean(
+    installedOta &&
+      (installedOta.buildId === remoteMeta.buildId ||
+        installedOta.remoteMetaBuildId === remoteMeta.buildId ||
+        (installedOta.checksum && remoteMeta.checksum && installedOta.checksum === remoteMeta.checksum) ||
+        (installedOta.packageFileId &&
+          packageFile.id &&
+          installedOta.packageFileId === packageFile.id &&
+          installedOta.packageModifiedTime === (packageFile.modifiedTime || "")) ||
+        (installedOta.publishedAt &&
+          !Number.isNaN(remotePublishedMs) &&
+          remotePublishedMs <= Date.parse(installedOta.publishedAt) + 5000 &&
+          compareSemver(remoteMeta.appVersion, installedOta.appVersion) <= 0))
+  );
+
+  const matchesAcknowledged = Boolean(
+    ack.buildIds.includes(remoteMeta.buildId) ||
+      (remoteMeta.checksum && ack.checksums.includes(remoteMeta.checksum))
+  );
+
+  const justPublishedHere = Boolean(
+    lastPublished &&
+      (lastPublished.buildId === remoteMeta.buildId ||
+        (lastPublished.checksum && remoteMeta.checksum && lastPublished.checksum === remoteMeta.checksum)) &&
+      getRuntimePlatform() === "web"
+  );
+
+  // Version & build-timestamp guard across ALL platforms (Web, PWA, Electron, Android, iOS)
+  const remoteIsOlderSemver = compareSemver(remoteMeta.appVersion, effectiveCurrentVer) < 0;
+  const remoteBuiltBeforeOrWithRunningFactory = Boolean(
+    !installedOta &&
+      compareSemver(remoteMeta.appVersion, APP_BUNDLE_VERSION) <= 0 &&
+      FACTORY_BUILT_AT_MS > 0 &&
+      !Number.isNaN(remotePublishedMs) &&
+      remotePublishedMs > 0 &&
+      remotePublishedMs <= FACTORY_BUILT_AT_MS + 180_000
+  );
+
+  const isAlreadyUpToDate =
+    matchesInstalledRecord ||
+    matchesAcknowledged ||
+    justPublishedHere ||
+    remoteIsOlderSemver ||
+    remoteBuiltBeforeOrWithRunningFactory;
+
+  const hasUpdate = !isAlreadyUpToDate;
+  emitOtaAvailabilityChange(hasUpdate);
+
+  return {
+    hasUpdate,
+    justPublishedHere,
+    reason: hasUpdate ? "newer_remote" : "up_to_date",
+    remoteMeta,
+    packageFileId: packageFile.id,
+    metaFileId: metaFile?.id || null,
+    installedOta,
+  };
+}
+
+export async function downloadAndInstallDriveUpdate(
+  packageFileId: string,
+  remoteMeta: OtaUpdateMeta | null,
+  onProgress?: (pct: number, msg: string) => void
+): Promise<{
+  installed: boolean;
+  needsReload: boolean;
+  platform: RuntimePlatformKind;
+  record: InstalledOtaRecord;
+}> {
+  const platform = getRuntimePlatform();
+  const targetVer = remoteMeta?.appVersion || APP_BUNDLE_VERSION;
+
+  const emitInstall = (
+    pct: number,
+    msg: string,
+    stage: AppUpdateStageId,
+    stepIndex: number
+  ) => {
+    onProgress?.(pct, msg);
+    emitAppUpdateProgress({
+      active: true,
+      mode: "install",
+      stage,
+      title: `جاري تحديث التطبيق (v${targetVer})`,
+      message: msg,
+      percent: pct,
+      targetVersion: targetVer,
+      stepIndex,
+      totalSteps: 4,
+      canMinimize: false,
+    });
+  };
+
+  try {
+    emitInstall(8, "جاري الاتصال بـ Google Drive وتنزيل حزمة التحديث...", "downloading", 1);
+    let zipBytes: Uint8Array;
+    let dlError: any = null;
+    try {
+      const arrayBuffer = await googleDrive.downloadFileBinary(packageFileId, (dlPct, dlMsg) => {
+        const mapped = Math.min(44, Math.max(8, Math.round(8 + (dlPct / 100) * 36)));
+        emitInstall(mapped, dlMsg || "جاري تنزيل ملفات التحديث من Google Drive...", "downloading", 1);
+      });
+      zipBytes = new Uint8Array(arrayBuffer);
+    } catch (err: any) {
+      dlError = err;
+      zipBytes = new Uint8Array(0);
+    }
+
+    if (!googleDrive.isZipBuffer(zipBytes)) {
+      emitInstall(25, "فحص سلامة الحزمة والبحث عن نسخة صالحة...", "downloading", 1);
+      // Auto-recovery: Pull clean OTA bundle from server
+      let recovered = false;
+      try {
+        const res = await fetchApiWithFallback("/api/ota/bundle?rebuild=0&bumpVersion=0");
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (res.ok && !ct.includes("text/html")) {
+          const payload = await res.json();
+          if (payload?.zipBase64) {
+            const rawBytes = base64ToUint8Array(payload.zipBase64);
+            if (googleDrive.isZipBuffer(rawBytes)) {
+              zipBytes = rawBytes;
+              recovered = true;
+              void googleDrive
+                .upsertNamedFileToDrive(DRIVE_OTA_PACKAGE_FILENAME, zipBytes, "application/zip")
+                .catch(() => {});
+            }
+          }
+        }
+      } catch {}
+
+      if (!recovered) {
+        throw new Error(
+          dlError?.message && !dlError.message.includes("invalid zip")
+            ? dlError.message
+            : "حزمة التحديث المخزنة على Google Drive غير مكتملة أو معطوبة (invalid zip data). يرجى فتح تبويب 'التحديث والبناء' والضغط على 'بناء ورفع التحديث إلى Google Drive' أو نشر آخر حزمة سحابية لتحديث الملفات."
+        );
+      }
+    }
+
+    return await applyOtaPackageBytes({
+      zipBytes,
+      remoteMeta,
+      packageFileId,
+      onProgress,
+    });
+  } catch (err: any) {
+    emitAppUpdateProgress({
+      active: true,
+      mode: "install",
+      stage: "error",
+      title: "تعذر تثبيت التحديث",
+      message: err?.message || "حدث خطأ أثناء تنزيل أو تثبيت ملفات التحديث.",
+      percent: 0,
+      targetVersion: targetVer,
+      stepIndex: 1,
+      totalSteps: 4,
+    });
+    throw err;
+  }
+}
+
+export async function applyOtaPackageBytes(options: {
+  zipBytes: Uint8Array;
+  remoteMeta: OtaUpdateMeta | null;
+  packageFileId?: string;
+  onProgress?: (pct: number, msg: string) => void;
+}): Promise<{
+  installed: boolean;
+  needsReload: boolean;
+  platform: RuntimePlatformKind;
+  record: InstalledOtaRecord;
+}> {
+  const { zipBytes, remoteMeta, packageFileId, onProgress } = options;
+  const platform = getRuntimePlatform();
+  const targetVer = remoteMeta?.appVersion || APP_BUNDLE_VERSION;
+
+  const emitInstall = (
+    pct: number,
+    msg: string,
+    stage: AppUpdateStageId,
+    stepIndex: number
+  ) => {
+    onProgress?.(pct, msg);
+    emitAppUpdateProgress({
+      active: true,
+      mode: "install",
+      stage,
+      title: `جاري تحديث التطبيق (v${targetVer})`,
+      message: msg,
+      percent: pct,
+      targetVersion: targetVer,
+      stepIndex,
+      totalSteps: 4,
+      canMinimize: false,
+    });
+  };
+
+  emitInstall(48, "جاري فك ضغط ملفات التحديث والتحقق من سلامتها...", "extracting", 2);
+  let unpacked: Record<string, Uint8Array>;
+  try {
+    unpacked = unwrapNestedZipIfNeeded(zipBytes);
+  } catch {
+    throw new Error(
+      "تعذر فك ضغط حزمة التحديث (بيانات ZIP غير صالحة)."
+    );
+  }
+  const filesMap = sanitizeArchiveEntries(unpacked);
+
+  if (!filesMap["index.html"]) {
+    throw new Error("الحزمة السحابية غير صالحة لعدم احتوائها على index.html.");
+  }
+
+  let effectiveMeta = remoteMeta;
+  if (filesMap["andrew-ota-meta.json"]) {
+    try {
+      const innerMeta = JSON.parse(strFromU8(filesMap["andrew-ota-meta.json"]));
+      if (innerMeta?.buildId) {
+        effectiveMeta = { ...(remoteMeta || {}), ...innerMeta };
+      }
+    } catch {}
+  }
+
+  const buildId =
+    effectiveMeta?.buildId ||
+    `ota+${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14)}`;
+  const appVersion = effectiveMeta?.appVersion || targetVer;
+  const publishedAt = effectiveMeta?.publishedAt || new Date().toISOString();
+  const entries = Object.entries(filesMap);
+
+  if (platform === "electron") {
+    emitInstall(68, "جاري تثبيت التحديث على تطبيق الكمبيوتر...", "installing", 3);
+    const ipc = getIpcRenderer();
+    if (!ipc) throw new Error("قناة Electron غير متاحة.");
+    const electronFiles = entries.map(([relPath, bytes]) => ({
+      path: relPath,
+      contentBase64: uint8ArrayToBase64(bytes),
+    }));
+    const applied = await ipc.invoke("apply-update-files", { files: electronFiles });
+    if (!applied) {
+      throw new Error("تعذر كتابة ملفات التحديث في مجلد التطبيق.");
+    }
+  } else if (platform === "android" || platform === "ios") {
+    emitInstall(60, "جاري تجهيز ذاكرة التطبيق لاستقبال الملفات الجديدة...", "installing", 3);
+    try {
+      await Filesystem.rmdir({
+        path: "andrew_update",
+        directory: Directory.Data,
+        recursive: true,
+      });
+    } catch {}
+
+    let done = 0;
+    for (const [relPath, bytes] of entries) {
+      done++;
+      if (done % 4 === 0 || done === entries.length) {
+        const pct = Math.min(90, 62 + Math.round((done / entries.length) * 28));
+        emitInstall(pct, `تثبيت ملفات التحديث (${done} / ${entries.length})...`, "installing", 3);
+      }
+      await Filesystem.writeFile({
+        path: `andrew_update/${relPath}`,
+        directory: Directory.Data,
+        data: uint8ArrayToBase64(bytes),
+        recursive: true,
+      });
+    }
+
+    emitInstall(94, "جاري ربط التحديث بمحرك عرض التطبيق...", "installing", 3);
+    const uriRes = await Filesystem.getUri({
+      directory: Directory.Data,
+      path: "andrew_update",
+    });
+    const nativePath = decodeURIComponent(uriRes.uri.replace(/^file:\/\//, ""));
+    await CapacitorWebView.setServerBasePath({ path: nativePath });
+    await CapacitorWebView.persistServerBasePath();
+  } else {
+    emitInstall(68, "جاري تحديث ملفات الويب وذاكرة عدم الاتصال...", "installing", 3);
+    if (!("caches" in window)) {
+      throw new Error("المتصفح الحالي لا يدعم Cache Storage للتحديث الحي.");
+    }
+    await caches.delete(OTA_WEB_CACHE_NAME).catch(() => {});
+    const cache = await caches.open(OTA_WEB_CACHE_NAME);
+
+    let written = 0;
+    for (const [relPath, bytes] of entries) {
+      written++;
+      if (written % 8 === 0 || written === entries.length) {
+        const pct = Math.min(92, 68 + Math.round((written / entries.length) * 24));
+        emitInstall(pct, `تثبيت ملفات التطبيق (${written} / ${entries.length})...`, "installing", 3);
+      }
+      const mime = getMimeTypeForPath(relPath);
+      const urlPath = "/" + relPath.replace(/^\/+/, "");
+      const bodyCopy = bytes.slice().buffer;
+      await cache.put(
+        urlPath,
+        new Response(bodyCopy, {
+          status: 200,
+          headers: {
+            "Content-Type": mime,
+            "Cache-Control": "no-store",
+          },
+        })
+      );
+      if (urlPath === "/index.html") {
+        for (const alias of ["/", "/pwa-shell", "/offline-shell.html"]) {
+          await cache.put(
+            alias,
+            new Response(bytes.slice().buffer, {
+              status: 200,
+              headers: {
+                "Content-Type": "text/html; charset=utf-8",
+                "Cache-Control": "no-store",
+              },
+            })
+          );
+        }
+      }
+    }
+
+    const otaStatePayload = { buildId, appVersion, publishedAt };
+    await writeSwOtaStateDirectlyToIdb(otaStatePayload);
+    await postSwMessageWithAck({
+      type: "SET_OTA_ACTIVE",
+      state: otaStatePayload,
+    });
+  }
+
+  const record: InstalledOtaRecord = {
+    buildId,
+    remoteMetaBuildId: remoteMeta?.buildId,
+    packageFileId,
+    checksum: effectiveMeta?.checksum || remoteMeta?.checksum,
+    appVersion,
+    installedAt: new Date().toISOString(),
+    publishedAt,
+    releaseNotes: effectiveMeta?.releaseNotes,
+    filesCount: entries.length,
+    platform,
+  };
+  try {
+    localStorage.setItem(LS_INSTALLED_OTA_KEY, JSON.stringify(record));
+  } catch {}
+  recordAcknowledgedUpdate({
+    buildIds: [buildId, remoteMeta?.buildId],
+    checksum: record.checksum,
+    publishedAt,
+    appVersion,
+  });
+  emitOtaAvailabilityChange(false);
+
+  emitInstall(100, `تم تثبيت الإصدار v${appVersion} بنجاح!`, "done", 4);
+  return {
+    installed: true,
+    needsReload: true,
+    platform,
+    record,
+  };
+}
+
+export async function revertToFactoryBuild(): Promise<void> {
+  const platform = getRuntimePlatform();
+
+  if (platform === "electron") {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      await ipc.invoke("delete-update-files");
+    }
+  } else if (platform === "android" || platform === "ios") {
+    try {
+      await CapacitorWebView.setServerAssetPath({ path: "public" });
+      await CapacitorWebView.persistServerBasePath();
+    } catch {}
+    try {
+      await Filesystem.rmdir({
+        path: "andrew_update",
+        directory: Directory.Data,
+        recursive: true,
+      });
+    } catch {}
+  } else {
+    await clearSwOtaStateInIdb();
+    if ("caches" in window) {
+      await caches.delete(OTA_WEB_CACHE_NAME).catch(() => {});
+    }
+    await postSwMessageWithAck({ type: "CLEAR_OTA_CACHE" });
+  }
+
+  try {
+    localStorage.removeItem(LS_INSTALLED_OTA_KEY);
+    localStorage.removeItem(LS_ACKNOWLEDGED_UPDATE_KEY);
+  } catch {}
+}
+
+export async function deleteRemoteOtaUpdate(): Promise<boolean> {
+  const connected =
+    googleDrive.hasToken() || (await googleDrive.restoreSession().catch(() => false));
+  if (!connected) {
+    throw new Error("يرجى ربط حساب Google Drive أولاً.");
+  }
+
+  const [metaFile, pkgFile] = await Promise.all([
+    googleDrive.findFileMetaByName(DRIVE_OTA_META_FILENAME).catch(() => null),
+    googleDrive.findFileMetaByName(DRIVE_OTA_PACKAGE_FILENAME).catch(() => null),
+  ]);
+
+  let deletedAny = false;
+  if (metaFile?.id) {
+    await googleDrive.deleteBackup(metaFile.id).catch(() => false);
+    deletedAny = true;
+  }
+  if (pkgFile?.id) {
+    await googleDrive.deleteBackup(pkgFile.id).catch(() => false);
+    deletedAny = true;
+  }
+
+  try {
+    localStorage.removeItem(LS_PUBLISHED_OTA_KEY);
+  } catch {}
+
+  return deletedAny;
+}
+
+export async function reloadAppIntoNewVersion(): Promise<void> {
+  emitAppUpdateProgress({
+    active: true,
+    mode: "install",
+    stage: "restarting",
+    title: "جاري إعادة تشغيل التطبيق",
+    message: "تفعيل التحديث الجديد وتشغيل النسخة المرقّاة...",
+    percent: 100,
+    stepIndex: 4,
+    totalSteps: 4,
+  });
+  const platform = getRuntimePlatform();
+  if (platform === "electron") {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      const relaunched = await ipc.invoke("relaunch-app").catch(() => false);
+      if (relaunched) return;
+    }
+  }
+  if (typeof window !== "undefined" && window.location.origin && window.location.origin !== "null") {
+    window.location.replace(window.location.origin + "/");
+    return;
+  }
+  window.location.reload();
+}
+
+export async function fetchMultiPlatformVersions(): Promise<MultiPlatformVersionSnapshot | null> {
+  try {
+    const res = await fetchApiWithFallback("/api/version/status", { cache: "no-store" });
+    if (!res.ok) return null;
+    return (await res.json()) as MultiPlatformVersionSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function bumpAllPlatformVersionsApi(
+  bumpType: VersionBumpKind = "patch"
+): Promise<MultiPlatformVersionSnapshot> {
+  const res = await fetchApiWithFallback("/api/version/bump", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bumpType }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر ترقية الإصدارات عبر السيرفر.");
+  }
+  return data as MultiPlatformVersionSnapshot;
+}
+
+export async function fetchBuildEnvironment(): Promise<BuildEnvironmentInfo | null> {
+  try {
+    const res = await fetchApiWithFallback("/api/build/environment", { cache: "no-store" });
+    if (!res.ok) return null;
+    return (await res.json()) as BuildEnvironmentInfo;
+  } catch {
+    return null;
+  }
+}
+
+export async function runBackendBuild(
+  target: BuildTargetId,
+  options?: { bumpVersion?: boolean; bumpType?: VersionBumpKind }
+): Promise<BuildRunResult> {
+  const res = await fetchApiWithFallback("/api/build/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      target,
+      bumpVersion: options?.bumpVersion,
+      bumpType: options?.bumpType,
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    throw new Error(data?.message || "تعذر الاتصال بخدمة البناء.");
+  }
+  return data as BuildRunResult;
+}
+
+const DEFAULT_ARTIFACT_FILENAMES: Record<DownloadPackageTargetId, string> = {
+  web_zip: "Andrew-Web-PWA.zip",
+  windows_zip: "Andrew-Windows-Desktop.zip",
+  android_zip: "Andrew-Android-Project.zip",
+  ios_zip: "Andrew-iOS-Package.zip",
+  full_source_zip: "Andrew-Tailor-Full-Source.zip",
+  android_apk: "Andrew-Tailor.apk",
+  windows_exe: "Andrew-Tailor-Setup.exe",
+};
+
+async function saveOrDownloadResponseBlob(
+  res: Response,
+  fallbackFilename: string,
+  defaultErrorMsg: string
+): Promise<{ filename: string; sizeBytes: number }> {
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.message || defaultErrorMsg);
+  }
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  if (contentType.includes("text/html")) {
+    throw new Error(
+      "تعذر تنزيل الملف الثنائي لأن الخادم أعاد صفحة HTML. يرجى إعادة المحاولة أو فتح رابط GitHub مباشرة."
+    );
+  }
+
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = /filename\*?=(?:UTF-8'')?"?([^";\n]+)"?/i.exec(disposition);
+  const rawName = match?.[1] ? decodeURIComponent(match[1]) : fallbackFilename;
+  const filename = rawName.trim() || fallbackFilename;
+
+  const blob = await res.blob();
+  if (!blob || blob.size === 0) {
+    throw new Error("الملف المنزل فارغ أو غير مكتمل.");
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const base64 = uint8ArrayToBase64(bytes);
+    const safeName = filename.replace(/[\\/:*?"<>|]/g, "_");
+    try {
+      await Filesystem.writeFile({
+        path: safeName,
+        directory: Directory.Documents,
+        data: base64,
+      });
+    } catch {}
+    await Filesystem.writeFile({
+      path: safeName,
+      directory: Directory.Cache,
+      data: base64,
+    });
+    const uriRes = await Filesystem.getUri({
+      directory: Directory.Cache,
+      path: safeName,
+    });
+    await Share.share({
+      title: safeName,
+      url: uriRes.uri,
+      dialogTitle: `حفظ أو تثبيت ${safeName}`,
+    });
+    return { filename: safeName, sizeBytes: blob.size };
+  }
+
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    try {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    } catch {}
+  }, 4000);
+
+  return { filename, sizeBytes: blob.size };
+}
+
+export async function triggerArtifactDownload(
+  target: DownloadPackageTargetId
+): Promise<{ filename: string; sizeBytes: number }> {
+  const res = await fetchApiWithFallback(`/api/build/download/${encodeURIComponent(target)}`, {
+    method: "GET",
+    cache: "no-store",
+  });
+  return saveOrDownloadResponseBlob(
+    res,
+    DEFAULT_ARTIFACT_FILENAMES[target] || `${target}.zip`,
+    "تعذر تجهيز أو تنزيل الحزمة المطلوبة من الخادم."
+  );
+}
+
+export interface CloudBuildVerifyResponse {
+  ok: boolean;
+  username: string;
+  repoSlug: string;
+  repoExists: boolean;
+  hasRepoScope: boolean;
+  hasWorkflowScope: boolean;
+  accountFlagged?: boolean;
+  accountFlaggedReason?: string;
+  rateLimitLimit?: number | null;
+  publicProfile404?: boolean;
+  message: string;
+}
+
+export async function verifyCloudBuildCredentials(options: {
+  token?: string;
+  repoSlug?: string;
+}): Promise<CloudBuildVerifyResponse> {
+  const res = await fetchApiWithFallback("/api/cloud-build/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token?.trim() || "",
+      repoSlug: options.repoSlug?.trim() || "",
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر التحقق من رمز GitHub السحابي.");
+  }
+  return data as CloudBuildVerifyResponse;
+}
+
+export async function syncAndTriggerCloudBuild(options: {
+  token: string;
+  repoSlug?: string;
+  target: CloudBuildPlatformTarget;
+  autoCreateRepo?: boolean;
+  bumpVersion?: boolean;
+  bumpType?: VersionBumpKind;
+  commitMessage?: string;
+}): Promise<CloudSyncAndTriggerResponse> {
+  const cleanToken = options.token.trim();
+  const res = await fetchApiWithFallback("/api/cloud-build/sync-and-trigger", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: cleanToken,
+      repoSlug: options.repoSlug?.trim() || "",
+      target: options.target,
+      autoCreateRepo: options.autoCreateRepo !== false,
+      bumpVersion: options.bumpVersion !== false,
+      bumpType: options.bumpType || "patch",
+      commitMessage: options.commitMessage,
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر تشغيل بيئة البناء السحابية.");
+  }
+  return data as CloudSyncAndTriggerResponse;
+}
+
+export async function fetchCloudBuildStatus(options: {
+  token: string;
+  repoSlug: string;
+}): Promise<CloudBuildStatusResponse> {
+  const res = await fetchApiWithFallback("/api/cloud-build/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token.trim(),
+      repoSlug: options.repoSlug.trim(),
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر جلب حالة البناء السحابي.");
+  }
+  return data as CloudBuildStatusResponse;
+}
+
+export async function fetchCloudBuildArtifactBytes(options: {
+  token: string;
+  repoSlug: string;
+  artifactId: number;
+  extractSingle?: boolean;
+}): Promise<Uint8Array> {
+  const res = await fetchApiWithFallback("/api/cloud-build/download-artifact", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token.trim(),
+      repoSlug: options.repoSlug.trim(),
+      artifactId: options.artifactId,
+      extractSingle: options.extractSingle !== false,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.message || "تعذر تنزيل حزمة التحديث من السحابة.");
+  }
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("text/html")) {
+    throw new Error("تعذر الوصول لخادم البناء (استجابة HTML غير صالحة).");
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+export async function fetchCloudReleaseAssetBytes(options: {
+  token: string;
+  repoSlug: string;
+  assetId: number;
+  fallbackFilename?: string;
+}): Promise<Uint8Array> {
+  const res = await fetchApiWithFallback("/api/cloud-build/download-release-asset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token.trim(),
+      repoSlug: options.repoSlug.trim(),
+      assetId: options.assetId,
+      fallbackFilename: options.fallbackFilename,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.message || "تعذر سحب حزمة التحديث من صفحة الإصدارات.");
+  }
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("text/html")) {
+    throw new Error("تعذر الوصول لخادم البناء (استجابة HTML غير صالحة).");
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+export async function downloadCloudBuildArtifact(options: {
+  token: string;
+  repoSlug: string;
+  artifactId: number;
+  fallbackFilename: string;
+  extractSingle?: boolean;
+}): Promise<{ filename: string; sizeBytes: number }> {
+  const res = await fetchApiWithFallback("/api/cloud-build/download-artifact", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token.trim(),
+      repoSlug: options.repoSlug.trim(),
+      artifactId: options.artifactId,
+      extractSingle: options.extractSingle !== false,
+    }),
+  });
+  return saveOrDownloadResponseBlob(
+    res,
+    options.fallbackFilename,
+    "تعذر تنزيل الملف المبني من السحابة."
+  );
+}
+
+export async function downloadCloudReleaseAsset(options: {
+  token: string;
+  repoSlug: string;
+  assetId: number;
+  fallbackFilename: string;
+  apiUrl?: string;
+  browserDownloadUrl?: string;
+}): Promise<{ filename: string; sizeBytes: number }> {
+  const cleanToken = options.token.trim();
+  const cleanRepo = options.repoSlug.trim();
+
+  try {
+    const res = await fetchApiWithFallback("/api/cloud-build/download-release-asset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: cleanToken,
+        repoSlug: cleanRepo,
+        assetId: options.assetId,
+        fallbackFilename: options.fallbackFilename,
+      }),
+    });
+    if (res.ok) {
+      return await saveOrDownloadResponseBlob(
+        res,
+        options.fallbackFilename,
+        "تعذر تنزيل ملف التثبيت من صفحة الإصدارات."
+      );
+    }
+  } catch {
+    // Fallback below for standalone apps when preview server is offline
+  }
+
+  const directApiUrl =
+    options.apiUrl?.trim() ||
+    (cleanRepo.includes("/") && options.assetId
+      ? `https://api.github.com/repos/${cleanRepo}/releases/assets/${options.assetId}`
+      : "");
+
+  if (directApiUrl && cleanToken) {
+    try {
+      const ghRes = await fetch(directApiUrl, {
+        headers: {
+          Accept: "application/octet-stream",
+          Authorization: `Bearer ${cleanToken}`,
+        },
+      });
+      if (ghRes.ok) {
+        return await saveOrDownloadResponseBlob(
+          ghRes,
+          options.fallbackFilename,
+          "تعذر تنزيل ملف التثبيت من GitHub."
+        );
+      }
+    } catch {
+      // Redirect/CORS blocked direct fetch; try browserDownloadUrl below
+    }
+  }
+
+  if (options.browserDownloadUrl) {
+    if (Capacitor.isNativePlatform()) {
+      await Browser.open({ url: options.browserDownloadUrl });
+      return { filename: options.fallbackFilename, sizeBytes: 0 };
+    }
+    const a = document.createElement("a");
+    a.href = options.browserDownloadUrl;
+    a.download = options.fallbackFilename;
+    a.rel = "noopener noreferrer";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try {
+        document.body.removeChild(a);
+      } catch {}
+    }, 3000);
+    return { filename: options.fallbackFilename, sizeBytes: 0 };
+  }
+
+  throw new Error("تعذر تنزيل ملف التثبيت من صفحة الإصدارات.");
+}
+
+export async function triggerGithubWorkflowDispatch(options: {
+  repoSlug: string;
+  token: string;
+  workflowFile: "android-build.yml" | "ios-build.yml" | "windows-build.yml" | "build-all-platforms.yml";
+  ref?: string;
+}): Promise<{ ok: boolean; actionsUrl: string; message: string }> {
+  const cleanRepo = options.repoSlug
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+  if (!cleanRepo.includes("/")) {
+    throw new Error("يرجى إدخال اسم المستودع بصيغة owner/repo");
+  }
+  const cleanToken = options.token.trim();
+  if (!cleanToken) {
+    throw new Error("يرجى إدخال GitHub Personal Access Token بصلاحية actions:write.");
+  }
+  const url = `https://api.github.com/repos/${cleanRepo}/actions/workflows/${options.workflowFile}/dispatches`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${cleanToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ ref: options.ref?.trim() || "main" }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.message || `فشل تشغيل البناء السحابي (${res.status})`);
+  }
+
+  const actionsUrl = `https://github.com/${cleanRepo}/actions`;
+  return {
+    ok: true,
+    actionsUrl,
+    message: "تم إرسال أمر البناء السحابي بنجاح. سيتم تجهيز الملف في صفحة Actions.",
+  };
+}
+
+export async function enableCloudRepoActionsApi(options: {
+  token: string;
+  repoSlug: string;
+  makePublic?: boolean;
+  triggerBuild?: boolean;
+}): Promise<{
+  ok: boolean;
+  repoSlug: string;
+  isPrivate: boolean;
+  actionsEnabled: boolean;
+  triggered: boolean;
+  message: string;
+}> {
+  const res = await fetchApiWithFallback("/api/cloud-build/enable-actions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token.trim(),
+      repoSlug: options.repoSlug.trim(),
+      makePublic: options.makePublic !== false,
+      triggerBuild: options.triggerBuild !== false,
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر تفعيل خوادم GitHub Actions.");
+  }
+  return data;
+}
+
+export async function setCloudRepoVisibilityApi(options: {
+  token: string;
+  repoSlug: string;
+  isPrivate: boolean;
+}): Promise<{ ok: boolean; repoSlug: string; isPrivate: boolean; message: string }> {
+  const res = await fetchApiWithFallback("/api/cloud-build/set-visibility", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token.trim(),
+      repoSlug: options.repoSlug.trim(),
+      isPrivate: options.isPrivate,
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر تغيير خصوصية المستودع على GitHub.");
+  }
+  return data;
+}
+
+export async function cancelCloudBuildRunApi(options: {
+  token?: string;
+  repoSlug: string;
+  runId: number;
+}): Promise<{ ok: boolean; runId: number; message: string }> {
+  const res = await fetchApiWithFallback("/api/cloud-build/cancel-run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token?.trim() || "",
+      repoSlug: options.repoSlug.trim(),
+      runId: Number(options.runId),
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر إيقاف عملية البناء السحابي.");
+  }
+  return data;
+}
+
+export async function fetchCloudBuildRunDiagnostics(options: {
+  token?: string;
+  repoSlug: string;
+  runId: number;
+}): Promise<CloudBuildRunDiagnostics> {
+  const cleanToken = options.token?.trim() || "";
+  const cleanSlug = options.repoSlug.trim();
+  const runId = Number(options.runId);
+
+  try {
+    const res = await fetchApiWithFallback("/api/cloud-build/run-logs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: cleanToken,
+        repoSlug: cleanSlug,
+        runId,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      return data as CloudBuildRunDiagnostics;
+    }
+    if (data?.message && res.status >= 400 && res.status < 500) {
+      throw new Error(data.message);
+    }
+  } catch (err: any) {
+    if (!cleanToken || !cleanSlug.includes("/")) {
+      throw new Error(err?.message || "تعذر قراءة سجل البناء السحابي.");
+    }
+  }
+
+  // Standalone fallback via GitHub REST Jobs API when backend server is unreachable
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    ...(cleanToken ? { Authorization: `Bearer ${cleanToken}` } : {}),
+  };
+  const [runRes, jobsRes] = await Promise.all([
+    fetch(`https://api.github.com/repos/${cleanSlug}/actions/runs/${runId}`, { headers }),
+    fetch(`https://api.github.com/repos/${cleanSlug}/actions/runs/${runId}/jobs`, { headers }),
+  ]);
+  const runData = await runRes.json().catch(() => null);
+  const jobsData = await jobsRes.json().catch(() => null);
+  if (!runRes.ok || !runData) {
+    throw new Error(runData?.message || "تعذر جلب سجل البناء من GitHub.");
+  }
+
+  const jobs: CloudBuildJobDiag[] = Array.isArray(jobsData?.jobs)
+    ? jobsData.jobs.map((j: any) => {
+        const steps: CloudBuildJobStepDiag[] = Array.isArray(j.steps)
+          ? j.steps.map((s: any) => ({
+              name: String(s.name || "Step"),
+              status: String(s.status || ""),
+              conclusion: s.conclusion ? String(s.conclusion) : null,
+              number: Number(s.number || 0),
+            }))
+          : [];
+        const failedStep = steps.find(
+          (s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
+        );
+        return {
+          id: Number(j.id),
+          name: String(j.name || "Job"),
+          status: String(j.status || ""),
+          conclusion: j.conclusion ? String(j.conclusion) : null,
+          startedAt: String(j.started_at || ""),
+          completedAt: String(j.completed_at || ""),
+          failedStepName: failedStep ? failedStep.name : null,
+          steps,
+        };
+      })
+    : [];
+
+  const failedJob =
+    jobs.find((j) => j.conclusion && j.conclusion !== "success" && j.conclusion !== "skipped") ||
+    jobs[0] ||
+    null;
+
+  return {
+    ok: true,
+    runId,
+    runName: String(runData.name || "Cloud Build"),
+    status: String(runData.status || ""),
+    conclusion: runData.conclusion ? String(runData.conclusion) : null,
+    htmlUrl: String(runData.html_url || `https://github.com/${cleanSlug}/actions/runs/${runId}`),
+    failedJobName: failedJob?.name || null,
+    failedStepName: failedJob?.failedStepName || null,
+    diagnosisTitleAr: failedJob?.failedStepName
+      ? `توقف البناء عند خطوة: ${failedJob.failedStepName}`
+      : "ملخص خطوات البناء السحابي",
+    diagnosisAr:
+      jobs.length === 0
+        ? "لم تبدأ أي مهمة بناء بعد — يحدث ذلك غالباً إذا كان حساب GitHub مقيّداً أو المستودع الخاص لا يملك رصيد Actions."
+        : "تعرض القائمة خطوات المهمة لتحديد الخطوة المتوقفة بدقة.",
+    solutionAr:
+      jobs.length === 0
+        ? "تأكد من عدم تقييد الحساب أو حوّل المستودع إلى عام (Public) ثم أعد المحاولة."
+        : "اضغط «إعادة» أو افتح رابط GitHub إذا احتجت السجل النصي الكامل.",
+    errorLines: failedJob
+      ? failedJob.steps
+          .filter((s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped")
+          .map((s) => `[FAILED STEP #${s.number}] ${s.name} -> ${s.conclusion}`)
+      : [],
+    logTail: "",
+    jobs,
+  };
+}
+
+export async function fetchAndroidKeystoreStatus(
+  repoSlug?: string
+): Promise<AndroidKeystoreStatus | null> {
+  try {
+    const res = await fetchApiWithFallback("/api/cloud-build/keystore/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repoSlug: repoSlug?.trim() || "" }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) return null;
+    return data.status as AndroidKeystoreStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function generateAndroidKeystoreApi(options: {
+  commonName?: string;
+  orgName?: string;
+  alias?: string;
+  password?: string;
+  token?: string;
+  repoSlug?: string;
+}): Promise<{
+  ok: boolean;
+  status: AndroidKeystoreStatus;
+  syncedToGithub: boolean;
+  message: string;
+}> {
+  const res = await fetchApiWithFallback("/api/cloud-build/keystore/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر إنشاء مفتاح التوقيع الرسمي.");
+  }
+  return data;
+}
+
+export async function importAndroidKeystoreApi(options: {
+  keystoreBase64: string;
+  alias: string;
+  storePassword: string;
+  keyPassword?: string;
+  token?: string;
+  repoSlug?: string;
+}): Promise<{
+  ok: boolean;
+  status: AndroidKeystoreStatus;
+  syncedToGithub: boolean;
+  message: string;
+}> {
+  const res = await fetchApiWithFallback("/api/cloud-build/keystore/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر استيراد ملف التوقيع.");
+  }
+  return data;
+}
+
+export async function syncAndroidKeystoreApi(options: {
+  token: string;
+  repoSlug: string;
+}): Promise<{
+  ok: boolean;
+  repoSlug: string;
+  status: AndroidKeystoreStatus;
+  message: string;
+}> {
+  const res = await fetchApiWithFallback("/api/cloud-build/keystore/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: options.token.trim(),
+      repoSlug: options.repoSlug.trim(),
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر مزامنة مفتاح التوقيع مع GitHub.");
+  }
+  return data;
+}
+
+export async function downloadAndroidKeystoreBackup(): Promise<{
+  filename: string;
+  sizeBytes: number;
+}> {
+  const res = await fetchApiWithFallback("/api/cloud-build/keystore/backup", {
+    method: "GET",
+    cache: "no-store",
+  });
+  return saveOrDownloadResponseBlob(
+    res,
+    "Andrew-Tailor-Release-Keystore-Backup.zip",
+    "تعذر تنزيل النسخة الاحتياطية لمفتاح التوقيع."
+  );
+}
+
+export async function deleteAndroidKeystoreApi(): Promise<{
+  ok: boolean;
+  status: AndroidKeystoreStatus;
+  message: string;
+}> {
+  const res = await fetchApiWithFallback("/api/cloud-build/keystore", {
+    method: "DELETE",
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر حذف مفتاح التوقيع.");
+  }
+  return data;
+}
+
+export async function checkGithubForAppUpdate(options?: {
+  token?: string;
+  repoSlug?: string;
+}): Promise<GithubOtaCheckResult> {
+  const installedOta = await reconcileStaleOtaRecord();
+  const effectiveCurrentVer = installedOta?.appVersion || APP_BUNDLE_VERSION;
+  const cleanToken = (options?.token || "").trim();
+  const cleanSlug = (options?.repoSlug || "").trim();
+
+  let payload: any = null;
+  try {
+    const res = await fetchApiWithFallback("/api/cloud-build/github-ota-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: cleanToken,
+        repoSlug: cleanSlug,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      payload = data;
+    } else if (data?.message && !cleanSlug.includes("/")) {
+      throw new Error(data.message);
+    }
+  } catch (err: any) {
+    if (!cleanSlug.includes("/") && !cleanToken) {
+      throw err instanceof Error ? err : new Error("تعذر فحص التحديثات من GitHub.");
+    }
+  }
+
+  // Fallback for standalone APK / EXE when backend server is unreachable
+  if (!payload && (cleanSlug.includes("/") || cleanToken)) {
+    let normSlug = cleanSlug
+      .replace(/^https?:\/\/github\.com\//i, "")
+      .replace(/\.git$/i, "")
+      .replace(/^\/+|\/+$/g, "");
+    const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
+    if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
+    if (!normSlug.includes("/") && cleanToken) {
+      const uRes = await fetch("https://api.github.com/user", { headers });
+      if (uRes.ok) {
+        const uData = await uRes.json().catch(() => null);
+        if (uData?.login) {
+          normSlug = normSlug ? `${uData.login}/${normSlug}` : `${uData.login}/andrew-tailor-app`;
+        }
+      }
+    }
+    if (!normSlug.includes("/")) {
+      throw new Error("تعذر تحديد اسم المستودع على GitHub.");
+    }
+    const relRes = await fetch(`https://api.github.com/repos/${normSlug}/releases?per_page=5`, { headers });
+    if (!relRes.ok) {
+      throw new Error(`تعذر الوصول إلى إصدارات GitHub (${relRes.status}).`);
+    }
+    const rawRels = ((await relRes.json().catch(() => [])) || []).filter((r: any) => !r.draft);
+    const firstRel = rawRels[0] || null;
+    const findAsset = (pred: (n: string) => boolean): CloudReleaseAssetInfo | null => {
+      for (const r of rawRels) {
+        for (const a of r.assets || []) {
+          const n = String(a?.name || "");
+          if (pred(n.toLowerCase())) {
+            return {
+              id: Number(a.id),
+              name: n,
+              sizeInBytes: Number(a.size || 0),
+              createdAt: String(a.updated_at || a.created_at || r.published_at || ""),
+              tagName: String(r.tag_name || ""),
+              browserDownloadUrl: String(a.browser_download_url || ""),
+              apiUrl: String(a.url || ""),
+              platformKind: n.toLowerCase().endsWith(".apk")
+                ? "android"
+                : n.toLowerCase().endsWith(".exe")
+                  ? "windows"
+                  : n.toLowerCase().endsWith(".ipa")
+                    ? "ios"
+                    : "ota",
+            };
+          }
+        }
+      }
+      return null;
+    };
+
+    const otaReleaseAsset = findAsset((n) => n === "andrew_app_update_package.zip");
+    const tagName = String(firstRel?.tag_name || otaReleaseAsset?.tagName || "");
+    const tagVer = tagName.replace(/^v/i, "").match(/\d+\.\d+\.\d+/)?.[0] || "";
+    const publishedAt = String(firstRel?.published_at || otaReleaseAsset?.createdAt || "");
+    const remoteMeta: OtaUpdateMeta | null = otaReleaseAsset
+      ? {
+          schemaVersion: 1,
+          appVersion: tagVer || APP_BUNDLE_VERSION,
+          buildId: `${tagVer || APP_BUNDLE_VERSION}+gh.${otaReleaseAsset.id}`,
+          publishedAt: publishedAt || new Date().toISOString(),
+          releaseNotes: String(firstRel?.body || firstRel?.name || "تحديث مباشر من GitHub Releases"),
+          filesCount: 0,
+          rawBytes: otaReleaseAsset.sizeInBytes,
+          packageSizeBytes: otaReleaseAsset.sizeInBytes,
+          checksum: `gh-${otaReleaseAsset.id}`,
+          includesWasm: false,
+          targetPlatforms: ["web", "windows", "android", "ios"],
+        }
+      : null;
+
+    payload = {
+      ok: true,
+      repoSlug: normSlug,
+      repoUrl: `https://github.com/${normSlug}`,
+      releasesUrl: `https://github.com/${normSlug}/releases`,
+      isPrivate: false,
+      latestVersion: tagVer,
+      tagName,
+      publishedAt,
+      releaseNotes: String(firstRel?.body || firstRel?.name || "").trim(),
+      remoteMeta,
+      otaReleaseAsset,
+      otaArtifact: null,
+      apkAsset: findAsset((n) => n.endsWith(".apk")),
+      exeAsset: findAsset((n) => n.endsWith(".exe")),
+      ipaAsset: findAsset((n) => n.endsWith(".ipa")),
+      apkArtifact: null,
+      exeArtifact: null,
+      ipaArtifact: null,
+      message: firstRel ? `تم العثور على الإصدار ${tagName} على GitHub.` : "لا توجد إصدارات منشورة على GitHub بعد.",
+    };
+  }
+
+  if (!payload) {
+    throw new Error("تعذر الاتصال بـ GitHub لفحص التحديثات.");
+  }
+
+  if (payload.rateLimited) {
+    return {
+      ...payload,
+      hasUpdate: false,
+      reason: "rate_limited",
+      installedOta,
+    } as GithubOtaCheckResult;
+  }
+
+  const remoteMeta: OtaUpdateMeta | null = payload.remoteMeta || null;
+  const hasPackage = Boolean(payload.otaReleaseAsset || payload.otaArtifact);
+  const remoteVer = remoteMeta?.appVersion || payload.latestVersion || "";
+  const ack = getAcknowledgedUpdates();
+  const remotePubMs = (remoteMeta?.publishedAt || payload.publishedAt)
+    ? Date.parse(remoteMeta?.publishedAt || payload.publishedAt)
+    : 0;
+
+  let isAlreadyInstalled = false;
+  if (!hasPackage || !remoteVer) {
+    isAlreadyInstalled = true;
+  } else {
+    const semverDiff = compareSemver(remoteVer, effectiveCurrentVer);
+    if (semverDiff < 0) {
+      isAlreadyInstalled = true;
+    } else if (
+      installedOta &&
+      remoteMeta &&
+      (installedOta.buildId === remoteMeta.buildId ||
+        (installedOta.checksum && remoteMeta.checksum && installedOta.checksum === remoteMeta.checksum))
+    ) {
+      isAlreadyInstalled = true;
+    } else if (
+      remoteMeta &&
+      (ack.buildIds.includes(remoteMeta.buildId) ||
+        (remoteMeta.checksum && ack.checksums.includes(remoteMeta.checksum)))
+    ) {
+      isAlreadyInstalled = true;
+    } else if (
+      semverDiff === 0 &&
+      !installedOta &&
+      FACTORY_BUILT_AT_MS > 0 &&
+      !Number.isNaN(remotePubMs) &&
+      remotePubMs > 0 &&
+      remotePubMs <= FACTORY_BUILT_AT_MS + 180_000
+    ) {
+      isAlreadyInstalled = true;
+    }
+  }
+
+  const hasUpdate = Boolean(hasPackage && !isAlreadyInstalled);
+  const reason: GithubOtaCheckResult["reason"] = !hasPackage
+    ? "no_remote_package"
+    : hasUpdate
+      ? "newer_remote"
+      : "up_to_date";
+
+  return {
+    ...payload,
+    hasUpdate,
+    reason,
+    installedOta,
+  } as GithubOtaCheckResult;
+}
+
+export async function downloadAndInstallGithubUpdate(options: {
+  token?: string;
+  repoSlug: string;
+  releaseAsset?: CloudReleaseAssetInfo | null;
+  artifact?: CloudBuildArtifactInfo | null;
+  remoteMeta?: OtaUpdateMeta | null;
+  onProgress?: (pct: number, msg: string) => void;
+}): Promise<{
+  installed: boolean;
+  needsReload: boolean;
+  platform: RuntimePlatformKind;
+  record: InstalledOtaRecord;
+}> {
+  const targetVer = options.remoteMeta?.appVersion || APP_BUNDLE_VERSION;
+  const emitStep = (pct: number, msg: string) => {
+    options.onProgress?.(pct, msg);
+    emitAppUpdateProgress({
+      active: true,
+      mode: "install",
+      stage: "downloading",
+      title: `جاري تحديث التطبيق من GitHub (v${targetVer})`,
+      message: msg,
+      percent: pct,
+      targetVersion: targetVer,
+      stepIndex: 1,
+      totalSteps: 4,
+      canMinimize: false,
+    });
+  };
+
+  try {
+    emitStep(12, "جاري الاتصال بـ GitHub وتنزيل حزمة التحديث...");
+    let zipBytes: Uint8Array | null = null;
+
+    if (options.releaseAsset?.id) {
+      try {
+        zipBytes = await fetchCloudReleaseAssetBytes({
+          token: options.token || "",
+          repoSlug: options.repoSlug,
+          assetId: options.releaseAsset.id,
+          fallbackFilename: options.releaseAsset.name || DRIVE_OTA_PACKAGE_FILENAME,
+        });
+      } catch {}
+    }
+
+    if ((!zipBytes || !googleDrive.isZipBuffer(zipBytes)) && options.artifact?.id) {
+      try {
+        zipBytes = await fetchCloudBuildArtifactBytes({
+          token: options.token || "",
+          repoSlug: options.repoSlug,
+          artifactId: options.artifact.id,
+          extractSingle: true,
+        });
+      } catch {}
+    }
+
+    if ((!zipBytes || !googleDrive.isZipBuffer(zipBytes)) && options.releaseAsset?.apiUrl && options.token) {
+      try {
+        const directApiRes = await fetch(options.releaseAsset.apiUrl, {
+          headers: {
+            Accept: "application/octet-stream",
+            Authorization: `Bearer ${options.token.trim()}`,
+          },
+        });
+        if (directApiRes.ok) {
+          zipBytes = new Uint8Array(await directApiRes.arrayBuffer());
+        }
+      } catch {}
+    }
+
+    if ((!zipBytes || !googleDrive.isZipBuffer(zipBytes)) && options.releaseAsset?.browserDownloadUrl) {
+      const directRes = await fetch(options.releaseAsset.browserDownloadUrl);
+      if (directRes.ok) {
+        zipBytes = new Uint8Array(await directRes.arrayBuffer());
+      }
+    }
+
+    if (!zipBytes || !googleDrive.isZipBuffer(zipBytes)) {
+      throw new Error(
+        "تعذر تنزيل حزمة التحديث الصالحة من GitHub. تأكد من اكتمال البناء على صفحة Actions أو Releases."
+      );
+    }
+
+    emitStep(42, "اكتمل التنزيل من GitHub، جاري التثبيت...");
+    return await applyOtaPackageBytes({
+      zipBytes,
+      remoteMeta: options.remoteMeta || null,
+      packageFileId: options.releaseAsset
+        ? `gh-rel-${options.releaseAsset.id}`
+        : options.artifact
+          ? `gh-art-${options.artifact.id}`
+          : undefined,
+      onProgress: options.onProgress,
+    });
+  } catch (err: any) {
+    emitAppUpdateProgress({
+      active: true,
+      mode: "install",
+      stage: "error",
+      title: "تعذر التحديث من GitHub",
+      message: err?.message || "حدث خطأ أثناء تنزيل أو تثبيت التحديث من GitHub.",
+      percent: 0,
+      targetVersion: targetVer,
+      stepIndex: 1,
+      totalSteps: 4,
+    });
+    throw err;
+  }
+}

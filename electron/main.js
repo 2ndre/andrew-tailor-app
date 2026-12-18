@@ -1,0 +1,2760 @@
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  shell,
+  dialog,
+  Tray,
+  Menu,
+  Notification,
+  globalShortcut,
+  powerSaveBlocker,
+  powerMonitor,
+  systemPreferences,
+  net as electronNet,
+} from "electron";
+import path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import fs from "fs";
+import net from "net";
+import { execFile, execFileSync } from "child_process";
+
+// Setup paths for ES Modules
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Set App ID for Windows Notifications
+app.setAppUserModelId("com.andrew.tailorapp");
+
+let mainWindow = null;
+let tray = null;
+let isQuitting = false;
+let hasShownMainWindow = false;
+let pendingDesktopLaunchEvent = null;
+let psbId = null;
+let pendingBtCallback = null;
+let pendingBtChooserTimer = null;
+let pendingBtTimeoutTimer = null;
+let btForcePickerNext = false;
+let btChooserVisible = false;
+
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["https:", "http:", "mailto:", "tel:"]);
+const ALLOWED_PERMISSIONS = new Set([
+  "notifications",
+  "media",
+  "camera",
+  "microphone",
+  "mediaKeySystem",
+  "clipboard-read",
+  "clipboard-write",
+  "clipboard-sanitized-write",
+  "screen-wake-lock",
+  "speaker-selection",
+  "storage-access",
+  "fullscreen",
+  "hid",
+  "serial",
+  "usb",
+  "bluetooth",
+  "window-management",
+  "local-fonts",
+  "fileSystem",
+  "publickey-credentials-get",
+  "publickey-credentials-create",
+  "background-sync",
+  "periodic-background-sync",
+]);
+
+const DEFAULT_DESKTOP_BEHAVIOR = {
+  launchOnStartup: false,
+  minimizeToTrayOnClose: true,
+};
+
+const getBehaviorConfigPath = () =>
+  path.join(app.getPath("userData"), "desktop-behavior.json");
+
+const getBluetoothPrinterConfigPath = () =>
+  path.join(app.getPath("userData"), "bluetooth-printer.json");
+
+const loadPreferredBluetoothPrinter = () => {
+  try {
+    const file = getBluetoothPrinterConfigPath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+      return {
+        id: String(parsed?.id || ""),
+        name: String(parsed?.name || ""),
+      };
+    }
+  } catch {}
+  return { id: "", name: "" };
+};
+
+const savePreferredBluetoothPrinter = (id, name) => {
+  try {
+    const file = getBluetoothPrinterConfigPath();
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ id: String(id || ""), name: String(name || "") }, null, 2),
+      "utf-8"
+    );
+  } catch (err) {
+    console.warn("Failed to save preferred Bluetooth printer:", err);
+  }
+};
+
+const loadDesktopBehavior = () => {
+  try {
+    const file = getBehaviorConfigPath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+      return {
+        launchOnStartup: Boolean(parsed.launchOnStartup),
+        minimizeToTrayOnClose:
+          parsed.minimizeToTrayOnClose !== undefined
+            ? Boolean(parsed.minimizeToTrayOnClose)
+            : true,
+      };
+    }
+  } catch (err) {
+    console.warn("Failed to read desktop behavior config:", err);
+  }
+  return { ...DEFAULT_DESKTOP_BEHAVIOR };
+};
+
+const saveDesktopBehavior = (nextBehavior) => {
+  const merged = {
+    ...loadDesktopBehavior(),
+    ...nextBehavior,
+  };
+  try {
+    fs.writeFileSync(getBehaviorConfigPath(), JSON.stringify(merged, null, 2), "utf-8");
+  } catch (err) {
+    console.warn("Failed to save desktop behavior config:", err);
+  }
+  applyLoginItemSetting(merged.launchOnStartup);
+  rebuildTrayMenu();
+  return merged;
+};
+
+const applyLoginItemSetting = (enabled) => {
+  try {
+    if (!app.isPackaged) return;
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(enabled),
+      path: process.execPath,
+      args: enabled ? ["--hidden"] : [],
+    });
+  } catch (err) {
+    console.error("Failed to update login item settings:", err);
+  }
+};
+
+const getCustomLogoPath = () =>
+  path.join(app.getPath("userData"), "custom-app-logo.png");
+
+const getCustomIcoPath = () =>
+  path.join(app.getPath("userData"), "custom-app-icon.ico");
+
+const getCustomMetaPath = () =>
+  path.join(app.getPath("userData"), "custom-app-meta.json");
+
+const loadCustomBrandMeta = () => {
+  try {
+    const metaPath = getCustomMetaPath();
+    if (fs.existsSync(metaPath)) {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
+      return {
+        appName: String(parsed?.appName || "").trim(),
+        splashBgColor: String(parsed?.splashBgColor || "").trim(),
+      };
+    }
+  } catch {}
+  return { appName: "", splashBgColor: "" };
+};
+
+const createPngIcoBuffer = (pngBuffer) => {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // Reserved
+  header.writeUInt16LE(1, 2); // ICO type
+  header.writeUInt16LE(1, 4); // Image count
+
+  const entry = Buffer.alloc(16);
+  entry.writeUInt8(0, 0); // 256px width
+  entry.writeUInt8(0, 1); // 256px height
+  entry.writeUInt8(0, 2); // Color palette count
+  entry.writeUInt8(0, 3); // Reserved
+  entry.writeUInt16LE(1, 4); // Color planes
+  entry.writeUInt16LE(32, 6); // Bits per pixel
+  entry.writeUInt32LE(pngBuffer.length, 8); // Size of PNG bytes
+  entry.writeUInt32LE(22, 12); // Offset (6 + 16)
+
+  return Buffer.concat([header, entry, pngBuffer]);
+};
+
+const resolveIconPath = () => {
+  try {
+    const customIco = getCustomIcoPath();
+    if (fs.existsSync(customIco)) return customIco;
+    const customPng = getCustomLogoPath();
+    if (fs.existsSync(customPng)) return customPng;
+  } catch {}
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, "public/icon.ico");
+  }
+  return path.join(__dirname, "../public/icon.ico");
+};
+
+const resolveLogoIconPath = () => {
+  try {
+    const customPng = getCustomLogoPath();
+    if (fs.existsSync(customPng)) return customPng;
+  } catch {}
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, "public/logo.png"),
+        path.join(process.resourcesPath, "public/pwa-192x192.png"),
+        path.join(process.resourcesPath, "public/icon.ico"),
+      ]
+    : [
+        path.join(__dirname, "../public/logo.png"),
+        path.join(__dirname, "../public/pwa-192x192.png"),
+        path.join(__dirname, "../public/icon.ico"),
+      ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return resolveIconPath();
+};
+
+const resolveSafeChildPath = (baseDir, untrustedName) => {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, String(untrustedName || ""));
+  if (
+    resolvedTarget !== resolvedBase &&
+    !resolvedTarget.startsWith(resolvedBase + path.sep)
+  ) {
+    throw new Error(`Unsafe file path rejected: ${untrustedName}`);
+  }
+  return resolvedTarget;
+};
+
+const isSafeExternalUrl = (rawUrl) => {
+  try {
+    const parsed = new URL(String(rawUrl || ""));
+    return ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol.toLowerCase());
+  } catch {
+    return false;
+  }
+};
+
+const escapeXml = (str = "") =>
+  String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+
+const buildWhatsappDirectUrl = (phone, customerName) => {
+  if (!phone || !String(phone).trim()) return "";
+  let clean = String(phone).replace(/\D/g, "");
+  if (clean.length === 11 && clean.startsWith("01")) clean = "2" + clean;
+  else if (clean.length === 10) clean = "20" + clean;
+  if (!clean) return "";
+  const msg = `مرحباً ${customerName || ""}،\nنعتذر عن التأخير. تم تأجيل موعد تسليم طلبك يومين لظروف العمل. شكراً لتفهمكم. 🙏`;
+  return `https://api.whatsapp.com/send?phone=${clean}&text=${encodeURIComponent(msg)}`;
+};
+
+const toFileUrlSafe = (p) => {
+  try {
+    return p ? pathToFileURL(p).href : "";
+  } catch {
+    return "";
+  }
+};
+
+const showActionConfirmationToast = (actionId, payload = {}) => {
+  try {
+    let title = "✅ تم التنفيذ بدون فتح التطبيق";
+    let body = "تم تنفيذ الإجراء وتحديث البيانات في الخلفية.";
+    let waUrl = "";
+
+    if (actionId === "complete_order") {
+      title = "✅ تم تسليم الطلب";
+      body = payload.customerName
+        ? `تم تحويل طلب «${payload.customerName}» إلى تم التسليم.`
+        : "تم تحويل الطلب إلى تم التسليم دون فتح التطبيق.";
+    } else if (actionId === "postpone_order") {
+      title = "↻ تم تأجيل الطلب يومين";
+      body = payload.customerName
+        ? `تم تأجيل موعد تسليم طلب «${payload.customerName}» يومين.`
+        : "تم تأجيل موعد التسليم يومين في الخلفية.";
+      waUrl = buildWhatsappDirectUrl(payload.phone, payload.customerName);
+    } else if (actionId === "done_note" || actionId === "dismiss_note") {
+      title = "✅ تم إنجاز الملاحظة";
+      body = "تم إنهاء تذكير الملاحظة دون فتح التطبيق.";
+    } else if (actionId === "snooze_note") {
+      title = "⏱ تم تأجيل الملاحظة ساعة";
+      body = "سيتم تذكيرك بالملاحظة مجدداً بعد 60 دقيقة.";
+    } else if (actionId === "disable_item") {
+      title = "⊘ تم تعطيل تنبيهات الصنف";
+      body = "تم إيقاف تنبيهات نقص المخزون لهذا الصنف.";
+    } else if (actionId === "snooze_inventory") {
+      title = "⏱ تم تأجيل تنبيه المخزون";
+      body = "تم تأجيل التذكير لوقت لاحق دون فتح التطبيق.";
+    } else if (actionId === "mark_read") {
+      title = "✅ تم تأكيد القراءة";
+      body = "تم تسجيل قراءة الإشعار في الخلفية.";
+    } else if (actionId === "snooze_test") {
+      title = "⏱ تذكير بعد دقيقة";
+      body = "سيصلك إشعار تجريبي جديد خلال 60 ثانية.";
+    }
+
+    const logoFileUrl = toFileUrlSafe(resolveLogoIconPath());
+    const logoXml = logoFileUrl
+      ? `<image placement="appLogoOverride" hint-crop="circle" src="${escapeXml(logoFileUrl)}" />`
+      : "";
+
+    if (process.platform === "win32" && waUrl) {
+      const xml = `<toast launch="andrew-tailor://noop" duration="short"><visual><binding template="ToastGeneric">${logoXml}<text>${escapeXml(title)}</text><text>${escapeXml(body)}</text></binding></visual><audio silent="true" /><actions><action content="${escapeXml("💬 مراسلة العميل واتساب")}" arguments="${escapeXml(waUrl)}" activationType="protocol" /></actions></toast>`;
+      const toast = new Notification({ toastXml: xml });
+      toast.show();
+      return;
+    }
+
+    const toast = new Notification({
+      title,
+      body,
+      icon: resolveLogoIconPath(),
+      silent: true,
+    });
+    toast.show();
+  } catch {}
+};
+
+const extractNotifProtocolFromArgs = (argv = []) => {
+  for (const rawArg of argv) {
+    if (typeof rawArg !== "string") continue;
+    const arg = rawArg.trim().replace(/^["']|["']$/g, "");
+    if (!/^andrew-tailor:\/\//i.test(arg)) continue;
+    try {
+      const parsed = new URL(arg);
+      const host = (parsed.hostname || "").toLowerCase();
+      if (host === "notif-action") {
+        return {
+          kind: "notif-action",
+          actionId: parsed.searchParams.get("actionId") || "",
+          type: parsed.searchParams.get("type") || "system",
+          subType: parsed.searchParams.get("subType") || "",
+          targetId: parsed.searchParams.get("targetId") || "",
+          phone: parsed.searchParams.get("phone") || "",
+          customerName: parsed.searchParams.get("customerName") || "",
+          title: parsed.searchParams.get("title") || "",
+          body: parsed.searchParams.get("body") || "",
+        };
+      }
+      if (host === "notif-tap") {
+        return {
+          kind: "notif-tap",
+          type: parsed.searchParams.get("type") || "system",
+          targetId: parsed.searchParams.get("targetId") || "",
+        };
+      }
+      if (host === "sync") {
+        return { kind: "sync" };
+      }
+    } catch {}
+  }
+  return null;
+};
+
+const dispatchDesktopNotification = ({ title, body, actions = [], data = {}, silent = false } = {}) => {
+  const safeTitle = String(title || "أندرو");
+  const safeBody = String(body || "");
+  const isSilent = Boolean(silent || data?.silent);
+  const actionList = Array.isArray(actions) ? actions : [];
+  const actionMap = Array.isArray(data?.actionMap) ? data.actionMap : [];
+
+  const sendActionToRenderer = (actionId) => {
+    if (!actionId) return;
+    const payload = {
+      actionId,
+      type: data?.type || "system",
+      subType: data?.subType || "",
+      targetId: data?.targetId || data?.id || "",
+      phone: data?.phone || "",
+      customerName: data?.customerName || "",
+      title: safeTitle,
+      body: safeBody,
+    };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("electron-notification-action", payload);
+    }
+    showActionConfirmationToast(actionId, payload);
+  };
+
+  const logoPath = resolveLogoIconPath();
+
+  const buildStandardNotification = () => {
+    const notification = new Notification({
+      title: safeTitle,
+      body: safeBody,
+      silent: isSilent,
+      actions: actionList.map((a) =>
+        typeof a === "string"
+          ? { type: "button", text: a }
+          : { type: a.type || "button", text: a.text || a.title || "" }
+      ),
+      icon: logoPath,
+    });
+
+    if (data) {
+      notification.on("action", (_ev, index) => {
+        const actionId =
+          actionMap[index] ||
+          (typeof actionList[index] === "object" ? actionList[index]?.id : null);
+        sendActionToRenderer(actionId);
+      });
+
+      notification.on("click", () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          mainWindow.webContents.send("deep-link-action", {
+            type: data.type,
+            targetId: data.targetId || data.id,
+            id: `notif-${Date.now()}`,
+          });
+        }
+      });
+    }
+
+    notification.show();
+    return notification;
+  };
+
+  if (process.platform === "win32" && actionList.length > 0) {
+    try {
+      const actionsXml = actionList
+        .slice(0, 4)
+        .map((act, idx) => {
+          const actLabel = typeof act === "string" ? act : act?.text || act?.title || "";
+          const actId =
+            (typeof act === "object" && act?.id) ||
+            actionMap[idx] ||
+            "";
+          if (!actLabel || !actId) return "";
+          const params = new URLSearchParams({
+            actionId: String(actId),
+            type: String(data?.type || "system"),
+            subType: String(data?.subType || ""),
+            targetId: String(data?.targetId || data?.id || ""),
+            phone: String(data?.phone || ""),
+            customerName: String(data?.customerName || ""),
+            title: safeTitle,
+            body: safeBody,
+          });
+          const protoUrl = `andrew-tailor://notif-action?${params.toString()}`;
+          return `<action content="${escapeXml(actLabel)}" arguments="${escapeXml(protoUrl)}" activationType="protocol" />`;
+        })
+        .filter(Boolean)
+        .join("");
+
+      if (actionsXml) {
+        const tapParams = new URLSearchParams({
+          type: String(data?.type || "system"),
+          targetId: String(data?.targetId || data?.id || ""),
+        });
+        const launchUrl = `andrew-tailor://notif-tap?${tapParams.toString()}`;
+        const logoFileUrl = toFileUrlSafe(logoPath);
+        const logoXml = logoFileUrl
+          ? `<image placement="appLogoOverride" hint-crop="circle" src="${escapeXml(logoFileUrl)}" />`
+          : "";
+        const audioXml = isSilent ? `<audio silent="true" />` : "";
+        const toastXml = `<toast launch="${escapeXml(launchUrl)}" scenario="reminder"><visual><binding template="ToastGeneric">${logoXml}<text>${escapeXml(safeTitle)}</text><text>${escapeXml(safeBody)}</text></binding></visual>${audioXml}<actions>${actionsXml}</actions></toast>`;
+
+        const winNotif = new Notification({ toastXml });
+        winNotif.once("failed", () => {
+          try {
+            buildStandardNotification();
+          } catch {}
+        });
+        winNotif.on("click", () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+            mainWindow.webContents.send("deep-link-action", {
+              type: data?.type,
+              targetId: data?.targetId || data?.id,
+              id: `notif-${Date.now()}`,
+            });
+          }
+        });
+        winNotif.show();
+        return winNotif;
+      }
+    } catch (err) {
+      console.warn("WinRT toastXml fallback to standard Notification:", err);
+    }
+  }
+
+  return buildStandardNotification();
+};
+
+const extractShortcutFromArgs = (argv = []) => {
+  for (const arg of argv) {
+    if (typeof arg !== "string") continue;
+    if (arg.startsWith("--shortcut=")) {
+      return arg.slice("--shortcut=".length).trim() || null;
+    }
+    if (arg.includes("shortcut=")) {
+      try {
+        const parsed = new URL(arg);
+        return parsed.searchParams.get("shortcut");
+      } catch {
+        // Ignore non-URL argument
+      }
+    }
+  }
+  return null;
+};
+
+const showAndFocusMainWindow = () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!hasShownMainWindow) {
+    hasShownMainWindow = true;
+    mainWindow.maximize();
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+};
+
+const triggerWindowShortcut = (shortcut) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  showAndFocusMainWindow();
+  mainWindow.webContents.send("electron-shortcut", shortcut);
+};
+
+const getDevAppArg = () => `"${path.join(__dirname, "..")}"`;
+
+const setupWindowsJumpList = () => {
+  if (process.platform !== "win32" || typeof app.setUserTasks !== "function") return;
+  try {
+    const iconPath = resolveIconPath();
+    const program = process.execPath;
+    const baseArgs = app.isPackaged ? [] : [getDevAppArg()];
+    app.setUserTasks([
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=barcode"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "مسح باركود بالكاميرا",
+        description: "فتح الماسح الضوئي والبحث الفوري في النظام",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=quick_expense"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "تسجيل مصروف سريع",
+        description: "فتح نافذة تسجيل المصروف السريع",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=new_order"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "إضافة طلب جديد",
+        description: "إنشاء طلب خياطة جديد مباشرة",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=pos"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "نقطة بيع سريعة (كاشير)",
+        description: "فتح شاشة البيع السريع",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=deliveries_today"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "تسليمات اليوم",
+        description: "عرض الطلبات المستحقة أو الجاهزة اليوم",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=calendar"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "تقويم العمل",
+        description: "فتح تقويم المواعيد والتسليمات الشهري والأسبوعي",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=employees"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "الموظفين والرواتب",
+        description: "إدارة الموظفين والرواتب وسجل الحضور والإنتاجية",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=expenses"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "إدارة المصروفات",
+        description: "فتح سجل المصروفات اليومية والفواتير",
+      },
+      {
+        program,
+        arguments: [...baseArgs, "--shortcut=stats"].join(" "),
+        iconPath,
+        iconIndex: 0,
+        title: "مركز التقارير الموحد",
+        description: "عرض التقارير المالية والخزينة والأرباح",
+      },
+    ]);
+  } catch (err) {
+    console.warn("Windows Jump List setup notice:", err);
+  }
+};
+
+const rebuildTrayMenu = () => {
+  if (!tray || tray.isDestroyed()) return;
+  const behavior = loadDesktopBehavior();
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: "فتح التطبيق",
+      click: () => {
+        showAndFocusMainWindow();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "📷 مسح باركود فوري (Ctrl+Shift+B)",
+      click: () => triggerWindowShortcut("barcode"),
+    },
+    {
+      label: "💸 تسجيل مصروف سريع (Ctrl+Shift+E)",
+      click: () => triggerWindowShortcut("quick_expense"),
+    },
+    {
+      label: "📝 ملاحظة سريعة",
+      click: () => triggerWindowShortcut("quick_note"),
+    },
+    {
+      label: "✂️ إضافة طلب جديد",
+      click: () => triggerWindowShortcut("new_order"),
+    },
+    {
+      label: "🛒 نقطة بيع سريعة (كاشير)",
+      click: () => triggerWindowShortcut("pos"),
+    },
+    {
+      label: "📅 تسليمات اليوم",
+      click: () => triggerWindowShortcut("deliveries_today"),
+    },
+    {
+      label: "🗓️ تقويم العمل والمواعيد",
+      click: () => triggerWindowShortcut("calendar"),
+    },
+    {
+      label: "👥 الموظفين والرواتب",
+      click: () => triggerWindowShortcut("employees"),
+    },
+    {
+      label: "🧾 سجل المصروفات والخزينة",
+      click: () => triggerWindowShortcut("expenses"),
+    },
+    {
+      label: "📊 مركز التقارير الموحد",
+      click: () => triggerWindowShortcut("stats"),
+    },
+    {
+      label: "☁️ مزامنة سحابية صامتة الآن",
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("trigger-tray-sync");
+        }
+      },
+    },
+    { type: "separator" },
+    {
+      label: "إخفاء في شريط المهام عند الإغلاق",
+      type: "checkbox",
+      checked: behavior.minimizeToTrayOnClose,
+      click: (item) => {
+        saveDesktopBehavior({ minimizeToTrayOnClose: item.checked });
+      },
+    },
+    {
+      label: "التشغيل التلقائي مع بدء ويندوز",
+      type: "checkbox",
+      checked: behavior.launchOnStartup,
+      click: (item) => {
+        saveDesktopBehavior({ launchOnStartup: item.checked });
+      },
+    },
+    { type: "separator" },
+    {
+      label: "إنهاء البرنامج بالكامل",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+};
+
+const createWindow = () => {
+  const iconPath = resolveIconPath();
+  const brandMeta = loadCustomBrandMeta();
+  const initialTitle = brandMeta.appName || "أندرو";
+  const preloadPath = path.join(__dirname, "preload.cjs");
+
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 1024,
+    minHeight: 768,
+    title: initialTitle,
+    icon: iconPath,
+    backgroundColor: /^#[0-9a-fA-F]{6}$/.test(brandMeta.splashBgColor) ? brandMeta.splashBgColor : "#0f172a",
+    webPreferences: {
+      preload: preloadPath,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: false,
+      webSecurity: true,
+      backgroundThrottling: false,
+    },
+    show: false,
+  });
+
+  // Grant only expected hardware/app permissions (Windows Hello, Camera, USB/Serial/Bluetooth printers, Notifications)
+  mainWindow.webContents.session.setPermissionRequestHandler(
+    (_webContents, permission, callback) => {
+      callback(ALLOWED_PERMISSIONS.has(permission));
+    }
+  );
+
+  mainWindow.webContents.session.setPermissionCheckHandler(
+    (_webContents, permission) => {
+      return ALLOWED_PERMISSIONS.has(permission);
+    }
+  );
+
+  const pickPreferredPeripheral = (list, keys = ["productName", "displayName", "name", "portName"]) => {
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const priorityRegex = /printer|pos|thermal|xprinter|rongta|epson|star|bixolon|barcode|scanner|honeywell|zebra|symbol|ch340|cp210|ftdi|pl2303/i;
+    return (
+      list.find((item) =>
+        keys.some((k) => priorityRegex.test(String(item?.[k] || "")))
+      ) || list[0]
+    );
+  };
+
+  // Auto-select USB devices (Wired thermal printers / Barcode scanners)
+  mainWindow.webContents.session.on("select-usb-device", (event, details, callback) => {
+    event.preventDefault();
+    const chosen = pickPreferredPeripheral(details?.deviceList);
+    callback(chosen ? chosen.deviceId : "");
+  });
+
+  // Auto-select Serial / COM ports (Wired USB/Serial Printers & Scanners)
+  mainWindow.webContents.session.on("select-serial-port", (event, portList, _webContents, callback) => {
+    event.preventDefault();
+    const chosen = pickPreferredPeripheral(portList);
+    callback(chosen ? chosen.portId : "");
+  });
+
+  // Auto-select HID devices (Wired USB Barcode Scanners & POS Hardware)
+  mainWindow.webContents.session.on("select-hid-device", (event, details, callback) => {
+    event.preventDefault();
+    const chosen = pickPreferredPeripheral(details?.deviceList);
+    callback(chosen ? chosen.deviceId : "");
+  });
+
+  mainWindow.webContents.session.setDevicePermissionHandler((details) => {
+    const allowedDeviceTypes = new Set(["usb", "serial", "hid", "bluetooth"]);
+    return !details?.deviceType || allowedDeviceTypes.has(details.deviceType);
+  });
+
+  const initialProto = extractNotifProtocolFromArgs(process.argv);
+  const initialShortcut = extractShortcutFromArgs(process.argv);
+  const launchedSilentlyForAction = initialProto?.kind === "notif-action";
+  const launchedHidden = process.argv.includes("--hidden") || launchedSilentlyForAction;
+
+  if (initialProto?.kind === "notif-action" && initialProto.actionId) {
+    pendingDesktopLaunchEvent = {
+      channel: "electron-notification-action",
+      payload: initialProto,
+    };
+  } else if (initialProto?.kind === "notif-tap") {
+    pendingDesktopLaunchEvent = {
+      channel: "deep-link-action",
+      payload: {
+        type: initialProto.type,
+        targetId: initialProto.targetId,
+        id: `notif-${Date.now()}`,
+      },
+    };
+  } else if (initialShortcut) {
+    pendingDesktopLaunchEvent = {
+      channel: "electron-shortcut",
+      payload: initialShortcut,
+    };
+  }
+
+  if (!launchedHidden) {
+    const revealInitialWindow = () => {
+      if (!mainWindow || mainWindow.isDestroyed() || hasShownMainWindow) return;
+      hasShownMainWindow = true;
+      mainWindow.maximize();
+      mainWindow.show();
+    };
+    mainWindow.once("ready-to-show", revealInitialWindow);
+    setTimeout(revealInitialWindow, 2200);
+  }
+
+  mainWindow.setMenuBarVisibility(false);
+
+  // Load App: Dev URL or local offline packaged file
+  const devUrl = process.env.ELECTRON_START_URL;
+  if (devUrl) {
+    const loadUrlWithRetry = (url) => {
+      mainWindow.loadURL(url).catch((err) => {
+        if (err.code === "ERR_CONNECTION_REFUSED") {
+          setTimeout(() => loadUrlWithRetry(url), 1000);
+        } else {
+          console.error("Failed to load app:", err);
+        }
+      });
+    };
+    loadUrlWithRetry(devUrl);
+  } else {
+    const updatePath = path.join(
+      app.getPath("userData"),
+      "andrew_update",
+      "index.html"
+    );
+    const defaultPath = path.join(__dirname, "../dist/index.html");
+    const targetFile = fs.existsSync(updatePath) ? updatePath : defaultPath;
+    mainWindow.loadFile(targetFile).catch((err) => {
+      console.error("Failed to load local app file:", err);
+    });
+  }
+
+  // Fallback delivery on did-finish-load if renderer didn't pull via consume-pending-desktop-event yet
+  mainWindow.webContents.once("did-finish-load", () => {
+    setTimeout(() => {
+      if (!pendingDesktopLaunchEvent || !mainWindow || mainWindow.isDestroyed()) return;
+      const ev = pendingDesktopLaunchEvent;
+      pendingDesktopLaunchEvent = null;
+      mainWindow.webContents.send(ev.channel, ev.payload);
+      if (ev.channel === "electron-notification-action" && ev.payload?.actionId) {
+        showActionConfirmationToast(ev.payload.actionId, ev.payload);
+      }
+    }, 900);
+  });
+
+  // Open safe external links in default system browser
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeExternalUrl(url)) {
+      shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  // Bluetooth Printer Selection (Remembered printer auto-match + live picker fallback)
+  const resolvePendingBluetoothCallback = (deviceId) => {
+    if (pendingBtChooserTimer) {
+      clearTimeout(pendingBtChooserTimer);
+      pendingBtChooserTimer = null;
+    }
+    if (pendingBtTimeoutTimer) {
+      clearTimeout(pendingBtTimeoutTimer);
+      pendingBtTimeoutTimer = null;
+    }
+    btForcePickerNext = false;
+    btChooserVisible = false;
+    const cb = pendingBtCallback;
+    pendingBtCallback = null;
+    if (typeof cb === "function") {
+      try {
+        cb(deviceId || "");
+      } catch {}
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("electron-bluetooth-devices", { done: true, devices: [] });
+    }
+  };
+
+  mainWindow.webContents.on(
+    "select-bluetooth-device",
+    (event, deviceList, callback) => {
+      event.preventDefault();
+      pendingBtCallback = callback;
+      const list = Array.isArray(deviceList) ? deviceList : [];
+      const pref = loadPreferredBluetoothPrinter();
+      const normalizeBt = (val) =>
+        String(val || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[\s\-_:*★]+/g, "");
+
+      // Match remembered printer automatically unless user explicitly requested device picker
+      if (!btForcePickerNext && (pref.id || pref.name) && list.length > 0) {
+        const prefIdLow = String(pref.id || "").trim().toLowerCase();
+        const prefNameLow = String(pref.name || "").trim().toLowerCase();
+        const prefNameNorm = normalizeBt(pref.name);
+        const match =
+          list.find((d) => prefIdLow && String(d.deviceId || "").trim().toLowerCase() === prefIdLow) ||
+          list.find((d) => {
+            const dn = String(d.deviceName || "").trim().toLowerCase();
+            const dnNorm = normalizeBt(d.deviceName);
+            return (
+              (prefNameLow &&
+                dn &&
+                (dn === prefNameLow || dn.includes(prefNameLow) || prefNameLow.includes(dn))) ||
+              (prefNameNorm &&
+                dnNorm &&
+                (dnNorm === prefNameNorm || dnNorm.includes(prefNameNorm) || prefNameNorm.includes(dnNorm)))
+            );
+          }) ||
+          (list.length === 1 && prefNameNorm ? list[0] : null);
+        if (match) {
+          resolvePendingBluetoothCallback(match.deviceId);
+          return;
+        }
+      }
+
+      // Send live discovered list immediately when force-picking, or wait silently during scan grace for saved printer
+      const emitListToRenderer = () => {
+        btChooserVisible = true;
+        if (mainWindow && !mainWindow.isDestroyed() && pendingBtCallback) {
+          mainWindow.webContents.send("electron-bluetooth-devices", {
+            done: false,
+            devices: list.map((d) => ({
+              deviceId: d.deviceId,
+              deviceName: d.deviceName || d.deviceId || "جهاز بلوتوث",
+            })),
+          });
+        }
+      };
+
+      if (btForcePickerNext || btChooserVisible || (!pref.id && !pref.name)) {
+        emitListToRenderer();
+      } else if (!pendingBtChooserTimer) {
+        pendingBtChooserTimer = setTimeout(() => {
+          pendingBtChooserTimer = null;
+          // If a saved printer is remembered and user did NOT explicitly ask to change it,
+          // silently cancel rather than forcing the user to pick from the Bluetooth list again.
+          resolvePendingBluetoothCallback("");
+        }, 7000);
+      }
+
+      if (!pendingBtTimeoutTimer) {
+        pendingBtTimeoutTimer = setTimeout(() => {
+          resolvePendingBluetoothCallback("");
+        }, 25000);
+      }
+    }
+  );
+
+  // Tray Icon Setup
+  if (!tray) {
+    try {
+      tray = new Tray(iconPath);
+      tray.setToolTip(brandMeta.appName || "أندرو");
+      rebuildTrayMenu();
+      tray.on("click", () => {
+        showAndFocusMainWindow();
+      });
+    } catch (e) {
+      console.error("Tray creation failed (optional):", e);
+    }
+  }
+
+  // Respect user's minimize-to-tray preference on close
+  mainWindow.on("close", (event) => {
+    const behavior = loadDesktopBehavior();
+    if (!isQuitting && behavior.minimizeToTrayOnClose) {
+      event.preventDefault();
+      mainWindow.hide();
+      return false;
+    }
+    isQuitting = true;
+    return true;
+  });
+
+  // Keep scheduled background cloud sync ticking even when hidden/closed to tray, and catch offline->online recovery
+  if (!global.__andrewTraySyncTimer) {
+    global.__andrewLastOnlineState = electronNet.isOnline();
+    global.__andrewTraySyncTimer = setInterval(() => {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+          mainWindow.webContents.send("trigger-background-sync-tick");
+        }
+      } catch {}
+    }, 60 * 1000);
+    global.__andrewOnlineWatchTimer = setInterval(() => {
+      try {
+        const nowOnline = electronNet.isOnline();
+        if (nowOnline && !global.__andrewLastOnlineState) {
+          if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+            mainWindow.webContents.send("trigger-background-sync-tick");
+          }
+        }
+        global.__andrewLastOnlineState = nowOnline;
+      } catch {}
+    }, 30 * 1000);
+  }
+};
+
+// Ensure single instance on Windows so shortcuts focus the active app window
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+  app.exit(0);
+} else {
+  app.on("second-instance", (_event, argv) => {
+    const proto = extractNotifProtocolFromArgs(argv);
+    if (proto?.kind === "notif-action" && proto.actionId) {
+      // Execute silently in background WITHOUT restoring, showing, or focusing mainWindow!
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("electron-notification-action", proto);
+      } else {
+        pendingDesktopLaunchEvent = {
+          channel: "electron-notification-action",
+          payload: proto,
+        };
+      }
+      showActionConfirmationToast(proto.actionId, proto);
+      return;
+    }
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showAndFocusMainWindow();
+      if (proto?.kind === "notif-tap") {
+        mainWindow.webContents.send("deep-link-action", {
+          type: proto.type,
+          targetId: proto.targetId,
+          id: `notif-${Date.now()}`,
+        });
+        return;
+      }
+      if (proto?.kind === "sync") {
+        return;
+      }
+      const shortcut = extractShortcutFromArgs(argv);
+      if (shortcut) {
+        mainWindow.webContents.send("electron-shortcut", shortcut);
+      }
+    }
+  });
+}
+
+// --- IPC HANDLERS ---
+const scheduledNotifications = new Map();
+
+// Desktop Behavior Preferences
+ipcMain.handle("get-desktop-behavior", async () => {
+  return loadDesktopBehavior();
+});
+
+ipcMain.handle("set-desktop-behavior", async (_event, partial) => {
+  const safeUpdate = {};
+  if (partial && typeof partial.launchOnStartup === "boolean") {
+    safeUpdate.launchOnStartup = partial.launchOnStartup;
+  }
+  if (partial && typeof partial.minimizeToTrayOnClose === "boolean") {
+    safeUpdate.minimizeToTrayOnClose = partial.minimizeToTrayOnClose;
+  }
+  return saveDesktopBehavior(safeUpdate);
+});
+
+let lastElectronSyncNotifState = "";
+ipcMain.handle(
+  "update-sync-progress",
+  async (_event, { progress = 0, title = "", message = "", ongoing = false, isError = false, isDeferred = false, showNotification = true } = {}) => {
+    try {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
+      const totalSlots = 12;
+      const filled = Math.round((pct / 100) * totalSlots);
+      const segments = `${"▰".repeat(filled)}${"▱".repeat(totalSlots - filled)}`;
+      const bar = isError
+        ? `⚠️ ${segments}  ${pct}%`
+        : isDeferred
+        ? `⏳ ${segments}  مؤجلة مؤقتاً`
+        : pct >= 100 && !ongoing
+        ? `✨ ${segments}  100% مكتمل`
+        : `⚡ ${segments}  ${pct}%`;
+
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (ongoing) {
+          mainWindow.setProgressBar(Math.max(0.05, pct / 100), {
+            mode: isError ? "error" : isDeferred ? "paused" : "normal",
+          });
+        } else {
+          mainWindow.setProgressBar(-1);
+        }
+      }
+
+      if (tray && !tray.isDestroyed()) {
+        const brandMeta = loadCustomBrandMeta();
+        const displayTitle = brandMeta.appName || "أندرو";
+        tray.setToolTip(
+          ongoing
+            ? `${displayTitle} - جاري المزامنة السحابية (${pct}%)`
+            : isDeferred
+            ? `${displayTitle} - المزامنة مؤجلة مؤقتاً`
+            : displayTitle
+        );
+      }
+
+      if (showNotification && Notification.isSupported()) {
+        const phase = isDeferred
+          ? "deferred"
+          : !ongoing
+          ? isError
+            ? "error"
+            : "done"
+          : pct <= 30
+          ? "start"
+          : pct >= 65
+          ? "upload"
+          : "";
+        if (phase && phase !== lastElectronSyncNotifState) {
+          lastElectronSyncNotifState = ongoing ? phase : "";
+          const safeTitle = String(title || "⚡ أندرو يعمل في الخلفية • المزامنة السحابية");
+          const safeMsg = String(message || "");
+          const logoPath = resolveLogoIconPath();
+          const showFallbackSyncNotif = () => {
+            try {
+              const fb = new Notification({
+                title: safeTitle,
+                body: `${bar}\n${safeMsg}`,
+                icon: logoPath,
+                silent: ongoing && !isError && !isDeferred,
+              });
+              fb.on("click", () => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  if (mainWindow.isMinimized()) mainWindow.restore();
+                  mainWindow.show();
+                  mainWindow.focus();
+                }
+              });
+              fb.show();
+            } catch {}
+          };
+
+          if (process.platform === "win32") {
+            const logoFileUrl = toFileUrlSafe(logoPath);
+            const logoXml = logoFileUrl
+              ? `<image placement="appLogoOverride" hint-crop="circle" src="${escapeXml(logoFileUrl)}" />`
+              : "";
+            const audioXml = ongoing && !isError && !isDeferred ? `<audio silent="true" />` : "";
+            const toastXml = `<toast launch="andrew-tailor://sync"><visual><binding template="ToastGeneric">${logoXml}<text>${escapeXml(safeTitle)}</text><text>${escapeXml(safeMsg)}</text><progress title="تقدم المزامنة السحابية" value="${isDeferred ? "0" : (pct / 100).toFixed(2)}" valueStringOverride="${isDeferred ? "مؤجلة" : pct + "%"}" status="${escapeXml(isError ? "تعذر الاتصال" : isDeferred ? "بانتظار الإنترنت" : pct >= 100 && !ongoing ? "اكتملت بنجاح" : "جاري المزامنة...")}" /></binding></visual>${audioXml}</toast>`;
+            try {
+              const winNotif = new Notification({ toastXml });
+              winNotif.once("failed", showFallbackSyncNotif);
+              winNotif.on("click", () => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  if (mainWindow.isMinimized()) mainWindow.restore();
+                  mainWindow.show();
+                  mainWindow.focus();
+                }
+              });
+              winNotif.show();
+            } catch {
+              showFallbackSyncNotif();
+            }
+          } else {
+            showFallbackSyncNotif();
+          }
+        }
+      }
+      return true;
+    } catch (err) {
+      console.warn("Electron sync progress update notice:", err);
+      return false;
+    }
+  }
+);
+
+// Safe external URL handler
+ipcMain.handle("open-external", async (_event, { url }) => {
+  if (!isSafeExternalUrl(url)) {
+    return false;
+  }
+  await shell.openExternal(url);
+  return true;
+});
+
+// 1. Print Handler
+ipcMain.handle("print-html", async (_event, options = {}) => {
+  const {
+    htmlContent,
+    imageUrl,
+    imageUrls,
+    printerName,
+    width,
+    height,
+    silent,
+    copies,
+    landscape,
+    color,
+    duplexMode,
+  } = options;
+
+  const targetWidthNum = width ? parseFloat(String(width)) : NaN;
+  const targetHeightNum = height ? parseFloat(String(height)) : NaN;
+  const approxPxWidth =
+    !isNaN(targetWidthNum) && targetWidthNum > 0
+      ? Math.max(200, Math.round((targetWidthNum / 25.4) * 96))
+      : 800;
+
+  const printWindow = new BrowserWindow({
+    show: false,
+    width: approxPxWidth,
+    height: 800,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+
+  let tempPrintFile = null;
+  const loadPrintHtmlViaTempFile = async (htmlString) => {
+    tempPrintFile = path.join(
+      app.getPath("temp"),
+      `andrew-print-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`
+    );
+    fs.writeFileSync(tempPrintFile, String(htmlString || ""), "utf-8");
+    await printWindow.loadFile(tempPrintFile);
+  };
+
+  try {
+    let measuredPxHeight = 0;
+
+    if (Array.isArray(imageUrls) && imageUrls.length > 0) {
+      const pageW = !isNaN(targetWidthNum) && targetWidthNum > 0 ? targetWidthNum : 50;
+      const pageH = !isNaN(targetHeightNum) && targetHeightNum > 0 ? targetHeightNum : 30;
+      const pagesHtml = imageUrls
+        .map((src, idx) => {
+          const safeSrc = String(src).replace(/"/g, "&quot;");
+          const pageBreak = idx < imageUrls.length - 1
+            ? "page-break-after:always;break-after:page;"
+            : "page-break-after:auto;break-after:auto;";
+          return `<div class="label-page" style="${pageBreak}"><img class="print-label-img" src="${safeSrc}" /></div>`;
+        })
+        .join("");
+      const multiImgHtml = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>طباعة ملصقات</title><style>
+        @page { size: ${pageW}mm ${pageH}mm; margin: 0mm !important; }
+        * { box-sizing: border-box !important; margin: 0; padding: 0; }
+        html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; width: ${pageW}mm !important; height: auto !important; overflow: visible !important; }
+        .label-page { width: ${pageW}mm !important; height: ${pageH}mm !important; display: flex !important; align-items: center !important; justify-content: center !important; page-break-inside: avoid !important; break-inside: avoid !important; }
+        .label-page img { width: 100% !important; height: 100% !important; max-width: 100% !important; max-height: 100% !important; object-fit: contain !important; display: block !important; image-rendering: -webkit-optimize-contrast !important; image-rendering: crisp-edges !important; }
+      </style></head><body>${pagesHtml}</body></html>`;
+      await loadPrintHtmlViaTempFile(multiImgHtml);
+      measuredPxHeight = await printWindow.webContents.executeJavaScript(`
+        Promise.race([
+          Promise.all(Array.from(document.images).map(im => im.complete ? Promise.resolve() : new Promise(r => { im.onload = r; im.onerror = r; }))),
+          new Promise(r => setTimeout(r, 3000))
+        ]).then(() => Math.ceil((${pageH} / 25.4) * 96))
+      `);
+    } else if (imageUrl) {
+      const safeImageSrc = String(imageUrl).replace(/"/g, "&quot;");
+      const imgHtml = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>طباعة</title><style>html, body { margin: 0; padding: 0; background: #fff; width: 100%; height: auto; overflow: visible !important; text-align: center; } img { width: 100%; max-width: 100%; height: auto; display: block; margin: 0 auto; image-rendering: -webkit-optimize-contrast; image-rendering: crisp-edges; }</style></head><body><img id="print-raster-img" src="${safeImageSrc}" /></body></html>`;
+      await loadPrintHtmlViaTempFile(imgHtml);
+      measuredPxHeight = await printWindow.webContents.executeJavaScript(`
+        new Promise((resolve) => {
+          const calc = () => {
+            const img = document.getElementById('print-raster-img');
+            if (img && img.naturalWidth > 0) {
+              return Math.ceil((img.naturalHeight / img.naturalWidth) * ${approxPxWidth});
+            }
+            return Math.ceil(document.body.scrollHeight || 0);
+          };
+          const img = document.getElementById('print-raster-img');
+          if (!img || img.complete) return resolve(calc());
+          img.onload = () => resolve(calc());
+          img.onerror = () => resolve(calc());
+          setTimeout(() => resolve(calc()), 2500);
+        })
+      `);
+    } else {
+      await loadPrintHtmlViaTempFile(String(htmlContent || ""));
+      measuredPxHeight = await printWindow.webContents.executeJavaScript(`
+        new Promise((resolve) => {
+          Promise.race([
+            document.fonts ? document.fonts.ready : Promise.resolve(),
+            new Promise((r) => setTimeout(r, 900)),
+          ]).finally(() => {
+            setTimeout(() => {
+              resolve(Math.ceil(Math.max(document.body.scrollHeight || 0, document.documentElement.scrollHeight || 0)));
+            }, 120);
+          });
+        })
+      `);
+    }
+
+    const printOptions = {
+      silent: Boolean(silent),
+      printBackground: true,
+      copies: Math.max(1, Math.min(20, Number(copies) || 1)),
+      landscape: Boolean(landscape),
+      color: color !== false,
+      ...(duplexMode === "longEdge" || duplexMode === "shortEdge" || duplexMode === "simplex"
+        ? { duplexMode }
+        : {}),
+      margins: {
+        marginType: "none",
+      },
+    };
+
+    if (printerName) {
+      const availablePrinters = await printWindow.webContents.getPrintersAsync().catch(() => []);
+      const cleanName = String(printerName).trim();
+      const matched = availablePrinters.find(
+        (p) => p.name === cleanName || p.displayName === cleanName,
+      );
+      if (matched?.name) {
+        printOptions.deviceName = matched.name;
+      } else if (
+        cleanName &&
+        !["SYSTEM_DEFAULT", "PDF_EXPORT", "POS_THERMAL_80MM", "POS_THERMAL_58MM", "TSPL_BARCODE_50X30", "RAWBT_DIRECT"].includes(cleanName)
+      ) {
+        printOptions.deviceName = cleanName;
+      }
+    }
+
+    if (width && height) {
+      const wMicrons = Math.round(parseFloat(width) * 1000);
+      const hMicrons = Math.round(parseFloat(height) * 1000);
+      if (!isNaN(wMicrons) && !isNaN(hMicrons) && wMicrons > 0 && hMicrons > 0) {
+        printOptions.pageSize = {
+          width: wMicrons,
+          height: hMicrons,
+        };
+      }
+    } else if (width) {
+      const wMicrons = Math.round(parseFloat(width) * 1000);
+      // 1 CSS px (96 DPI) = 264.5833 microns; add 4mm buffer to avoid bottom clipping on rolls
+      const computedRollMicrons =
+        measuredPxHeight > 0
+          ? Math.max(25000, Math.min(2000000, Math.ceil(measuredPxHeight * 264.5833) + 4000))
+          : 250000;
+      if (!isNaN(wMicrons) && wMicrons > 0) {
+        printOptions.pageSize = {
+          width: wMicrons,
+          height: computedRollMicrons,
+        };
+      }
+    }
+
+    const printResult = await new Promise((resolve) => {
+      printWindow.webContents.print(printOptions, (success, errorType) => {
+        if (!success) console.error("Print failed:", errorType);
+        resolve({
+          success: Boolean(success),
+          error: success ? undefined : String(errorType || "فشل إرسال أمر الطباعة للطابعة"),
+        });
+      });
+    });
+    return printResult;
+  } catch (error) {
+    console.error("Print Error:", error);
+    return { success: false, error: error?.message || "Print execution failed" };
+  } finally {
+    if (!printWindow.isDestroyed()) {
+      printWindow.close();
+    }
+    if (tempPrintFile) {
+      try {
+        if (fs.existsSync(tempPrintFile)) fs.unlinkSync(tempPrintFile);
+      } catch {}
+    }
+  }
+});
+
+// 2. Get Printers
+ipcMain.handle("get-printers", async () => {
+  const wins = BrowserWindow.getAllWindows();
+  if (wins.length > 0) {
+    return await wins[0].webContents.getPrintersAsync();
+  }
+  return [];
+});
+
+// 2a. Test RAW Network Printer TCP Connectivity (IP + Port 9100)
+ipcMain.handle("test-network-printer", async (_event, { ip, port } = {}) => {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    try {
+      const targetIp = String(ip || "").trim();
+      const targetPort = parseInt(String(port ?? "9100"), 10) || 9100;
+      if (!targetIp || targetPort < 1 || targetPort > 65535) {
+        resolve({ success: false, latency: 0, error: "عنوان IP أو المنفذ غير صالح." });
+        return;
+      }
+
+      const client = new net.Socket();
+      client.setTimeout(3000);
+
+      client.connect(targetPort, targetIp, () => {
+        const latency = Math.max(1, Date.now() - start);
+        client.destroy();
+        resolve({ success: true, latency });
+      });
+
+      client.on("error", (err) => {
+        client.destroy();
+        resolve({
+          success: false,
+          latency: 0,
+          error: err?.message || `تعذر الوصول للطابعة (${targetIp}:${targetPort})`,
+        });
+      });
+
+      client.on("timeout", () => {
+        client.destroy();
+        resolve({
+          success: false,
+          latency: 0,
+          error: `انتهت مهلة الاتصال بالطابعة (${targetIp}:${targetPort})`,
+        });
+      });
+    } catch (err) {
+      resolve({ success: false, latency: 0, error: err?.message || "Network test failed" });
+    }
+  });
+});
+
+// 2b. Direct RAW Network Socket Printer (TCP/IP Port 9100 / Wi-Fi)
+ipcMain.handle("print-raw-network", async (_event, { ip, port, data } = {}) => {
+  return new Promise((resolve) => {
+    try {
+      const targetIp = String(ip || "").trim();
+      const targetPort = parseInt(String(port ?? "9100"), 10) || 9100;
+      if (!targetIp || targetPort < 1 || targetPort > 65535) {
+        resolve({ success: false, error: "Invalid printer IP or port" });
+        return;
+      }
+
+      const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data || []);
+      if (buffer.length === 0 || buffer.length > 20 * 1024 * 1024) {
+        resolve({ success: false, error: "Invalid print buffer size" });
+        return;
+      }
+
+      const client = new net.Socket();
+      client.setTimeout(5000);
+
+      client.connect(targetPort, targetIp, () => {
+        client.write(buffer, () => {
+          client.end();
+          resolve({ success: true });
+        });
+      });
+
+      client.on("error", (err) => {
+        console.error("Direct TCP Socket Print Error:", err);
+        client.destroy();
+        resolve({ success: false, error: err.message || "Failed to connect to network printer" });
+      });
+
+      client.on("timeout", () => {
+        console.error("Direct TCP Socket Print Timeout");
+        client.destroy();
+        resolve({ success: false, error: "Network printer connection timeout (5s)" });
+      });
+    } catch (err) {
+      console.error("TCP Raw Print Exception:", err);
+      resolve({ success: false, error: err.message || "Internal network error" });
+    }
+  });
+});
+
+// 2a. Notification Scheduling Logic (Persistent across Tray / Restart / Quit + WinRT ScheduledToastNotification)
+const getScheduledNotifsConfigPath = () =>
+  path.join(app.getPath("userData"), "scheduled-notifications.json");
+
+const getFiredNotifsConfigPath = () =>
+  path.join(app.getPath("userData"), "fired-desktop-notifications.json");
+
+const getDesktopAlertSnapshotPath = () =>
+  path.join(app.getPath("userData"), "desktop-alert-snapshot.json");
+
+const getWinRtScheduledToastsPath = () =>
+  path.join(app.getPath("userData"), "winrt-scheduled-toasts.json");
+
+const getWinRtToastMetaPath = () =>
+  path.join(app.getPath("userData"), "winrt-toast-meta.json");
+
+const computeDesktopAlertKey = (notifOrExtra = {}) => {
+  const extra = notifOrExtra.extra || notifOrExtra.data || notifOrExtra || {};
+  const type = String(extra.type || "system");
+  const targetId = String(extra.targetId || extra.id || "");
+  if (type === "order") return `order_${targetId}`;
+  if (type === "note") return `note_${targetId}_reminder`;
+  if (type === "inventory") return `inventory_${targetId}_low_stock`;
+  return `${type}_${targetId}`;
+};
+
+const loadFiredDesktopState = () => {
+  try {
+    const file = getFiredNotifsConfigPath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+      return {
+        extLastFired:
+          parsed?.extLastFired && typeof parsed.extLastFired === "object"
+            ? parsed.extLastFired
+            : {},
+        firedAlerts: Array.isArray(parsed?.firedAlerts) ? parsed.firedAlerts : [],
+      };
+    }
+  } catch {}
+  return { extLastFired: {}, firedAlerts: [] };
+};
+
+const saveFiredDesktopState = (state) => {
+  try {
+    fs.writeFileSync(
+      getFiredNotifsConfigPath(),
+      JSON.stringify({
+        extLastFired: state.extLastFired || {},
+        firedAlerts: Array.isArray(state.firedAlerts)
+          ? state.firedAlerts.slice(-100)
+          : [],
+      }),
+      "utf-8"
+    );
+  } catch {}
+};
+
+const recordFiredDesktopNotification = (notif, firedAt = Date.now()) => {
+  try {
+    const extra = notif?.extra || notif?.data || {};
+    const key = computeDesktopAlertKey(notif);
+    if (!key) return;
+    const state = loadFiredDesktopState();
+    state.extLastFired[key] = Math.max(Number(state.extLastFired[key] || 0), firedAt);
+    const entry = {
+      key,
+      notifId: notif?.id,
+      type: extra.type || "system",
+      subType: extra.subType || "reminder",
+      targetId: extra.targetId || extra.id || "",
+      title: notif?.title || "أندرو",
+      body: notif?.body || "",
+      firedAt,
+    };
+    state.firedAlerts = state.firedAlerts.filter((item) => item?.key !== key);
+    state.firedAlerts.push(entry);
+    if (state.firedAlerts.length > 100) {
+      state.firedAlerts = state.firedAlerts.slice(-100);
+    }
+    saveFiredDesktopState(state);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send("desktop-notification-fired", entry);
+    }
+  } catch {}
+};
+
+const buildWindowsToastXmlPayload = ({ title, body, actions = [], data = {}, silent = false } = {}) => {
+  const safeTitle = String(title || "أندرو");
+  const safeBody = String(body || "");
+  const isSilent = Boolean(silent || data?.silent);
+  const actionList = Array.isArray(actions) ? actions : [];
+  const actionMap = Array.isArray(data?.actionMap) ? data.actionMap : [];
+  const logoPath = resolveLogoIconPath();
+
+  const actionsXml = actionList
+    .slice(0, 4)
+    .map((act, idx) => {
+      const actLabel = typeof act === "string" ? act : act?.text || act?.title || "";
+      const actId = (typeof act === "object" && act?.id) || actionMap[idx] || "";
+      if (!actLabel || !actId) return "";
+      const params = new URLSearchParams({
+        actionId: String(actId),
+        type: String(data?.type || "system"),
+        subType: String(data?.subType || ""),
+        targetId: String(data?.targetId || data?.id || ""),
+        phone: String(data?.phone || ""),
+        customerName: String(data?.customerName || ""),
+        title: safeTitle,
+        body: safeBody,
+      });
+      const protoUrl = `andrew-tailor://notif-action?${params.toString()}`;
+      return `<action content="${escapeXml(actLabel)}" arguments="${escapeXml(protoUrl)}" activationType="protocol" />`;
+    })
+    .filter(Boolean)
+    .join("");
+
+  const tapParams = new URLSearchParams({
+    type: String(data?.type || "system"),
+    targetId: String(data?.targetId || data?.id || ""),
+  });
+  const launchUrl = `andrew-tailor://notif-tap?${tapParams.toString()}`;
+  const logoFileUrl = toFileUrlSafe(logoPath);
+  const logoXml = logoFileUrl
+    ? `<image placement="appLogoOverride" hint-crop="circle" src="${escapeXml(logoFileUrl)}" />`
+    : "";
+  const audioXml = isSilent ? `<audio silent="true" />` : "";
+  const actionsNode = actionsXml ? `<actions>${actionsXml}</actions>` : "";
+  return `<toast launch="${escapeXml(launchUrl)}" scenario="reminder"><visual><binding template="ToastGeneric">${logoXml}<text>${escapeXml(safeTitle)}</text><text>${escapeXml(safeBody)}</text></binding></visual>${audioXml}${actionsNode}</toast>`;
+};
+
+let winRtSyncRunning = false;
+let winRtSyncQueued = false;
+
+const syncWinRtScheduledToasts = (mode = "arm", syncBlocking = false) => {
+  if (process.platform !== "win32") return;
+  try {
+    const jsonPath = getWinRtScheduledToastsPath();
+    const metaPath = getWinRtToastMetaPath();
+
+    if (mode === "arm") {
+      const now = Date.now();
+      const maxHorizon = now + 14 * 24 * 60 * 60 * 1000;
+      const items = [];
+      const meta = {};
+      for (const entry of scheduledNotifications.values()) {
+        const notif = entry?.data;
+        if (!notif) continue;
+        const at = new Date(notif.schedule?.at).getTime();
+        if (isNaN(at) || at <= now + 5000 || at > maxHorizon) continue;
+        const extra = notif.extra || notif.data || {};
+        const tag = `a${String(notif.id ?? items.length).replace(/[^a-zA-Z0-9]/g, "").slice(-14)}`;
+        const xml = buildWindowsToastXmlPayload({
+          title: notif.title,
+          body: notif.body,
+          silent: Boolean(notif.silent || extra.silent),
+          actions: Array.isArray(notif.actions) ? notif.actions : [],
+          data: {
+            type: extra.type || "system",
+            subType: extra.subType || "",
+            targetId: extra.targetId || extra.id || "",
+            phone: extra.phone || "",
+            customerName: extra.customerName || "",
+            silent: Boolean(notif.silent || extra.silent),
+            actionMap: Array.isArray(notif.actionMap)
+              ? notif.actionMap
+              : Array.isArray(extra.actionMap)
+              ? extra.actionMap
+              : [],
+          },
+        });
+        items.push({ id: notif.id, tag, deliverAtMs: at, xml });
+        meta[String(notif.id)] = {
+          key: computeDesktopAlertKey(notif),
+          deliverAtMs: at,
+          armed: true,
+        };
+      }
+      items.sort((a, b) => a.deliverAtMs - b.deliverAtMs);
+      const limited = items.slice(0, 35);
+      fs.writeFileSync(
+        jsonPath,
+        JSON.stringify({ aumid: "com.andrew.tailorapp", items: limited }),
+        "utf-8"
+      );
+      fs.writeFileSync(metaPath, JSON.stringify(meta), "utf-8");
+    }
+
+    const psClearAndOptionallyArm = `
+$ErrorActionPreference = 'SilentlyContinue'
+$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.andrew.tailorapp')
+foreach ($old in @($notifier.GetScheduledToastNotifications())) {
+  if ($old.Group -eq 'andrew-sched') { $notifier.RemoveFromSchedule($old) }
+}
+${
+  mode === "arm"
+    ? `$cfgPath = '${jsonPath.replace(/'/g, "''")}'
+if (Test-Path -LiteralPath $cfgPath) {
+  $payload = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  foreach ($item in $payload.items) {
+    $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $doc.LoadXml($item.xml)
+    $dt = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$item.deliverAtMs).ToLocalTime()
+    if ($dt -gt [System.DateTimeOffset]::Now.AddSeconds(3)) {
+      $sched = New-Object Windows.UI.Notifications.ScheduledToastNotification($doc, $dt)
+      $sched.Group = 'andrew-sched'
+      if ($item.tag) { $sched.Tag = [string]$item.tag }
+      $notifier.AddToSchedule($sched)
+    }
+  }
+}`
+    : ""
+}`;
+
+    const encodedCmd = Buffer.from(psClearAndOptionallyArm, "utf16le").toString("base64");
+    const psArgs = [
+      "-NoProfile",
+      "-NonInteractive",
+      "-WindowStyle",
+      "Hidden",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-EncodedCommand",
+      encodedCmd,
+    ];
+
+    if (syncBlocking) {
+      execFileSync("powershell.exe", psArgs, {
+        windowsHide: true,
+        timeout: 1800,
+        stdio: "ignore",
+      });
+      return;
+    }
+
+    if (winRtSyncRunning) {
+      winRtSyncQueued = true;
+      return;
+    }
+    winRtSyncRunning = true;
+    execFile("powershell.exe", psArgs, { windowsHide: true, timeout: 6000 }, () => {
+      winRtSyncRunning = false;
+      if (winRtSyncQueued) {
+        winRtSyncQueued = false;
+        syncWinRtScheduledToasts("arm", false);
+      }
+    });
+  } catch (err) {
+    winRtSyncRunning = false;
+    console.warn("WinRT scheduled toast notice:", err?.message || err);
+  }
+};
+
+const isDesktopTargetSuppressed = (notif) => {
+  try {
+    const snapPath = getDesktopAlertSnapshotPath();
+    if (!fs.existsSync(snapPath)) return false;
+    const snap = JSON.parse(fs.readFileSync(snapPath, "utf-8"));
+    const extra = notif?.extra || notif?.data || {};
+    const type = String(extra.type || "");
+    const targetId = String(extra.targetId || extra.id || "");
+    if (!targetId) return false;
+    const now = Date.now();
+    const snoozeUntil = Number(snap?.snoozeMap?.[`${type}_${targetId}`] || 0);
+    if (snoozeUntil > now) return true;
+    const key = computeDesktopAlertKey(notif);
+    if (snap?.readKeys?.[key]) return true;
+    return false;
+  } catch {
+    return false;
+  }
+};
+
+const savePersistedScheduledNotifications = () => {
+  try {
+    const list = [];
+    for (const value of scheduledNotifications.values()) {
+      if (value && value.data) list.push(value.data);
+    }
+    fs.writeFileSync(
+      getScheduledNotifsConfigPath(),
+      JSON.stringify(list),
+      "utf-8"
+    );
+  } catch (err) {
+    console.warn("Failed saving scheduled notifications:", err);
+  }
+};
+
+const scheduleNextDesktopRepeatIfRunning = (notif, firedAt) => {
+  try {
+    if (isQuitting || !notif) return;
+    const extra = notif.extra || notif.data || {};
+    const type = String(extra.type || "");
+    if (type !== "order" && type !== "note" && type !== "inventory") return;
+    if (isDesktopTargetSuppressed(notif)) return;
+
+    const key = computeDesktopAlertKey(notif);
+    const repeatHours = Math.max(1, Math.min(48, Number(extra.repeatHours || 4)));
+    const nextAt = firedAt + repeatHours * 3600 * 1000;
+    const now = Date.now();
+
+    for (const entry of scheduledNotifications.values()) {
+      const existingAt = new Date(entry?.data?.schedule?.at).getTime();
+      if (!isNaN(existingAt) && existingAt > now && computeDesktopAlertKey(entry.data) === key) {
+        return;
+      }
+    }
+
+    const nextId = 100000 + Math.abs((key + "_" + nextAt).split("").reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0)) % 800000;
+    const nextNotif = {
+      ...notif,
+      id: nextId,
+      title: String(notif.title || "").includes("تذكير متكرر")
+        ? notif.title
+        : `🔔 تذكير متكرر (كل ${repeatHours}س): ${notif.title || "تنبيه"}`,
+      schedule: { at: new Date(nextAt).toISOString() },
+    };
+    armScheduledNotification(nextNotif);
+    savePersistedScheduledNotifications();
+    syncWinRtScheduledToasts("arm", false);
+  } catch {}
+};
+
+const fireScheduledDesktopNotification = (notif, options = {}) => {
+  if (!notif || isDesktopTargetSuppressed(notif)) return;
+  const firedAt = Number(options.firedAt || Date.now());
+  const skipOsPopup = Boolean(options.skipOsPopup);
+  const extra = notif.extra || notif.data || {};
+
+  if (!skipOsPopup) {
+    dispatchDesktopNotification({
+      title: notif.title,
+      body: notif.body,
+      silent: Boolean(notif.silent || extra.silent),
+      actions: Array.isArray(notif.actions) ? notif.actions : [],
+      data: {
+        type: extra.type || "system",
+        subType: extra.subType || "",
+        targetId: extra.targetId || extra.id || "",
+        phone: extra.phone || "",
+        customerName: extra.customerName || "",
+        silent: Boolean(notif.silent || extra.silent),
+        actionMap: Array.isArray(notif.actionMap)
+          ? notif.actionMap
+          : Array.isArray(extra.actionMap)
+          ? extra.actionMap
+          : Array.isArray(notif.actions)
+          ? notif.actions.map((a) => (typeof a === "object" ? a.id : ""))
+          : [],
+      },
+    });
+  }
+  recordFiredDesktopNotification(notif, firedAt);
+  if (!options.skipChain) {
+    scheduleNextDesktopRepeatIfRunning(notif, firedAt);
+  }
+};
+
+const armScheduledNotification = (notif, winRtMeta = null) => {
+  const id = notif?.id;
+  if (id === undefined || id === null) return;
+  const at = new Date(notif.schedule?.at).getTime();
+  if (isNaN(at)) return;
+  const now = Date.now();
+  const delay = at - now;
+
+  if (scheduledNotifications.has(id)) {
+    clearTimeout(scheduledNotifications.get(id).timer);
+  }
+
+  if (delay <= 0) {
+    const key = computeDesktopAlertKey(notif);
+    const firedState = loadFiredDesktopState();
+    const lastExt = Number(firedState.extLastFired[key] || 0);
+    const wasCoveredByWinRt = Boolean(
+      winRtMeta &&
+        winRtMeta[String(id)]?.armed &&
+        winRtMeta[String(id)]?.deliverAtMs <= now
+    );
+
+    if (now - at <= 24 * 60 * 60 * 1000 && lastExt < at - 30000) {
+      fireScheduledDesktopNotification(notif, {
+        firedAt: wasCoveredByWinRt ? at : now,
+        skipOsPopup: wasCoveredByWinRt,
+        skipChain: true,
+      });
+    }
+    scheduledNotifications.delete(id);
+    return;
+  }
+
+  const MAX_TIMEOUT = 2147483647;
+  const stepDelay = Math.min(delay, MAX_TIMEOUT);
+  const timer = setTimeout(() => {
+    const remaining = at - Date.now();
+    if (remaining > 5000) {
+      armScheduledNotification(notif);
+      return;
+    }
+    fireScheduledDesktopNotification(notif);
+    scheduledNotifications.delete(id);
+    savePersistedScheduledNotifications();
+  }, stepDelay);
+
+  scheduledNotifications.set(id, { timer, data: notif });
+};
+
+const restorePersistedScheduledNotifications = () => {
+  try {
+    let winRtMeta = null;
+    try {
+      const metaPath = getWinRtToastMetaPath();
+      if (fs.existsSync(metaPath)) {
+        winRtMeta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
+        fs.unlinkSync(metaPath);
+      }
+    } catch {}
+
+    const file = getScheduledNotifsConfigPath();
+    if (!fs.existsSync(file)) return;
+    const raw = fs.readFileSync(file, "utf-8");
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return;
+    for (const notif of list) {
+      armScheduledNotification(notif, winRtMeta);
+    }
+    savePersistedScheduledNotifications();
+  } catch (err) {
+    console.warn("Failed restoring persisted scheduled notifications:", err);
+  }
+};
+
+const sweepOverdueScheduledNotifications = () => {
+  try {
+    const now = Date.now();
+    const firedState = loadFiredDesktopState();
+    let changed = false;
+    for (const [id, entry] of Array.from(scheduledNotifications.entries())) {
+      const notif = entry?.data;
+      const at = new Date(notif?.schedule?.at).getTime();
+      if (!isNaN(at) && at <= now) {
+        if (entry?.timer) clearTimeout(entry.timer);
+        const key = computeDesktopAlertKey(notif);
+        const lastExt = Number(firedState.extLastFired[key] || 0);
+        if (now - at <= 12 * 60 * 60 * 1000 && lastExt < at - 30000) {
+          fireScheduledDesktopNotification(notif);
+          firedState.extLastFired[key] = now;
+        }
+        scheduledNotifications.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      savePersistedScheduledNotifications();
+    }
+  } catch (err) {
+    console.warn("Overdue notification sweep notice:", err);
+  }
+};
+
+ipcMain.handle("schedule-notifications", async (_event, { notifications } = {}) => {
+  for (const notif of notifications || []) {
+    const at = new Date(notif.schedule?.at).getTime();
+    if (!isNaN(at) && at > Date.now()) {
+      armScheduledNotification(notif);
+    }
+  }
+  savePersistedScheduledNotifications();
+  syncWinRtScheduledToasts("arm", false);
+  return true;
+});
+
+ipcMain.handle("cancel-notifications", async (_event, { ids } = {}) => {
+  if (!ids) {
+    for (const value of scheduledNotifications.values()) {
+      clearTimeout(value.timer);
+    }
+    scheduledNotifications.clear();
+  } else {
+    for (const id of ids) {
+      if (scheduledNotifications.has(id)) {
+        clearTimeout(scheduledNotifications.get(id).timer);
+        scheduledNotifications.delete(id);
+      }
+    }
+  }
+  savePersistedScheduledNotifications();
+  if (!ids) {
+    syncWinRtScheduledToasts("clear", false);
+  } else {
+    syncWinRtScheduledToasts("arm", false);
+  }
+  return true;
+});
+
+ipcMain.handle("get-pending-notifications", async () => {
+  const pending = [];
+  for (const value of scheduledNotifications.values()) {
+    pending.push(value.data);
+  }
+  return { notifications: pending };
+});
+
+ipcMain.handle("consume-fired-desktop-notifications", async () => {
+  const state = loadFiredDesktopState();
+  saveFiredDesktopState({ extLastFired: state.extLastFired, firedAlerts: [] });
+  return {
+    extLastFired: state.extLastFired || {},
+    firedAlerts: state.firedAlerts || [],
+  };
+});
+
+ipcMain.handle("sync-desktop-alert-snapshot", async (_event, { snapshot, externalLastFired } = {}) => {
+  try {
+    if (snapshot && typeof snapshot === "object") {
+      fs.writeFileSync(getDesktopAlertSnapshotPath(), JSON.stringify(snapshot), "utf-8");
+    }
+    if (externalLastFired && typeof externalLastFired === "object") {
+      const state = loadFiredDesktopState();
+      for (const [k, val] of Object.entries(externalLastFired)) {
+        const jsTs = Number(val || 0);
+        const deskTs = Number(state.extLastFired[k] || 0);
+        if (jsTs > deskTs) {
+          state.extLastFired[k] = jsTs;
+        }
+      }
+      saveFiredDesktopState(state);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// 3. Google Auth (Authorization Code Flow with redirect + did-fail-load localhost capture)
+ipcMain.handle("google-auth", async (_event, config = {}) => {
+  const { clientId, redirectUri, forceConsent = false, loginHint = "", codeChallenge = "" } = config;
+  const activeRedirectUri = redirectUri || "https://localhost";
+  const scope =
+    "openid profile email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send";
+
+  const buildAuthUrl = (withConsent) => {
+    const params = new URLSearchParams({
+      client_id: clientId || "",
+      redirect_uri: activeRedirectUri,
+      response_type: "code",
+      access_type: "offline",
+      include_granted_scopes: "true",
+      scope,
+    });
+    if (codeChallenge && String(codeChallenge).trim()) {
+      params.set("code_challenge", String(codeChallenge).trim());
+      params.set("code_challenge_method", "S256");
+    }
+    if (withConsent) {
+      params.set("prompt", "select_account consent");
+    } else if (loginHint && String(loginHint).trim()) {
+      params.set("login_hint", String(loginHint).trim());
+    } else {
+      params.set("prompt", "select_account");
+    }
+    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  };
+
+  const authWindow = new BrowserWindow({
+    width: 600,
+    height: 700,
+    show: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let retriedWithConsent = Boolean(forceConsent);
+    const finishResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+      if (!authWindow.isDestroyed()) authWindow.destroy();
+    };
+    const finishReject = (reason) => {
+      if (settled) return;
+      settled = true;
+      reject(reason);
+      if (!authWindow.isDestroyed()) authWindow.destroy();
+    };
+
+    const handleNavigation = (url) => {
+      if (settled || !url) return;
+      try {
+        const parsed = new URL(url);
+        const code = parsed.searchParams.get("code");
+        const error = parsed.searchParams.get("error");
+        if (code) {
+          finishResolve(code);
+        } else if (error) {
+          if (
+            !retriedWithConsent &&
+            (error === "consent_required" || error === "interaction_required" || error === "login_required")
+          ) {
+            retriedWithConsent = true;
+            authWindow.loadURL(buildAuthUrl(true)).catch(() => {});
+            return;
+          }
+          finishReject(error);
+        }
+      } catch {
+        // Ignore non-standard URLs
+      }
+    };
+
+    authWindow.webContents.on("will-redirect", (_e, url) => handleNavigation(url));
+    authWindow.webContents.on("will-navigate", (_e, url) => handleNavigation(url));
+    authWindow.webContents.on("did-navigate", (_e, url) => handleNavigation(url));
+    authWindow.webContents.on("did-fail-load", (_e, errorCode, errorDesc, validatedURL) => {
+      handleNavigation(validatedURL);
+      if (!settled && validatedURL && !/^https?:\/\/localhost/i.test(validatedURL) && errorCode !== -3) {
+        finishReject(errorDesc || `Auth load failed (${errorCode})`);
+      }
+    });
+    authWindow.on("closed", () => {
+      if (!settled) {
+        settled = true;
+        reject("Auth window closed");
+      }
+    });
+
+    authWindow.loadURL(buildAuthUrl(Boolean(forceConsent))).catch((err) => {
+      if (!settled && err?.code !== "ERR_ABORTED" && err?.code !== "ERR_CONNECTION_REFUSED") {
+        finishReject(err?.message || "Failed to load Google login page");
+      }
+    });
+  });
+});
+
+const refreshExistingDesktopShortcuts = (appName, iconPath) => {
+  if (process.platform !== "win32") return;
+  try {
+    const desktopDir = app.getPath("desktop");
+    const candidates = Array.from(
+      new Set([
+        `${appName || "أندرو"}.lnk`,
+        "أندرو.lnk",
+        "أندرو للخياطة.lnk",
+      ])
+    );
+    const args = app.isPackaged ? "" : getDevAppArg();
+    for (const fileName of candidates) {
+      const safeName = fileName.replace(/[<>:"/\\|?*]/g, "_");
+      const shortcutPath = path.join(desktopDir, safeName);
+      if (fs.existsSync(shortcutPath)) {
+        shell.writeShortcutLink(shortcutPath, "update", {
+          target: process.execPath,
+          args,
+          icon: iconPath,
+          iconIndex: 0,
+          description: appName || "أندرو",
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("Desktop shortcut refresh notice:", err);
+  }
+};
+
+const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = {}) => {
+  const { nativeImage } = await import("electron");
+  const cleanName = String(appName || "").trim() || "أندرو";
+  const prevMeta = loadCustomBrandMeta();
+  const resolvedSplashBg = /^#[0-9a-fA-F]{6}$/.test(String(splashBgColor || "").trim())
+    ? String(splashBgColor).trim()
+    : prevMeta.splashBgColor || "#0f172a";
+  try {
+    fs.writeFileSync(
+      getCustomMetaPath(),
+      JSON.stringify({ appName: cleanName, splashBgColor: resolvedSplashBg }, null, 2),
+      "utf-8"
+    );
+  } catch {}
+
+  if (mainWindow && !mainWindow.isDestroyed() && /^#[0-9a-fA-F]{6}$/.test(resolvedSplashBg)) {
+    try {
+      mainWindow.setBackgroundColor(resolvedSplashBg);
+    } catch {}
+  }
+
+  if (!iconBase64 || typeof iconBase64 !== "string") {
+    try {
+      if (fs.existsSync(getCustomLogoPath())) fs.unlinkSync(getCustomLogoPath());
+      if (fs.existsSync(getCustomIcoPath())) fs.unlinkSync(getCustomIcoPath());
+    } catch {}
+    const defaultIconPath = resolveIconPath();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setIcon(defaultIconPath);
+      mainWindow.setTitle(cleanName);
+    }
+    if (tray && !tray.isDestroyed()) {
+      tray.setIcon(defaultIconPath);
+      tray.setToolTip(cleanName);
+    }
+    setupWindowsJumpList();
+    refreshExistingDesktopShortcuts(cleanName, defaultIconPath);
+    return true;
+  }
+
+  if (!iconBase64.startsWith("data:image/")) return false;
+  const img = nativeImage.createFromDataURL(iconBase64);
+  if (img.isEmpty()) return false;
+
+  const resized = img.resize({ width: 256, height: 256, quality: "best" });
+  const pngBuf = resized.toPNG();
+  try {
+    fs.writeFileSync(getCustomLogoPath(), pngBuf);
+    fs.writeFileSync(getCustomIcoPath(), createPngIcoBuffer(pngBuf));
+  } catch (writeErr) {
+    console.warn("Failed to persist custom Electron logo/ico:", writeErr);
+  }
+
+  const persistentIcon = resolveIconPath();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setIcon(resized);
+    mainWindow.setTitle(cleanName);
+  }
+  if (tray && !tray.isDestroyed()) {
+    tray.setIcon(resized);
+    tray.setToolTip(cleanName);
+  }
+  setupWindowsJumpList();
+  refreshExistingDesktopShortcuts(cleanName, persistentIcon);
+  return true;
+};
+
+// 3b. Dynamic App Icon & Tray Icon Handler (Windows / Desktop)
+ipcMain.handle("set-app-icon", async (_event, payload = {}) => {
+  try {
+    return await applyCustomElectronLogo(payload || {});
+  } catch (err) {
+    console.error("Failed to update Electron app icon:", err);
+    return false;
+  }
+});
+
+// 3c. Create or Update Windows Desktop Shortcut (.lnk) with Custom Icon
+ipcMain.handle("create-desktop-shortcut", async (_event, { appName, iconBase64, shortcutAction, splashBgColor } = {}) => {
+  try {
+    if (iconBase64 !== undefined || splashBgColor) {
+      await applyCustomElectronLogo({ iconBase64, appName, splashBgColor });
+    }
+    const cleanName = (String(appName || "").trim() || "أندرو").replace(/[<>:"/\\|?*]/g, "_");
+    if (process.platform !== "win32") {
+      return { success: true, unsupportedDesktopShortcut: true };
+    }
+    const desktopDir = app.getPath("desktop");
+    const shortcutPath = path.join(desktopDir, `${cleanName}.lnk`);
+    const iconPath = resolveIconPath();
+    const baseArgs = app.isPackaged ? [] : [getDevAppArg()];
+    if (shortcutAction && typeof shortcutAction === "string") {
+      const safeAction = shortcutAction.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+      if (safeAction) {
+        baseArgs.push(`--shortcut=${safeAction}`);
+      }
+    }
+    const ok = shell.writeShortcutLink(shortcutPath, "create", {
+      target: process.execPath,
+      args: baseArgs.join(" "),
+      workingDirectory: path.dirname(process.execPath),
+      icon: iconPath,
+      iconIndex: 0,
+      description: cleanName,
+      appUserModelId: "com.andrew.tailorapp",
+    });
+    return { success: Boolean(ok), path: shortcutPath, iconPath };
+  } catch (err) {
+    console.error("Failed to create desktop shortcut:", err);
+    return { success: false, error: err?.message || "Shortcut error" };
+  }
+});
+
+// 4. Save Image to Disk (Electron specific)
+ipcMain.handle("save-image-disk", async (_event, { data, name } = {}) => {
+  const mediaDir = path.join(app.getPath("documents"), "Andrew_Media");
+  const cleanName = path.basename(String(name || `img_${Date.now()}.jpg`));
+  const savePath = resolveSafeChildPath(mediaDir, cleanName);
+  const rawBase64 = String(data || "").replace(/^data:image\/[a-zA-Z0-9+]+;base64,/, "");
+  const buffer = Buffer.from(rawBase64, "base64");
+
+  const dir = path.dirname(savePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+
+  fs.writeFileSync(savePath, buffer);
+  return savePath;
+});
+
+// 4_read. Read Image as Base64 (Electron specific)
+ipcMain.handle("read-image-base64", async (_event, { name } = {}) => {
+  try {
+    const mediaDir = path.join(app.getPath("documents"), "Andrew_Media");
+    const cleanName = path.basename(String(name || ""));
+    if (!cleanName) return null;
+    const filePath = resolveSafeChildPath(mediaDir, cleanName);
+    if (fs.existsSync(filePath)) {
+      const buffer = fs.readFileSync(filePath);
+      return buffer.toString("base64");
+    }
+    return null;
+  } catch (err) {
+    console.error("Failed to read image as base64 in electron main process:", err);
+    return null;
+  }
+});
+
+// 4a. Save File To Disk with Dialog
+ipcMain.handle(
+  "save-file-disk",
+  async (_event, { data, name, extensions, description } = {}) => {
+    const targetWindow = BrowserWindow.getFocusedWindow() || mainWindow;
+    const dialogOpts = {
+      defaultPath: name,
+      filters: [
+        { name: description || "File", extensions: extensions || ["json"] },
+      ],
+    };
+    const { canceled, filePath } =
+      targetWindow && !targetWindow.isDestroyed()
+        ? await dialog.showSaveDialog(targetWindow, dialogOpts)
+        : await dialog.showSaveDialog(dialogOpts);
+
+    if (canceled || !filePath) return null;
+
+    fs.writeFileSync(filePath, String(data ?? ""), "utf-8");
+    return filePath;
+  }
+);
+
+// 4a-2. Save Gallery Image To Pictures / Chosen Folder (Electron Desktop)
+ipcMain.handle(
+  "save-gallery-image-desktop",
+  async (_event, { imageBase64, fileName, format } = {}) => {
+    try {
+      const targetWindow = BrowserWindow.getFocusedWindow() || mainWindow;
+      const ext = format === "jpeg" ? "jpg" : "png";
+      const cleanName = path.basename(
+        String(fileName || `andrew_work_${Date.now()}.${ext}`)
+      );
+      const defaultDir = app.getPath("pictures") || app.getPath("downloads");
+      const dialogOpts = {
+        defaultPath: path.join(defaultDir, cleanName),
+        filters: [
+          {
+            name: ext === "jpg" ? "JPEG Image" : "PNG Image",
+            extensions: [ext],
+          },
+        ],
+      };
+      const { canceled, filePath } =
+        targetWindow && !targetWindow.isDestroyed()
+          ? await dialog.showSaveDialog(targetWindow, dialogOpts)
+          : await dialog.showSaveDialog(dialogOpts);
+      if (canceled || !filePath) return { saved: false, canceled: true };
+
+      const rawBase64 = String(imageBase64 || "").replace(
+        /^data:image\/[^;]+;base64,/,
+        ""
+      );
+      const buffer = Buffer.from(rawBase64, "base64");
+      fs.writeFileSync(filePath, buffer);
+      return { saved: true, filePath };
+    } catch (err) {
+      return { saved: false, error: err?.message || "Save error" };
+    }
+  }
+);
+
+// 4b. Apply Hot Update Files
+ipcMain.handle("apply-update-files", async (_event, { files } = {}) => {
+  try {
+    const updateDir = path.join(app.getPath("userData"), "andrew_update");
+    if (fs.existsSync(updateDir)) {
+      fs.rmSync(updateDir, { recursive: true, force: true });
+    }
+    fs.mkdirSync(updateDir, { recursive: true });
+
+    for (const file of files || []) {
+      const filePath = resolveSafeChildPath(updateDir, file.path);
+      const dir = path.dirname(filePath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+
+      const buffer = Buffer.from(file.contentBase64, "base64");
+      fs.writeFileSync(filePath, buffer);
+    }
+    return true;
+  } catch (err) {
+    console.error("Failed to write hot update files in main process:", err);
+    return false;
+  }
+});
+
+// 4c. Delete Hot Update Files (Restore Factory Built-in Version)
+ipcMain.handle("delete-update-files", async () => {
+  try {
+    const updateDir = path.join(app.getPath("userData"), "andrew_update");
+    if (fs.existsSync(updateDir)) {
+      fs.rmSync(updateDir, { recursive: true, force: true });
+    }
+    return true;
+  } catch (err) {
+    console.error("Failed to delete hot update files:", err);
+    return false;
+  }
+});
+
+// 4d. Inspect Desktop OTA Status
+ipcMain.handle("get-ota-status", async () => {
+  try {
+    const updateDir = path.join(app.getPath("userData"), "andrew_update");
+    const indexPath = path.join(updateDir, "index.html");
+    const metaPath = path.join(updateDir, "andrew-ota-meta.json");
+    const hasOta = fs.existsSync(indexPath);
+    let meta = null;
+    if (hasOta && fs.existsSync(metaPath)) {
+      try {
+        meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      } catch {}
+    }
+    return { hasOta, updateDir, meta };
+  } catch {
+    return { hasOta: false, updateDir: "", meta: null };
+  }
+});
+
+// 4e. Relaunch Desktop App cleanly after OTA install or factory restore
+ipcMain.handle("relaunch-app", async () => {
+  try {
+    try {
+      app.releaseSingleInstanceLock();
+    } catch {}
+    app.relaunch();
+    app.exit(0);
+    return true;
+  } catch (err) {
+    console.error("Failed to relaunch Electron app:", err);
+    return false;
+  }
+});
+
+// 4f. Pull pending cold-start shortcut / notification event once React listeners are mounted
+ipcMain.handle("consume-pending-desktop-event", async () => {
+  const ev = pendingDesktopLaunchEvent;
+  pendingDesktopLaunchEvent = null;
+  if (ev?.channel === "electron-notification-action" && ev.payload?.actionId) {
+    showActionConfirmationToast(ev.payload.actionId, ev.payload);
+  }
+  return ev || null;
+});
+
+// 5. System Notification with Actions (Executes silently in background WITHOUT opening window)
+ipcMain.on("show-notification", (_event, { title, body, silent, actions, data } = {}) => {
+  dispatchDesktopNotification({ title, body, silent, actions, data });
+});
+
+// 6. Power Management
+ipcMain.handle("prevent-sleep", (_event, { prevent } = {}) => {
+  if (prevent) {
+    if (psbId === null) {
+      psbId = powerSaveBlocker.start("prevent-app-suspension");
+    }
+  } else if (psbId !== null) {
+    powerSaveBlocker.stop(psbId);
+    psbId = null;
+  }
+  return true;
+});
+
+// 7. Electron Bluetooth Printer Preference & Selection IPC
+ipcMain.handle("set-preferred-bluetooth-printer", (_event, { id, name, forcePicker } = {}) => {
+  btForcePickerNext = Boolean(forcePicker);
+  if (id !== undefined || name !== undefined) {
+    if (id === "" && name === "") {
+      savePreferredBluetoothPrinter("", "");
+    } else if (id || name) {
+      savePreferredBluetoothPrinter(id || "", name || "");
+    }
+  }
+  return true;
+});
+
+ipcMain.handle("get-preferred-bluetooth-printer", () => {
+  return loadPreferredBluetoothPrinter();
+});
+
+ipcMain.handle("select-electron-bluetooth-device", (_event, { deviceId } = {}) => {
+  if (pendingBtChooserTimer) {
+    clearTimeout(pendingBtChooserTimer);
+    pendingBtChooserTimer = null;
+  }
+  if (pendingBtTimeoutTimer) {
+    clearTimeout(pendingBtTimeoutTimer);
+    pendingBtTimeoutTimer = null;
+  }
+  btForcePickerNext = false;
+  btChooserVisible = false;
+  const cb = pendingBtCallback;
+  pendingBtCallback = null;
+  if (typeof cb === "function") {
+    try {
+      cb(deviceId || "");
+    } catch {}
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("electron-bluetooth-devices", { done: true, devices: [] });
+  }
+  return true;
+});
+
+// 8. Desktop Hardware & Peripheral Permissions Inspection / Activation (Wired Printers & Wired Barcode Scanners)
+ipcMain.handle("get-desktop-hardware-permissions", async () => {
+  try {
+    const wins = BrowserWindow.getAllWindows();
+    let printers = [];
+    if (wins.length > 0 && !wins[0].isDestroyed()) {
+      printers = await wins[0].webContents.getPrintersAsync().catch(() => []);
+    }
+    const defaultPrinter = printers.find((p) => p.isDefault)?.name || printers[0]?.name || "";
+    const behavior = loadDesktopBehavior();
+    const cameraStatus =
+      process.platform === "darwin" && typeof systemPreferences?.getMediaAccessStatus === "function"
+        ? systemPreferences.getMediaAccessStatus("camera")
+        : "granted";
+    return {
+      supported: true,
+      platform: process.platform,
+      printersCount: printers.length,
+      printerNames: printers.map((p) => p.name).filter(Boolean),
+      defaultPrinter,
+      usbAllowed: ALLOWED_PERMISSIONS.has("usb"),
+      serialAllowed: ALLOWED_PERMISSIONS.has("serial"),
+      hidAllowed: ALLOWED_PERMISSIONS.has("hid"),
+      bluetoothAllowed: ALLOWED_PERMISSIONS.has("bluetooth"),
+      mediaAllowed: ALLOWED_PERMISSIONS.has("media") && cameraStatus !== "denied",
+      cameraStatus,
+      wakeLockAllowed: ALLOWED_PERMISSIONS.has("screen-wake-lock"),
+      backgroundSyncAllowed:
+        ALLOWED_PERMISSIONS.has("background-sync") &&
+        ALLOWED_PERMISSIONS.has("periodic-background-sync"),
+      notificationsAllowed:
+        ALLOWED_PERMISSIONS.has("notifications") && Notification.isSupported(),
+      isOnline: electronNet.isOnline(),
+      isPackaged: app.isPackaged,
+      powerSaveBlockerActive: psbId !== null,
+      launchOnStartup: behavior.launchOnStartup,
+      minimizeToTrayOnClose: behavior.minimizeToTrayOnClose,
+      scheduledNotificationsCount: scheduledNotifications.size,
+    };
+  } catch (err) {
+    return {
+      supported: true,
+      platform: process.platform,
+      printersCount: 0,
+      printerNames: [],
+      error: err?.message || "Failed checking desktop hardware",
+    };
+  }
+});
+
+ipcMain.handle("request-desktop-hardware-permission", async (_event, { type } = {}) => {
+  try {
+    if (type === "wakelock" || type === "windows_wakelock") {
+      if (psbId === null) {
+        psbId = powerSaveBlocker.start("prevent-app-suspension");
+      }
+      return { granted: true, powerSaveBlockerActive: psbId !== null };
+    }
+    if (
+      type === "windows_printers" ||
+      type === "usb" ||
+      type === "wireless_lan_printing"
+    ) {
+      const wins = BrowserWindow.getAllWindows();
+      let printers = [];
+      if (wins.length > 0 && !wins[0].isDestroyed()) {
+        printers = await wins[0].webContents.getPrintersAsync().catch(() => []);
+      }
+      return {
+        granted: true,
+        printersCount: printers.length,
+        printerNames: printers.map((p) => p.name).filter(Boolean),
+        isOnline: electronNet.isOnline(),
+      };
+    }
+    if (
+      type === "windows_barcode_scanners" ||
+      type === "ble_scanner" ||
+      type === "usb_hid_scanner" ||
+      type === "serial_com"
+    ) {
+      return {
+        granted: true,
+        hidAllowed: ALLOWED_PERMISSIONS.has("hid"),
+        serialAllowed: ALLOWED_PERMISSIONS.has("serial"),
+        usbAllowed: ALLOWED_PERMISSIONS.has("usb"),
+        bluetoothAllowed: ALLOWED_PERMISSIONS.has("bluetooth"),
+        keyboardWedgeReady: true,
+      };
+    }
+    if (type === "windows_autostart") {
+      const behavior = saveDesktopBehavior({ launchOnStartup: true });
+      return {
+        granted: Boolean(behavior.launchOnStartup),
+        isPackaged: app.isPackaged,
+      };
+    }
+    if (type === "windows_alarms_resume" || type === "windows_background" || type === "cloud_sync") {
+      const behavior = saveDesktopBehavior({ minimizeToTrayOnClose: true });
+      restorePersistedScheduledNotifications();
+      return {
+        granted: Boolean(behavior.minimizeToTrayOnClose),
+        backgroundSyncAllowed:
+          ALLOWED_PERMISSIONS.has("background-sync") &&
+          ALLOWED_PERMISSIONS.has("periodic-background-sync"),
+        scheduledCount: scheduledNotifications.size,
+      };
+    }
+    if (type === "windows_notifications" || type === "notifications") {
+      return {
+        granted: ALLOWED_PERMISSIONS.has("notifications") && Notification.isSupported(),
+        supported: Notification.isSupported(),
+      };
+    }
+    if (type === "camera") {
+      if (process.platform === "darwin" && typeof systemPreferences?.askForMediaAccess === "function") {
+        const granted = await systemPreferences.askForMediaAccess("camera").catch(() => false);
+        return { granted: Boolean(granted), supported: true };
+      }
+      return { granted: ALLOWED_PERMISSIONS.has("media"), supported: true };
+    }
+    if (type === "microphone") {
+      if (process.platform === "darwin" && typeof systemPreferences?.askForMediaAccess === "function") {
+        const granted = await systemPreferences.askForMediaAccess("microphone").catch(() => false);
+        return { granted: Boolean(granted), supported: true };
+      }
+      return { granted: ALLOWED_PERMISSIONS.has("media"), supported: true };
+    }
+    if (type === "clipboard" || type === "media_photos" || type === "storage") {
+      return {
+        granted: true,
+        supported: true,
+      };
+    }
+    return { granted: true };
+  } catch (err) {
+    return { granted: false, error: err?.message || "Permission error" };
+  }
+});
+
+// App Lifecycle
+if (gotTheLock) {
+  app.whenReady().then(() => {
+    try {
+      if (process.defaultApp && process.argv.length >= 2) {
+        app.setAsDefaultProtocolClient("andrew-tailor", process.execPath, [
+          path.resolve(process.argv[1]),
+        ]);
+      } else {
+        app.setAsDefaultProtocolClient("andrew-tailor");
+      }
+    } catch (err) {
+      console.warn("Protocol registration notice:", err);
+    }
+
+    const behavior = loadDesktopBehavior();
+    applyLoginItemSetting(behavior.launchOnStartup);
+    setupWindowsJumpList();
+    restorePersistedScheduledNotifications();
+    // Clear WinRT OS scheduled toasts once app is running so timers don't double-fire; re-arms on quit
+    syncWinRtScheduledToasts("clear", false);
+
+    createWindow();
+
+    try {
+      globalShortcut.register("CommandOrControl+Shift+B", () => {
+        triggerWindowShortcut("barcode");
+      });
+      globalShortcut.register("CommandOrControl+Shift+E", () => {
+        triggerWindowShortcut("quick_expense");
+      });
+    } catch (err) {
+      console.warn("Global shortcut registration notice:", err);
+    }
+
+    powerMonitor.on("resume", () => {
+      restorePersistedScheduledNotifications();
+      sweepOverdueScheduledNotifications();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("system-resume");
+      }
+    });
+
+    powerMonitor.on("unlock-screen", () => {
+      restorePersistedScheduledNotifications();
+      sweepOverdueScheduledNotifications();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("system-resume");
+      }
+    });
+
+    if (!global.__andrewOverdueSweepTimer) {
+      global.__andrewOverdueSweepTimer = setInterval(() => {
+        sweepOverdueScheduledNotifications();
+      }, 60 * 1000);
+    }
+
+    powerMonitor.on("suspend", () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("system-suspend");
+      }
+    });
+
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+}
+
+app.on("will-quit", () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {}
+  try {
+    if (global.__andrewTraySyncTimer) {
+      clearInterval(global.__andrewTraySyncTimer);
+      global.__andrewTraySyncTimer = null;
+    }
+    if (global.__andrewOnlineWatchTimer) {
+      clearInterval(global.__andrewOnlineWatchTimer);
+      global.__andrewOnlineWatchTimer = null;
+    }
+    if (global.__andrewOverdueSweepTimer) {
+      clearInterval(global.__andrewOverdueSweepTimer);
+      global.__andrewOverdueSweepTimer = null;
+    }
+    if (psbId !== null) {
+      powerSaveBlocker.stop(psbId);
+      psbId = null;
+    }
+  } catch {}
+});
+
+app.on("before-quit", () => {
+  isQuitting = true;
+  savePersistedScheduledNotifications();
+  if (process.platform === "win32" && scheduledNotifications.size > 0) {
+    syncWinRtScheduledToasts("arm", true);
+  }
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});

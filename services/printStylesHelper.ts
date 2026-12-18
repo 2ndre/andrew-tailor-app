@@ -1,0 +1,1031 @@
+import JsBarcode from "jsbarcode";
+import { AppSettings } from "../types";
+import { resolveLabelDimensions } from "./printPaperSizeService";
+
+/**
+ * Resolves the effective linear barcode (CODE128) value:
+ * 1) Uses explicit `customBarcodeLinearCode` if provided by the user.
+ * 2) Otherwise inherits directly from the regular barcode (`customBarcodeQrLink` or `receiptQrLink`).
+ * 3) Falls back to labelName / emergency safe code only if all barcode settings are empty.
+ */
+export const resolveLinearBarcodePayload = (
+  settings?: Partial<AppSettings>,
+  fallbackLabelName?: string
+): string => {
+  const toAscii = (str: string) => str.replace(/[^\x20-\x7E]/g, "").trim();
+
+  const explicitLinear = toAscii(settings?.customBarcodeLinearCode || "");
+  if (explicitLinear) {
+    return explicitLinear.slice(0, 48);
+  }
+
+  const regularBarcode =
+    toAscii(settings?.customBarcodeQrLink || "") ||
+    toAscii(settings?.receiptQrLink || "");
+  if (regularBarcode) {
+    return regularBarcode.slice(0, 48);
+  }
+
+  const cleanLabel = toAscii(fallbackLabelName || "");
+  if (cleanLabel) {
+    return cleanLabel.slice(0, 24);
+  }
+
+  return "000000";
+};
+
+/**
+ * Generates a razor-sharp, scanner-ready CODE128 PNG data URL.
+ * Uses integer module width and mandatory quiet zones so laser, CCD, and camera scanners read reliably.
+ */
+export const generateLinearBarcodeDataUrl = (
+  value: string,
+  options?: {
+    height?: number;
+    barWidth?: number;
+    margin?: number;
+    displayValue?: boolean;
+    fontSize?: number;
+    textMargin?: number;
+  }
+): string => {
+  const clean = (value || "").replace(/[^\x20-\x7E]/g, "").trim() || "000000";
+  const canvas = document.createElement("canvas");
+  const cfg = {
+    format: "CODE128",
+    width: options?.barWidth ?? 2,
+    height: options?.height ?? 52,
+    margin: options?.margin ?? 12,
+    displayValue: options?.displayValue ?? false,
+    fontOptions: "bold",
+    font: "monospace",
+    fontSize: options?.fontSize ?? 13,
+    textMargin: options?.textMargin ?? 3,
+    background: "#ffffff",
+    lineColor: "#000000",
+  };
+  try {
+    JsBarcode(canvas, clean, cfg);
+  } catch {
+    try {
+      JsBarcode(canvas, "000000", cfg);
+    } catch {
+      return "";
+    }
+  }
+  return canvas.toDataURL("image/png");
+};
+
+/**
+ * Returns the Google Fonts `<link>` tag to embed all supported Arabic and English fonts.
+ */
+export const getPrintFontsLink = (): string => {
+  return `<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&family=Almarai:wght@400;700;800&family=Amiri:wght@400;700&family=Cairo:wght@400;500;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet">`;
+};
+
+/**
+ * Maps font key to actual CSS font-family string.
+ */
+export const resolveFontFamily = (key?: string): string => {
+  switch (key) {
+    case "tahoma":
+      return "Tahoma, 'Cairo', 'Tajawal', 'Noto Sans Arabic', 'Segoe UI', Arial, sans-serif";
+    case "tajawal":
+      return "'Tajawal', 'Cairo', 'Almarai', 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif";
+    case "almarai":
+      return "'Almarai', 'Cairo', 'Tajawal', 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif";
+    case "alexandria":
+      return "'Alexandria', 'Cairo', 'Tajawal', 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif";
+    case "amiri":
+      return "'Amiri', 'Cairo', 'Tajawal', 'Noto Sans Arabic', serif";
+    case "arial":
+      return "Arial, 'Cairo', 'Tajawal', 'Noto Sans Arabic', 'Segoe UI', sans-serif";
+    case "monospace":
+    case "courier":
+    case "cairo":
+    default:
+      return "'Cairo', 'Almarai', 'Tajawal', 'Noto Sans Arabic', Tahoma, 'Segoe UI', Arial, sans-serif";
+  }
+};
+
+/**
+ * Resolves font weight number from key.
+ */
+export const resolveFontWeight = (key?: string): number => {
+  switch (key) {
+    case "normal":
+      return 500;
+    case "bold":
+      return 700;
+    case "bolder":
+    case "black":
+      return 900;
+    default:
+      return 700;
+  }
+};
+
+/**
+ * Generates dynamic CSS rules for Barcode Labels (50x30, 40x25, 38x25, roll_50, 58mm, 80mm, A4, A5, Custom).
+ */
+export const getBarcodeDynamicCss = (
+  settings?: Partial<AppSettings>,
+  paperSize: string = "50x30",
+  options?: { customW?: string; customH?: string; isMultiLabel?: boolean; marginTopOverride?: number; marginBottomOverride?: number }
+): string => {
+  const fontFamily = resolveFontFamily(settings?.barcodeFontFamily);
+  const fontWeight = resolveFontWeight(settings?.barcodeFontWeight);
+  const dims = resolveLabelDimensions(
+    paperSize,
+    options?.customW || "50",
+    options?.customH || "30",
+    settings,
+    options?.marginTopOverride,
+    options?.marginBottomOverride
+  );
+
+  const elemWidthScale =
+    typeof settings?.barcodeElementWidthScale === "number"
+      ? Math.max(0.7, Math.min(1.5, settings.barcodeElementWidthScale))
+      : 1.0;
+
+  let borderStyle = "none";
+  switch (settings?.barcodeBorderThickness) {
+    case "thin":
+      borderStyle = "1px solid #000000";
+      break;
+    case "medium":
+      borderStyle = "1.5px solid #000000";
+      break;
+    case "thick":
+      borderStyle = "2.5px solid #000000";
+      break;
+    case "dashed":
+      borderStyle = "1px dashed #000000";
+      break;
+    case "none":
+    default:
+      borderStyle = "none";
+      break;
+  }
+
+  const contrastFilter =
+    settings?.barcodeGraphicsContrast === "ultra_sharp"
+      ? "contrast(140%)"
+      : settings?.barcodeGraphicsContrast === "high_black"
+      ? "contrast(115%)"
+      : "none";
+
+  const isDieCutLabel = !dims.isContinuousRoll && !dims.isSheet;
+  const pageSizeRule = dims.isSheet
+    ? `size: ${dims.widthMm}mm ${dims.heightMm}mm;`
+    : `size: ${dims.widthMm}mm ${dims.labelHeightMm}mm;`;
+
+  const labelFlowCss = dims.isContinuousRoll
+    ? `
+      @media screen {
+        html:not([data-capture-mode="true"]) .label-card:not(:last-child) {
+          border-bottom: 1px dashed #94a3b8 !important;
+          margin-bottom: 1.5mm !important;
+        }
+        html[data-capture-mode="true"] .label-card {
+          border-bottom: none !important;
+          margin-bottom: 0mm !important;
+        }
+      }
+      @media print {
+        .label-card {
+          border-bottom: none !important;
+          margin-bottom: 0mm !important;
+        }
+        .label-card:not(:last-child) {
+          page-break-after: always !important;
+          break-after: page !important;
+        }
+        .label-card:last-child {
+          page-break-after: auto !important;
+          break-after: auto !important;
+        }
+      }
+    `
+    : dims.isSheet
+    ? `
+      .label-card {
+        border: 1px dashed #cbd5e1 !important;
+        margin: 0 !important;
+        page-break-after: auto !important;
+        break-after: auto !important;
+      }
+    `
+    : `
+      .label-card:not(:last-child) {
+        page-break-after: always !important;
+        break-after: page !important;
+      }
+      .label-card:last-child {
+        page-break-after: auto !important;
+        break-after: auto !important;
+      }
+    `;
+
+  return `
+    @page {
+      ${pageSizeRule}
+      margin: 0mm !important;
+    }
+    * {
+      box-sizing: border-box !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+      margin: 0;
+      padding: 0;
+      line-height: 1.2 !important;
+    }
+    html, body {
+      width: ${dims.widthMm}mm !important;
+      max-width: ${dims.widthMm}mm !important;
+      height: auto !important;
+      min-height: ${dims.labelHeightMm}mm !important;
+      max-height: none !important;
+      margin: 0 !important;
+      padding: ${dims.isSheet ? "6mm" : "0"} !important;
+      overflow: visible !important;
+      background: #ffffff !important;
+      font-family: ${fontFamily} !important;
+      direction: rtl !important;
+      -webkit-text-size-adjust: 100% !important;
+    }
+    body {
+      display: flex !important;
+      flex-direction: ${dims.isSheet ? "row" : "column"} !important;
+      ${dims.isSheet ? "flex-wrap: wrap !important; gap: 3mm !important; align-content: flex-start !important;" : ""}
+      align-items: ${dims.isSheet ? "flex-start" : "center"} !important;
+      justify-content: flex-start !important;
+      box-sizing: border-box !important;
+      background: #ffffff !important;
+      overflow: visible !important;
+    }
+
+    /* Base Label Card with Exact Calculated Dimensions */
+    .barcode-printing-container, .label-card, .label-container, .label-layout {
+      width: ${dims.printableWidthMm}mm !important;
+      height: ${dims.labelHeightMm}mm !important;
+      max-width: ${dims.printableWidthMm}mm !important;
+      max-height: ${dims.labelHeightMm}mm !important;
+      min-height: ${dims.labelHeightMm}mm !important;
+      box-sizing: border-box !important;
+      padding-top: ${dims.padTopMm}mm !important;
+      padding-left: ${dims.padXmm}mm !important;
+      padding-right: ${dims.padXmm}mm !important;
+      padding-bottom: max(5px, ${dims.padBottomMm}mm) !important;
+      margin: 0 !important;
+      background: #ffffff !important;
+      border: ${borderStyle} !important;
+      overflow: visible !important;
+      position: relative !important;
+      display: flex !important;
+      flex-direction: column !important;
+      justify-content: space-between !important;
+      align-items: stretch !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      flex-shrink: 0 !important;
+    }
+
+    ${labelFlowCss}
+
+    .barcode-printing-container img,
+    .barcode-printing-container .app-logo-footer,
+    .barcode-printing-container .qr-img,
+    .barcode-printing-container .linear-barcode-img {
+      max-width: 100% !important;
+      object-fit: contain !important;
+    }
+    .barcode-printing-container .logo-wrap img {
+      object-fit: contain !important;
+    }
+    .barcode-printing-container .qr-img-box img {
+      aspect-ratio: 1/1 !important;
+      object-fit: contain !important;
+    }
+
+    /* === 1. QR Code Layout (Right Info, Left QR Code) === */
+    .label-card.qr-layout, .qr-layout {
+      flex-direction: row !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 1.5mm !important;
+    }
+    .data-side, .qr-info {
+      flex: 1 1 auto !important;
+      min-width: 0 !important;
+      height: 100% !important;
+      display: flex !important;
+      flex-direction: column !important;
+      justify-content: center !important;
+      align-items: flex-start !important;
+      gap: 0.6mm !important;
+      text-align: right !important;
+      overflow: visible !important;
+    }
+    .field-value, .qr-name, .name-text {
+      font-family: ${fontFamily} !important;
+      font-size: ${dims.namePt}pt !important;
+      font-weight: ${Math.max(800, fontWeight)} !important;
+      color: #000000 !important;
+      line-height: 1.3 !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      text-align: right !important;
+      direction: rtl !important;
+      width: 100% !important;
+      display: block !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+      text-rendering: geometricPrecision !important;
+    }
+    .amount-value, .qr-price, .price-text {
+      font-family: ${fontFamily} !important;
+      font-size: ${dims.pricePt}pt !important;
+      font-weight: 900 !important;
+      color: #000000 !important;
+      line-height: 1.28 !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      text-align: right !important;
+      direction: rtl !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+      width: 100% !important;
+      text-rendering: geometricPrecision !important;
+    }
+    .notes-value {
+      font-family: ${fontFamily} !important;
+      font-size: ${dims.notesPt}pt !important;
+      font-weight: 800 !important;
+      color: #000000 !important;
+      line-height: 1.28 !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      text-align: right !important;
+      direction: rtl !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+      width: 100% !important;
+    }
+
+    /* Fixed QR Code on the Left */
+    .barcode-side, .qr-img-box {
+      flex: 0 0 ${dims.qrSizeMm}mm !important;
+      width: ${dims.qrSizeMm}mm !important;
+      height: ${dims.qrSizeMm}mm !important;
+      max-width: ${dims.qrSizeMm}mm !important;
+      max-height: ${dims.qrSizeMm}mm !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      background: #ffffff !important;
+      overflow: visible !important;
+    }
+    .qr-img, .qr-img-box img {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: contain !important;
+      aspect-ratio: 1/1 !important;
+      filter: ${contrastFilter} !important;
+    }
+
+    /* === 2. Linear Barcode Layout (Vertical Stacking) === */
+    .label-card.linear-layout, .linear-layout {
+      flex-direction: column !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 0.4mm !important;
+    }
+    .linear-text-top {
+      width: 100% !important;
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 0.3mm !important;
+      text-align: center !important;
+      overflow: visible !important;
+      flex-shrink: 0 !important;
+    }
+    .linear-layout .field-value {
+      text-align: center !important;
+      font-size: ${dims.namePt}pt !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+    }
+    .linear-layout .amount-value {
+      text-align: center !important;
+      font-size: ${dims.pricePt}pt !important;
+    }
+    .linear-meta {
+      display: flex !important;
+      justify-content: space-between !important;
+      align-items: center !important;
+      width: 100% !important;
+      font-size: ${dims.metaPt}pt !important;
+      font-weight: 800 !important;
+      color: #000000 !important;
+      overflow: visible !important;
+      white-space: nowrap !important;
+      gap: 2mm !important;
+    }
+
+    /* Dynamic Linear Barcode Wrap (preserves quiet zones & crisp bar ratios) */
+    .barcode-wrap {
+      width: 100% !important;
+      max-width: ${dims.barcodeWidthMm}mm !important;
+      flex: 1 1 auto !important;
+      min-height: 5mm !important;
+      height: auto !important;
+      max-height: ${dims.barcodeHeightMm}mm !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      overflow: visible !important;
+      background: #ffffff !important;
+      padding-bottom: 3px !important;
+      margin: 0 auto !important;
+    }
+    .barcode-wrap img, .linear-barcode-img {
+      width: auto !important;
+      max-width: ${Math.min(98, Math.round(78 + (elemWidthScale - 0.7) * 25))}% !important;
+      height: auto !important;
+      max-height: ${dims.barcodeHeightMm}mm !important;
+      aspect-ratio: auto !important;
+      object-fit: contain !important;
+      image-rendering: -webkit-optimize-contrast !important;
+      image-rendering: crisp-edges !important;
+      image-rendering: pixelated !important;
+      background: #ffffff !important;
+      filter: contrast(160%) !important;
+    }
+    .code-text {
+      font-family: monospace, 'Courier New', Courier, sans-serif !important;
+      font-size: ${dims.codePt}pt !important;
+      font-weight: 800 !important;
+      color: #000000 !important;
+      direction: ltr !important;
+      text-align: center !important;
+      width: 100% !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+      white-space: nowrap !important;
+      flex-shrink: 0 !important;
+      line-height: 1.2 !important;
+    }
+
+    /* === 3. Custom Linear Layout === */
+    .label-card.custom-linear-layout, .custom-linear-layout {
+      flex-direction: column !important;
+      justify-content: space-between !important;
+      align-items: stretch !important;
+      gap: 0.4mm !important;
+    }
+    .custom-linear-top {
+      display: flex !important;
+      flex-direction: row !important;
+      justify-content: space-between !important;
+      align-items: center !important;
+      width: 100% !important;
+      overflow: visible !important;
+      gap: 1.5mm !important;
+      flex-shrink: 0 !important;
+    }
+    .custom-linear-info-right {
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: flex-start !important;
+      justify-content: center !important;
+      text-align: right !important;
+      flex: 1 1 auto !important;
+      min-width: 0 !important;
+      overflow: visible !important;
+      gap: 0.4mm !important;
+    }
+    .custom-linear-info-right .field-value {
+      font-family: ${fontFamily} !important;
+      font-size: ${dims.namePt}pt !important;
+      font-weight: ${fontWeight} !important;
+      color: #000000 !important;
+      text-align: right !important;
+      direction: rtl !important;
+      width: 100% !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+    }
+    .custom-linear-info-right .amount-value {
+      font-family: ${fontFamily} !important;
+      font-size: ${dims.pricePt}pt !important;
+      font-weight: 900 !important;
+      color: #000000 !important;
+      text-align: right !important;
+      direction: rtl !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+      width: 100% !important;
+    }
+    .custom-linear-logo-left {
+      flex: 0 0 ${dims.logoSizeMm}mm !important;
+      width: ${dims.logoSizeMm}mm !important;
+      height: ${dims.logoSizeMm}mm !important;
+      max-width: ${dims.logoSizeMm}mm !important;
+      max-height: ${dims.logoSizeMm}mm !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      overflow: visible !important;
+      background: transparent !important;
+    }
+    .custom-linear-logo-left img {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: contain !important;
+      background: transparent !important;
+      opacity: 1 !important;
+    }
+    .custom-linear-barcode-mid {
+      width: 100% !important;
+      max-width: ${dims.barcodeWidthMm}mm !important;
+      flex: 1 1 auto !important;
+      min-height: 5mm !important;
+      height: auto !important;
+      max-height: ${Math.max(5.5, dims.barcodeHeightMm * 0.85).toFixed(2)}mm !important;
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: center !important;
+      justify-content: center !important;
+      overflow: visible !important;
+      background: #ffffff !important;
+      padding-bottom: 2px !important;
+      margin: 0 auto !important;
+    }
+    .custom-linear-barcode-mid img, .custom-linear-barcode-mid .linear-barcode-img {
+      width: auto !important;
+      max-width: ${Math.min(96, Math.round(78 + (elemWidthScale - 0.7) * 22))}% !important;
+      height: auto !important;
+      max-height: ${Math.max(5.5, dims.barcodeHeightMm * 0.85).toFixed(2)}mm !important;
+      object-fit: contain !important;
+      aspect-ratio: auto !important;
+      image-rendering: -webkit-optimize-contrast !important;
+      image-rendering: crisp-edges !important;
+      image-rendering: pixelated !important;
+      background: #ffffff !important;
+      filter: contrast(160%) !important;
+    }
+    .custom-linear-notes-bottom {
+      width: 100% !important;
+      text-align: center !important;
+      overflow: visible !important;
+      flex-shrink: 0 !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+    }
+    .custom-linear-notes-bottom .notes-value {
+      font-family: ${fontFamily} !important;
+      font-size: ${dims.notesPt}pt !important;
+      font-weight: 700 !important;
+      color: #000000 !important;
+      text-align: center !important;
+      direction: rtl !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+      overflow: visible !important;
+      text-overflow: clip !important;
+      width: 100% !important;
+    }
+
+    .logo-wrap {
+      width: ${dims.logoSizeMm}mm !important;
+      height: ${dims.logoSizeMm}mm !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      overflow: visible !important;
+      background: transparent !important;
+    }
+    .app-logo-footer, .logo-wrap img, .custom-linear-logo-left img {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: contain !important;
+      opacity: 1 !important;
+      background: transparent !important;
+    }
+
+    @media print {
+      html, body {
+        margin: 0mm !important;
+        padding: ${dims.isSheet ? "6mm" : "0mm"} !important;
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+      }
+      .label-card, .label-container, .label-layout,
+      .field-value, .amount-value, .notes-value, .code-text, .linear-meta,
+      p, span, div {
+        overflow: visible !important;
+        text-overflow: clip !important;
+      }
+      .label-card, .label-container, .label-layout {
+        ${isDieCutLabel ? "margin-bottom: 0mm !important;" : ""}
+      }
+    }
+  `;
+};
+
+
+/**
+ * Generates dynamic CSS rules for Thermal Invoices (80mm & 58mm).
+ */
+export const getThermalDynamicCss = (settings?: Partial<AppSettings>): string => {
+  const fontFamily = resolveFontFamily(settings?.thermalFontFamily);
+  const fontWeight = resolveFontWeight(settings?.thermalFontWeight);
+  
+  // Paper Trim Engine Settings
+  const trimHeaderFooter = settings?.rawbtPaperTrimHeaderFooter !== false;
+  const trimOuterBorder = settings?.rawbtPaperTrimOuterBorder === true;
+  const trimBetweenPages = settings?.rawbtPaperTrimBetweenPages !== false;
+
+  const sideMargins = trimOuterBorder ? "0mm" : (settings?.thermalSideMargins || "2mm");
+
+  let baseFontSize = "13px";
+  let titleFontSize = "16px";
+  let smallFontSize = "11px";
+  switch (settings?.thermalFontSize) {
+    case "compact":
+      baseFontSize = "11px";
+      titleFontSize = "14px";
+      smallFontSize = "9.5px";
+      break;
+    case "large":
+      baseFontSize = "15px";
+      titleFontSize = "18px";
+      smallFontSize = "12px";
+      break;
+    case "xlarge":
+      baseFontSize = "17px";
+      titleFontSize = "21px";
+      smallFontSize = "13.5px";
+      break;
+    case "standard":
+    default:
+      baseFontSize = "13px";
+      titleFontSize = "16px";
+      smallFontSize = "11px";
+      break;
+  }
+
+  let dividerCss = "border-top: 1.5px dashed #000000;";
+  switch (settings?.thermalDividerThickness) {
+    case "1px_solid":
+      dividerCss = "border-top: 1px solid #000000;";
+      break;
+    case "1px_dashed":
+      dividerCss = "border-top: 1px dashed #000000;";
+      break;
+    case "2px_solid":
+      dividerCss = "border-top: 2px solid #000000;";
+      break;
+    case "2px_dashed":
+      dividerCss = "border-top: 2px dashed #000000;";
+      break;
+    case "3px_solid":
+      dividerCss = "border-top: 3px solid #000000;";
+      break;
+    default:
+      dividerCss = "border-top: 1.5px dashed #000000;";
+      break;
+  }
+
+  const logoFilter =
+    settings?.thermalLogoContrast === "high_contrast"
+      ? "contrast(130%)"
+      : settings?.thermalLogoContrast === "grayscale"
+      ? "grayscale(100%) contrast(110%)"
+      : "none";
+
+  const rawFeedMargin =
+    typeof settings?.escposFeedMargin === "number"
+      ? settings.escposFeedMargin
+      : 3;
+  const thermalFeedMargin = trimHeaderFooter ? Math.min(rawFeedMargin, 2) : rawFeedMargin;
+
+  const dividerMargin = trimHeaderFooter ? "margin: 3px 0 !important;" : "margin: 5px 0;";
+  const rowMargin = trimHeaderFooter ? "margin-top: 1.5px !important; margin-bottom: 1.5px !important;" : "margin-top: 2px; margin-bottom: 2px;";
+  const headerMargin = "margin-top: 0mm !important; margin-bottom: 2px !important; padding-top: 0mm !important;";
+  const qrMargin = trimHeaderFooter ? "margin: 2px 0 2px 0 !important;" : "margin: 4px 0 3px 0;";
+  const footerMargin = trimHeaderFooter ? "margin-top: 2px !important; margin-bottom: 0mm !important; padding-bottom: 0mm !important;" : "margin-top: 4px; margin-bottom: 2px;";
+
+  return `
+    @page {
+      size: auto;
+      margin: 0 !important;
+      margin-top: 0mm !important;
+      margin-bottom: 0mm !important;
+    }
+    @media print {
+      @page {
+        size: auto;
+        margin: 0 !important;
+        margin-top: 0mm !important;
+        margin-bottom: 0mm !important;
+      }
+    }
+    * {
+      box-sizing: border-box !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+      line-height: 1.35 !important;
+    }
+    html, body {
+      width: 100%;
+      margin: 0 !important;
+      padding: 0 !important;
+      top: 0 !important;
+      background: #ffffff;
+      font-family: ${fontFamily};
+      font-size: ${baseFontSize};
+      font-weight: ${fontWeight};
+      color: #000000;
+      direction: rtl;
+      overflow: visible !important;
+      vertical-align: top !important;
+      line-height: 1.35 !important;
+    }
+    body {
+      margin-top: 0 !important;
+      padding-top: 0 !important;
+      padding-left: ${sideMargins};
+      padding-right: ${sideMargins};
+      overflow: visible !important;
+    }
+    .receipt-container, .container, .print-page, .thermal-receipt {
+      width: 100%;
+      max-width: 100%;
+      margin-top: 0 !important;
+      padding-top: 0 !important;
+      padding-left: ${sideMargins} !important;
+      padding-right: ${sideMargins} !important;
+      overflow: visible !important;
+    }
+    .header {
+      display: flex;
+      flex-direction: row;
+      justify-content: space-between;
+      align-items: center;
+      ${headerMargin}
+    }
+    .shop-title {
+      font-size: ${titleFontSize};
+      font-weight: 900;
+      margin: 0;
+      padding: 0 !important;
+      line-height: 1.3 !important;
+    }
+    .shop-info {
+      font-size: ${smallFontSize};
+      line-height: 1.3 !important;
+      padding: 0 !important;
+      margin-bottom: 2px;
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      object-fit: contain;
+      filter: ${logoFilter};
+      -webkit-filter: ${logoFilter};
+      background: transparent !important;
+    }
+    .divider, hr {
+      border: none;
+      ${dividerCss}
+      ${dividerMargin}
+      width: 100%;
+    }
+    .row, .t-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      ${rowMargin}
+      padding-top: 0 !important;
+      padding-bottom: 0 !important;
+      font-size: ${baseFontSize};
+      word-break: break-word;
+      line-height: 1.3 !important;
+    }
+    .t-row.bold, .total-row {
+      font-weight: 900;
+      font-size: calc(${baseFontSize} * 1.15);
+      padding-top: 0 !important;
+      padding-bottom: 2px !important;
+      line-height: 1.35 !important;
+    }
+    .qr-container {
+      text-align: center;
+      ${qrMargin}
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-container img {
+      width: 110px;
+      height: 110px;
+      object-fit: contain;
+    }
+    .footer-text {
+      text-align: center;
+      font-size: ${smallFontSize};
+      ${footerMargin}
+      padding-top: 0 !important;
+      font-weight: bold;
+      line-height: 1.3 !important;
+    }
+
+    ${trimBetweenPages ? `.page-break, .receipt-page-break { page-break-after: always !important; break-after: page !important; }` : ``}
+
+    @media print {
+      body {
+        margin-bottom: ${thermalFeedMargin}mm !important;
+        padding-bottom: 0 !important;
+        overflow: visible !important;
+      }
+      .receipt-container, .container, .print-page, .invoice-box, .thermal-receipt {
+        margin-bottom: ${thermalFeedMargin}mm !important;
+        padding-bottom: 0 !important;
+        overflow: visible !important;
+      }
+      p, span, td, th, div, h1, h2, h3, h4, h5, h6, .row, .t-row, .total-row, .shop-title, .shop-info, .footer-text {
+        overflow: visible !important;
+        text-overflow: clip !important;
+      }
+    }
+  `;
+};
+
+/**
+ * Generates dynamic CSS rules for A4 & A5 Standard Invoices & Reports.
+ */
+export const getA4A5DynamicCss = (settings?: Partial<AppSettings>): string => {
+  const fontFamily = resolveFontFamily(settings?.a4a5FontFamily);
+  const fontWeight = resolveFontWeight(settings?.a4a5FontWeight);
+  const sideMargins = settings?.a4a5SideMargins || "10mm";
+
+  let baseFontSize = "13px";
+  let titleFontSize = "22px";
+  switch (settings?.a4a5FontSize) {
+    case "small":
+      baseFontSize = "11.5px";
+      titleFontSize = "19px";
+      break;
+    case "large":
+      baseFontSize = "15px";
+      titleFontSize = "25px";
+      break;
+    case "xlarge":
+      baseFontSize = "17px";
+      titleFontSize = "28px";
+      break;
+    case "medium":
+    default:
+      baseFontSize = "13px";
+      titleFontSize = "22px";
+      break;
+  }
+
+  let tableBorderCss = "border: 1.5px solid #000000;";
+  let cellBorderCss = "border: 1px solid #000000;";
+  switch (settings?.a4a5BorderThickness) {
+    case "thin_1px":
+      tableBorderCss = "border: 1.5px solid #000000;";
+      cellBorderCss = "border: 1px solid #000000;";
+      break;
+    case "medium_2px":
+      tableBorderCss = "border: 2px solid #000000;";
+      cellBorderCss = "border: 1.5px solid #000000;";
+      break;
+    case "thick_3px":
+      tableBorderCss = "border: 3px solid #000000;";
+      cellBorderCss = "border: 2px solid #000000;";
+      break;
+    case "borderless":
+      tableBorderCss = "border: none;";
+      cellBorderCss = "border-bottom: 1.5px solid #000000;";
+      break;
+  }
+
+  const orientation = settings?.documentOrientation === "landscape" ? "landscape" : "portrait";
+  const docPaper = settings?.defaultDocumentPaperSize || "A4";
+  const pageSizeDirective =
+    docPaper === "A4" || docPaper === "A5"
+      ? `size: ${docPaper} ${orientation};`
+      : `size: auto ${orientation};`;
+  const colorFilterCss =
+    settings?.documentColorMode === "grayscale" ? "filter: grayscale(100%);" : "";
+
+  return `
+    * {
+      box-sizing: border-box !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+      line-height: 1.35 !important;
+    }
+    @page {
+      ${pageSizeDirective}
+      margin: ${sideMargins};
+    }
+    html, body {
+      width: 100%;
+      height: auto !important;
+      min-height: 0 !important;
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      font-family: ${fontFamily};
+      font-size: ${baseFontSize};
+      font-weight: ${fontWeight};
+      color: #0f172a;
+      direction: rtl;
+      line-height: 1.35 !important;
+      overflow: visible !important;
+      ${colorFilterCss}
+    }
+    body {
+      padding: ${sideMargins};
+    }
+    .doc-container, .doc-header, .doc-title, th, td, p, span, div, h1, h2, h3, h4, h5, h6 {
+      overflow: visible !important;
+      text-overflow: clip !important;
+    }
+    .doc-container {
+      width: 100%;
+      max-width: 100%;
+      margin: 0 auto;
+    }
+    .doc-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+    .doc-title {
+      font-size: ${titleFontSize};
+      font-weight: 900;
+      margin: 0;
+      padding: 0;
+      color: #0f172a;
+      line-height: 1.2 !important;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      ${tableBorderCss}
+    }
+    th, td {
+      padding: 8px 10px;
+      text-align: right;
+      ${cellBorderCss}
+      line-height: 1.3 !important;
+      vertical-align: middle !important;
+    }
+    th {
+      background-color: #f8fafc;
+      font-weight: 900;
+      color: #1e293b;
+    }
+    .stamp-box {
+      width: 150px;
+      height: 80px;
+      border: 1.5px dashed #64748b;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      color: #64748b;
+      font-weight: bold;
+      margin-top: 16px;
+    }
+  `;
+};

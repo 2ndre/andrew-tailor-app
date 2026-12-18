@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="google-site-verification" content="dXaRRckqq3Q47uzP7R8B_ZTFQxusMLqvP9s2gh-ZTQs" />
+    <meta name="google-site-verification" content="google2ee4403131bac1ab" />
+    <meta name="google-site-verification" content="2ee4403131bac1ab" />
+    <title>أندرو — سياسة الخصوصية وأمان البيانات | Andrew Privacy Policy</title>
+    <meta name="description" content="سياسة الخصوصية الرسمية لتطبيق أندرو (Andrew v3.2.3) لإدارة مشاغل الخياطة عبر الويب والأندرويد والآيفون وويندوز، وتفاصيل استخدام بيانات Google API والإشعارات والتحديثات السحابية.">
+    <meta property="og:title" content="أندرو — سياسة الخصوصية وأمان البيانات | Andrew Privacy Policy" />
+    <meta property="og:description" content="الوثيقة الرسمية لسياسة الخصوصية وحماية البيانات المحلية والسحابية لتطبيق أندرو (Andrew) المتوافق مع سياسة Google API Limited Use." />
+    <meta property="og:site_name" content="أندرو · Andrew" />
+    <meta property="og:type" content="website" />
+    <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg: #f8fafc;
+            --surface: #ffffff;
+            --surface-alt: #f1f5f9;
+            --border: #e2e8f0;
+            --text: #0f172a;
+            --text-muted: #475569;
+            --text-subtle: #64748b;
+            --amber: #f59e0b;
+            --amber-dark: #b45309;
+            --amber-soft: #fffbeb;
+            --amber-border: #fde68a;
+            --hero-bg: #0f172a;
+            --hero-border: #1e293b;
+        }
+        *, *::before, *::after { box-sizing: border-box; }
+        html { scroll-behavior: smooth; }
+        body {
+            margin: 0;
+            background-color: var(--bg);
+            color: var(--text);
+            font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+            line-height: 1.72;
+            -webkit-font-smoothing: antialiased;
+        }
+        .en-section {
+            font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+            direction: ltr;
+            text-align: left;
+        }
+        .ar-section {
+            direction: rtl;
+            text-align: right;
+        }
+        .container {
+            max-width: 980px;
+            margin: 0 auto;
+            padding: 28px 16px 56px;
+        }
+        .topbar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            padding-bottom: 18px;
+            margin-bottom: 24px;
+            border-bottom: 1px solid var(--border);
+        }
+        .brand {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 1.3rem;
+            font-weight: 900;
+            color: var(--text);
+            text-decoration: none;
+            white-space: nowrap;
+        }
+        .brand img {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            object-fit: contain;
+            background: #0f172a;
+            padding: 4px;
+        }
+        .nav-links {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.85rem;
+            font-weight: 700;
+        }
+        .nav-links a {
+            color: var(--text-muted);
+            text-decoration: none;
+            padding: 6px 12px;
+            border-radius: 10px;
+            transition: background-color 0.15s ease, color 0.15s ease;
+            white-space: nowrap;
+        }
+        .nav-links a:hover {
+            background: var(--surface-alt);
+            color: var(--amber-dark);
+        }
+        .nav-links a.active {
+            background: #fef3c7;
+            color: var(--amber-dark);
+        }
+        .hero {
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+            color: #f8fafc;
+            border-radius: 24px;
+            padding: 32px 28px;
+            margin-bottom: 28px;
+            border: 1px solid var(--hero-border);
+            box-shadow: 0 18px 36px -18px rgba(15, 23, 42, 0.35);
+        }
+        .hero-meta {
+            display: inline-flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.78rem;
+            color: #fbbf24;
+            font-weight: 700;
+            margin-bottom: 10px;
+        }
+        .hero h1 {
+            margin: 0 0 8px;
+            font-size: clamp(1.5rem, 3.2vw, 2.2rem);
+            font-weight: 900;
+            color: #ffffff;
+            line-height: 1.3;
+        }
+        .hero-sub {
+            margin: 0 0 12px;
+            font-size: 0.98rem;
+            color: #e2e8f0;
+            font-weight: 600;
+        }
+        .hero-desc {
+            color: #cbd5e1;
+            font-size: 0.92rem;
+            margin: 0;
+            max-width: 780px;
+        }
+        .hero-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 20px;
+        }
+        .btn-primary {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: #f59e0b;
+            color: #0f172a;
+            padding: 9px 18px;
+            border-radius: 12px;
+            font-weight: 800;
+            font-size: 0.85rem;
+            text-decoration: none;
+        }
+        .btn-secondary {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(255, 255, 255, 0.08);
+            color: #f8fafc;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            padding: 9px 18px;
+            border-radius: 12px;
+            font-weight: 700;
+            font-size: 0.85rem;
+            text-decoration: none;
+        }
+        .btn-primary:hover { background: #fbbf24; }
+        .btn-secondary:hover { background: rgba(255, 255, 255, 0.14); }
+        .summary-strip {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 12px;
+            margin-bottom: 28px;
+        }
+        .summary-box {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 16px 18px;
+        }
+        .summary-box strong {
+            display: block;
+            font-size: 0.9rem;
+            color: var(--text);
+            margin-bottom: 4px;
+        }
+        .summary-box span {
+            display: block;
+            font-size: 0.8rem;
+            color: var(--text-subtle);
+            line-height: 1.55;
+        }
+        .doc-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 24px;
+            padding: 30px 28px;
+            margin-bottom: 28px;
+            box-shadow: 0 8px 24px -16px rgba(15, 23, 42, 0.12);
+        }
+        .doc-header {
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 16px;
+            margin-bottom: 24px;
+        }
+        .doc-kicker {
+            font-size: 0.78rem;
+            font-weight: 800;
+            color: var(--amber-dark);
+            margin-bottom: 4px;
+        }
+        .doc-title {
+            margin: 0;
+            font-size: 1.45rem;
+            font-weight: 900;
+            color: var(--text);
+        }
+        section {
+            margin-bottom: 26px;
+            padding-bottom: 22px;
+            border-bottom: 1px solid #f1f5f9;
+        }
+        section:last-child {
+            margin-bottom: 0;
+            padding-bottom: 0;
+            border-bottom: none;
+        }
+        h3 {
+            margin: 0 0 10px;
+            font-size: 1.08rem;
+            font-weight: 800;
+            color: var(--text);
+        }
+        p {
+            margin: 0 0 10px;
+            font-size: 0.92rem;
+            color: #334155;
+        }
+        ul {
+            margin: 6px 0 10px;
+            padding-inline-start: 22px;
+            color: #334155;
+            font-size: 0.9rem;
+        }
+        li { margin-bottom: 7px; }
+        .callout {
+            background: var(--amber-soft);
+            border: 1px solid var(--amber-border);
+            border-radius: 16px;
+            padding: 18px 20px;
+            margin-top: 8px;
+        }
+        .quote-box {
+            background: #ffffff;
+            border: 1px solid #fcd34d;
+            border-radius: 12px;
+            padding: 14px 16px;
+            font-weight: 700;
+            color: var(--text);
+            margin-bottom: 12px;
+        }
+        .scope-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 12px;
+            margin-top: 10px;
+        }
+        .scope-item {
+            background: #f8fafc;
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 15px 17px;
+        }
+        .scope-head {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+        code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            background: #e2e8f0;
+            color: #0f172a;
+            padding: 2px 7px;
+            border-radius: 6px;
+            font-size: 0.8rem;
+            word-break: break-word;
+        }
+        a.inline-link {
+            color: var(--amber-dark);
+            font-weight: 700;
+            text-decoration: underline;
+            word-break: break-word;
+        }
+        .footer {
+            text-align: center;
+            font-size: 0.82rem;
+            color: var(--text-subtle);
+            padding-top: 20px;
+            border-top: 1px solid var(--border);
+        }
+        .footer nav {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 16px;
+            margin-bottom: 10px;
+            font-weight: 700;
+        }
+        .footer nav a {
+            color: #334155;
+            text-decoration: none;
+        }
+        .footer nav a:hover {
+            color: var(--amber-dark);
+            text-decoration: underline;
+        }
+        @media (max-width: 640px) {
+            .hero, .doc-card { padding: 22px 18px; border-radius: 18px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header class="topbar">
+            <a href="/" class="brand">
+                <img src="/logo.png" alt="أندرو" />
+                <span>أندرو · Andrew</span>
+            </a>
+            <nav class="nav-links" aria-label="Primary Navigation">
+                <a href="/">الرئيسية</a>
+                <a href="/privacy" class="active">سياسة الخصوصية</a>
+                <a href="/terms">شروط الخدمة</a>
+                <a href="/about">عن التطبيق</a>
+                <a href="#arabic-section">العربية</a>
+                <a href="#english-section" class="en-section">English</a>
+            </nav>
+        </header>
+
+        <div class="hero">
+            <div class="hero-meta">أندرو · Andrew v3.2.3 · Last Updated: December 2026</div>
+            <h1>سياسة الخصوصية وأمان البيانات — أندرو</h1>
+            <p class="hero-sub en-section">Official Privacy Policy, Local-First Security, Web Push &amp; Google API Services Limited Use Disclosure</p>
+            <p class="hero-desc">
+                توضح هذه الوثيقة كيفية تعامل نظام <strong>"أندرو" (Andrew)</strong> مع بيانات مشغلك وعملائك عبر منصات الويب (PWA)، أندرويد، آيفون (iOS)، وويندوز، بما يشمل التخزين المحلي دون اتصال، إشعارات التنبيه المجدولة، المزامنة والتحديثات عبر Google Drive، وخيار البناء السحابي بدون حاسوب.
+            </p>
+            <div class="hero-actions">
+                <a href="#arabic-section" class="btn-primary">قراءة السياسة بالعربية</a>
+                <a href="#english-section" class="btn-secondary en-section">Read English Policy</a>
+                <a href="/" class="btn-secondary">العودة إلى تطبيق أندرو</a>
+            </div>
+        </div>
+
+        <div class="summary-strip" aria-label="Privacy Highlights">
+            <div class="summary-box">
+                <strong>تخزين محلي أولاً (Offline-First)</strong>
+                <span>سجلات العملاء والقياسات والفواتير تُحفظ مباشرة على جهازك ولا تتطلب تسجيل دخول للعمل.</span>
+            </div>
+            <div class="summary-box">
+                <strong>توافق Google Limited Use</strong>
+                <span>استخدام حصري ومقيد لنطاقات <code>drive.file</code> و<code>gmail.send</code> دون قراءة ملفاتك الأخرى أو بريدك.</span>
+            </div>
+            <div class="summary-box">
+                <strong>معالجة صور محلية بالكامل</strong>
+                <span>عزل خلفيات صور الموديلات يعمل محلياً داخل جهازك دون رفع صور العملاء إلى خوادم خارجية.</span>
+            </div>
+            <div class="summary-box">
+                <strong>4 منصات معتمدة</strong>
+                <span>ويب وتطبيق متصفح مثبّت (PWA)، أندرويد، آيفون (iOS)، وبرنامج ويندوز المكتبي.</span>
+            </div>
+        </div>
+
+        <!-- ARABIC SECTION -->
+        <article id="arabic-section" class="doc-card ar-section">
+            <div class="doc-header">
+                <div class="doc-kicker">الوثيقة الرسمية · متوافقة مع متطلبات Google OAuth</div>
+                <h2 class="doc-title">سياسة الخصوصية وأمان البيانات لتطبيق أندرو</h2>
+                <p style="font-size: 0.82rem; color: #64748b; margin-top: 6px; margin-bottom: 0;">
+                    تاريخ التحديث: ديسمبر 2026 · الإصدار: 3.2.3 · الموقع الرسمي للتطبيق:
+                    <a href="/" class="inline-link js-origin-link" dir="ltr">/</a>
+                </p>
+            </div>
+
+            <section>
+                <h3>01. التعريف بالتطبيق والنطاق والمنصات المدعومة</h3>
+                <p>
+                    تنطبق سياسة الخصوصية هذه على التطبيق المسمى رسمياً <strong>"أندرو" (Andrew)</strong>، والمتاح عبر تطبيق الويب التقدمي (<a href="/" class="inline-link js-origin-link" dir="ltr">/</a>)، وتطبيق أندرويد (<code dir="ltr">com.andrew.tailorapp</code>)، وتطبيق آيفون وآيباد (iOS)، وبرنامج سطح المكتب لويندوز (Electron).
+                </p>
+                <p>
+                    <strong>الغرض الأساسي للتطبيق:</strong> نظام متكامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس الرجالية والنسائية والأزياء، يشمل إدارة مقاسات العملاء، متابعة الطلبات ومواعيد التسليم، نقطة البيع (الكاشير)، المخزون والباركود، شؤون الموظفين والرواتب، المصروفات، وتقويم العمل. يعمل التطبيق محلياً بالكامل دون اشتراط إنشاء حساب أو تسجيل دخول، بينما تتوفر المزامنة السحابية والتحديثات وإشعارات الدفع كخيارات إضافية يتحكم بها المستخدم.
+                </p>
+                <p>
+                    <strong>جهة التواصل والمطور المسؤول:</strong> Andrew (<a href="mailto:ndrew7533@gmail.com" class="inline-link" dir="ltr">ndrew7533@gmail.com</a>).
+                </p>
+            </section>
+
+            <section>
+                <h3>02. الالتزام بسياسة بيانات مستخدم خدمات Google (متطلبات الاستخدام المحدود)</h3>
+                <div class="callout">
+                    <div class="quote-box">
+                        يخضع استخدام تطبيق <strong>"أندرو" (Andrew)</strong> ونقله لأي معلومات يتم تلقيها من واجهات برمجة تطبيقات Google إلى أي تطبيق آخر لـ
+                        <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer" class="inline-link">سياسة بيانات مستخدم خدمات Google API</a>،
+                        بما في ذلك متطلبات الاستخدام المحدود (Limited Use Requirements).
+                    </div>
+                    <ul>
+                        <li>نطلب فقط الحد الأدنى من الصلاحيات الضرورية لتنفيذ النسخ الاحتياطي، التحديثات السحابية الخاصة بالتطبيق، أو إرسال البريد الإلكتروني عند طلبك المباشر.</li>
+                        <li>لا يتم بيع أو تأجير أو مشاركة أي بيانات مستخدم من Google مع أي طرف ثالث أو معلنين أو وسطاء بيانات على الإطلاق.</li>
+                        <li>لا تُستخدم بيانات Google لعرض إعلانات موجهة أو لتحليل السلوك التسويقي أو التقييم الائتماني.</li>
+                        <li>لا تُستخدم بياناتك أو ملفاتك في Google Drive لتدريب نماذج الذكاء الاصطناعي العامة أو تعلم الآلة (AI / ML).</li>
+                        <li>لا يطّلع أي عنصر بشري على بياناتك إلا عند الضرورة الأمنية القصوى أو بموافقة خطية صريحة منك لغرض الدعم الفني.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section>
+                <h3>03. صلاحيات Google المطلوبة ونطاق استخدام كل منها</h3>
+                <div class="scope-grid">
+                    <div class="scope-item">
+                        <div class="scope-head">
+                            <strong>1. الوصول لملفات التطبيق فقط على Google Drive</strong>
+                            <code dir="ltr">https://www.googleapis.com/auth/drive.file</code>
+                        </div>
+                        <p style="margin: 0; font-size: 0.86rem;">
+                            يُستخدم حصرياً لإنشاء وتحديث واستعادة ملفات النسخ الاحتياطي الخاصة بمشغلك (مثل <code dir="ltr">Andrew_System_Database.json</code>) وكذلك حزم تحديثات التطبيق الشخصية التي ترفعها أو تستعيدها من حسابك (<code dir="ltr">Andrew_App_Update_Package.zip</code> و<code dir="ltr">Andrew_App_Update_Meta.json</code>). لا يسمح هذا النطاق للتطبيق برؤية أو قراءة أو تعديل أي ملفات أو مجلدات شخصية أخرى في Google Drive.
+                        </p>
+                    </div>
+                    <div class="scope-item">
+                        <div class="scope-head">
+                            <strong>2. إرسال رسائل البريد الصادرة بطلب المستخدم</strong>
+                            <code dir="ltr">https://www.googleapis.com/auth/gmail.send</code>
+                        </div>
+                        <p style="margin: 0; font-size: 0.86rem;">
+                            يُستخدم فقط عند طلبك إرسال بريد استعادة الرمز السري PIN أو إرسال فواتير وتقارير العملاء الصادرة. لا يمنح هذا الإذن أي صلاحية لقراءة صندوق الوارد أو البحث في رسائلك أو تعديلها.
+                        </p>
+                    </div>
+                    <div class="scope-item">
+                        <div class="scope-head">
+                            <strong>3. بيانات الهوية الأساسية والبريد الإلكتروني</strong>
+                            <code dir="ltr">openid · profile · email</code>
+                        </div>
+                        <p style="margin: 0; font-size: 0.86rem;">
+                            يُستخدم لعرض اسمك وصورتك الشخصية وبريدك الإلكتروني داخل واجهة إعدادات الربط السحابي للتأكد من الحساب المتصل.
+                        </p>
+                    </div>
+                </div>
+            </section>
+
+            <section>
+                <h3>04. البيانات المحفوظة محلياً، المعالجة المحلية للصور، وأذونات الجهاز</h3>
+                <p>تُحفظ جميع سجلات العمل محلياً داخل جهازك (<code dir="ltr">IndexedDB</code> / <code dir="ltr">LocalStorage</code> / تخزين التطبيق الداخلي على أندرويد وiOS ومجلد بيانات المستخدم على ويندوز):</p>
+                <ul>
+                    <li><strong>سجلات العملاء والطلبات والمالية:</strong> بيانات العملاء، القياسات الفنية، الطلبات والفواتير، مبيعات الكاشير والمرتجعات، أصناف المخزون، شؤون الموظفين والرواتب، المصروفات، وملاحظات تقويم العمل.</li>
+                    <li><strong>عزل خلفيات صور الموديلات محلياً:</strong> ميزة استوديو إزالة الخلفية تعمل داخل المتصفح/الجهاز مباشرة ولا ترسل صور الموديلات أو العملاء إلى خوادم خارجية.</li>
+                    <li><strong>أذونات الجهاز الاختيارية:</strong> الكاميرا (لمسح الباركود/QR وتصوير الموديلات)، الميكروفون (للملاحظات الصوتية)، البلوتوث والأجهزة القريبة (لربط الطابعات الحرارية وحفظ معرف الطابعة محلياً لتسريع الطباعة التلقائية عند إعادة التشغيل)، والتخزين المحلي لحفظ الفواتير والنسخ الاحتياطية.</li>
+                    <li><strong>البصمة الحيوية (Face ID / بصمة الإصبع / Windows Hello):</strong> تُستخدم محلياً فقط عبر واجهات نظام التشغيل لفتح شاشة القفل، ولا تغادر أي بيانات حيوية جهازك.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h3>05. الإشعارات المجدولة، الدفع بالخلفية (Web Push)، والبناء السحابي الاختياري</h3>
+                <ul>
+                    <li><strong>الإشعارات المحلية وإشعارات الدفع (Web Push):</strong> عند تفعيلك لتنبيهات مواعيد التسليم أو نواقص المخزون أو الإشعارات الخارجية أثناء إغلاق التطبيق، يولّد النظام اشتراك دفع قياسي (VAPID) عبر متصفحك أو إشعارات النظام المحلية على أندرويد وiOS لتسليم التنبيهات في الأوقات والأيام المجدولة بدقة. تُستخدم بيانات الاشتراك وجداول التنبيه حصراً لتوصيل تنبيهاتك ولا تُشارك مع أي جهات إعلانية.</li>
+                    <li><strong>المزامنة في الخلفية:</strong> عند تفعيل المزامنة التلقائية أو إشعار المزامنة المستمر، يعمل عامل الخدمة (Service Worker) على مزامنة النسخة الاحتياطية مع Google Drive وفق الإعدادات التي تحددها.</li>
+                    <li><strong>بيئة البناء السحابي بدون حاسوب (اختياري):</strong> في تبويبة "التحديثات والبناء"، إذا اخترت ربط رمز وصول شخصي لمنصة GitHub (<code dir="ltr">PAT</code>) لبناء نسخ التثبيت السحابية (Android APK / Windows EXE / iOS IPA)، يُحفظ الرمز محلياً على جهازك فقط ويُمرَّر عبر اتصال مشفر HTTPS إلى واجهة GitHub الرسمية حصراً عند ضغطك على أمر البناء أو التنزيل، ولا نحتفظ بهذا الرمز في أي قاعدة بيانات خارجية.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h3>06. ملفات تعريف الارتباط، التشفير، وحق حذف البيانات وإلغاء الربط</h3>
+                <p>
+                    لا يستخدم تطبيق <strong>"أندرو"</strong> أي ملفات ارتباط إعلانية أو أدوات تتبع سلوكية أو إحصاءات تجسسية. تعتمد الاتصالات السحابية على بروتوكول <code dir="ltr">HTTPS / TLS</code>، مع دعم اختياري لتشفير النسخ الاحتياطية بكلمة مرور (<code dir="ltr">AES-256-GCM</code>) وقفل الشاشة برمز PIN.
+                </p>
+                <p style="margin-bottom: 0;">
+                    يمكنك في أي وقت مسح جميع البيانات المحلية من إعدادات التطبيق أو إعدادات المتصفح/الجهاز، كما يمكنك إلغاء ربط حساب Google وإيقاف كل صلاحية فوراً عبر صفحة أمان حساب Google:
+                    <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer" class="inline-link" dir="ltr">https://myaccount.google.com/permissions</a>
+                    أو حذف ملفات النسخة الاحتياطية مباشرة من Google Drive. لأي استفسار أو طلب دعم متعلق بالخصوصية، تواصل عبر:
+                    <a href="mailto:ndrew7533@gmail.com" class="inline-link" dir="ltr">ndrew7533@gmail.com</a>.
+                </p>
+            </section>
+        </article>
+
+        <!-- ENGLISH SECTION -->
+        <article id="english-section" class="doc-card en-section">
+            <div class="doc-header">
+                <div class="doc-kicker">Official Compliance Document · Google OAuth Verified Branding</div>
+                <h2 class="doc-title">Privacy Policy for أندرو (Andrew)</h2>
+                <p style="font-size: 0.82rem; color: #64748b; margin-top: 6px; margin-bottom: 0;">
+                    Effective Date: December 2026 · Version: 3.2.3 · Official Home Page:
+                    <a href="/" class="inline-link js-origin-link">/</a>
+                </p>
+            </div>
+
+            <section>
+                <h3>01. Application Identity, Operator &amp; Supported Platforms</h3>
+                <p>
+                    This Privacy Policy governs the software application officially named <strong>"أندرو"</strong> (also known in English as <strong>"Andrew"</strong>), available across Web &amp; Installable PWA (<a href="/" class="inline-link js-origin-link">/</a>), Android (<code>com.andrew.tailorapp</code>), iPhone / iPad (iOS, <code>com.andrew.tailorapp</code>), and Windows Desktop (Electron).
+                </p>
+                <p>
+                    <strong>Purpose of the App:</strong> <strong>أندرو (Andrew)</strong> is a comprehensive management platform for tailoring shops, dressmakers, and garment ateliers. It handles garment orders, customer measurements, fabric inventory, point-of-sale billing, work calendars, staff payroll, and workshop expenses. Core workflows run 100% locally offline without requiring an account or login; cloud backup, OTA updates, and background push notifications are strictly optional.
+                </p>
+                <p>
+                    <strong>Data Controller / Developer Contact:</strong> Andrew (<a href="mailto:ndrew7533@gmail.com" class="inline-link">ndrew7533@gmail.com</a>).
+                </p>
+            </section>
+
+            <section>
+                <h3>02. Google API Services User Data Policy &amp; Limited Use Disclosure</h3>
+                <div class="callout">
+                    <div class="quote-box">
+                        "Andrew's ('أندرو') use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer" class="inline-link">Google API Services User Data Policy</a>, including the Limited Use requirements."
+                    </div>
+                    <ul>
+                        <li>Google user data is accessed solely to provide user-facing cloud backup, personal app update packages, and transactional emails explicitly requested by the user.</li>
+                        <li>We never sell, rent, lease, transfer, or broker Google user data or workshop records to advertisers, data brokers, or third parties.</li>
+                        <li>We never use Google user data for targeted advertising, marketing profiling, or creditworthiness evaluation.</li>
+                        <li>We never use Google user data or Google Drive files to train generalized artificial intelligence (AI) or machine learning (ML) models.</li>
+                        <li>No human personnel read Google user data except when strictly necessary for security enforcement, legal compliance, or with explicit prior written user consent for technical support.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section>
+                <h3>03. Google OAuth Scopes Requested &amp; Exact Usage</h3>
+                <p>When you optionally connect your Google Account, <strong>أندرو (Andrew)</strong> requests only the minimum scopes necessary:</p>
+                <div class="scope-grid">
+                    <div class="scope-item">
+                        <div class="scope-head">
+                            <strong>1. Google Drive File-Specific Access</strong>
+                            <code>https://www.googleapis.com/auth/drive.file</code>
+                        </div>
+                        <p style="margin: 0; font-size: 0.86rem;">
+                            <strong>Purpose:</strong> Used exclusively to create, update, list, and restore the workshop's own backup file (such as <code>Andrew_System_Database.json</code>) and user-managed OTA web bundle packages (<code>Andrew_App_Update_Package.zip</code> and <code>Andrew_App_Update_Meta.json</code>) stored inside the user's private Google Drive. Because we use the restricted <code>drive.file</code> scope, the app can ONLY access files created or opened directly by أندرو and cannot view, read, modify, or delete any other personal files or folders.
+                        </p>
+                    </div>
+                    <div class="scope-item">
+                        <div class="scope-head">
+                            <strong>2. Outgoing Email Delivery (User-Initiated)</strong>
+                            <code>https://www.googleapis.com/auth/gmail.send</code>
+                        </div>
+                        <p style="margin: 0; font-size: 0.86rem;">
+                            <strong>Purpose:</strong> Used solely to send outgoing transactional emails triggered directly by the user—specifically app PIN recovery emails, customer garment order receipts, or workshop summaries. This scope does NOT grant permission to read, list, search, modify, or delete messages in your Gmail inbox.
+                        </p>
+                    </div>
+                    <div class="scope-item">
+                        <div class="scope-head">
+                            <strong>3. Basic Identity &amp; Email Address</strong>
+                            <code>openid · profile · email</code>
+                        </div>
+                        <p style="margin: 0; font-size: 0.86rem;">
+                            <strong>Purpose:</strong> Used strictly to display your authenticated display name, profile photo, and email address inside the app header and cloud sync status card.
+                        </p>
+                    </div>
+                </div>
+            </section>
+
+            <section>
+                <h3>04. Local Workshop Records, On-Device Processing &amp; Hardware Permissions</h3>
+                <p>All workshop data entered by the shop owner is stored locally on the user's own device (IndexedDB, LocalStorage, Android/iOS internal app storage, or Windows Desktop user-data directory):</p>
+                <ul>
+                    <li><strong>Customers, Orders, Inventory &amp; Finances:</strong> Customer names, phone numbers, garment categories, body measurements, reference garment photos, orders, delivery dates, invoices, POS sales/returns, SKU barcodes, employee payroll/attendance, expenses, and calendar notes.</li>
+                    <li><strong>On-Device Image Background Removal:</strong> Optional studio photo cutout tools process garment images 100% locally on your device without uploading customer photos to remote servers.</li>
+                    <li><strong>Optional Hardware Permissions:</strong> Camera (barcode/QR scanning and design photos), Microphone (local voice tailoring notes), Bluetooth / Nearby Devices (thermal ESC/POS receipt &amp; label printers, storing paired printer identifiers locally for fast reconnection), and local Biometrics (Face ID / Touch ID / Fingerprint / Windows Hello processed strictly by OS APIs).</li>
+                </ul>
+            </section>
+
+            <section>
+                <h3>05. Scheduled Alerts, Web Push &amp; Optional Cloud Build Integration</h3>
+                <ul>
+                    <li><strong>Local &amp; Web Push Notifications:</strong> When you enable scheduled delivery reminders, low-stock notices, or closed-app background alerts, standard Web Push (VAPID) subscriptions or native Android/iOS notification schedules are used strictly to deliver your configured alerts. No notification data is shared with advertisers.</li>
+                    <li><strong>Background Sync &amp; Bluetooth Persistence:</strong> Service Worker / foreground sync tasks run only when enabled by you to keep Google Drive backups and thermal printer pairing preferences ready across app restarts.</li>
+                    <li><strong>Optional No-PC Cloud Build (GitHub Token):</strong> Inside the Updates &amp; Cloud Build tab, users who opt to trigger automated Android APK, Windows EXE, or iOS IPA builds via their own GitHub repository may provide a personal access token (<code>PAT</code>). This credential is stored locally on the device and transmitted over HTTPS exclusively to GitHub's API (<code>api.github.com</code>) when you initiate a build or download; it is never sold, analyzed, or stored in third-party databases.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h3>06. Cookies, Encryption, Retention &amp; Deletion Instructions</h3>
+                <ul>
+                    <li><strong>No Ad Trackers:</strong> We do not use third-party advertising cookies, behavioral trackers, or cross-site tracking scripts. Local storage is used strictly for offline persistence, UI settings, and user-authorized tokens.</li>
+                    <li><strong>Security:</strong> All API communications use HTTPS/TLS, with optional AES-256-GCM password encryption for backups and PIN/biometric screen lock.</li>
+                    <li><strong>Deletion &amp; Revocation:</strong> You may wipe local data anytime from in-app Settings or OS storage controls, disconnect Google in Cloud Sync settings, delete <code>Andrew_System_Database.json</code> and update files from Google Drive, or revoke OAuth access directly at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer" class="inline-link">https://myaccount.google.com/permissions</a>.</li>
+                    <li><strong>Children &amp; Contact:</strong> This commercial workshop tool is not directed to individuals under 16. Privacy inquiries: <a href="mailto:ndrew7533@gmail.com" class="inline-link">ndrew7533@gmail.com</a> (response within 48 hours).</li>
+                </ul>
+            </section>
+        </article>
+
+        <footer class="footer">
+            <nav aria-label="Footer Links">
+                <a href="/">الرئيسية (Home)</a>
+                <a href="/privacy">سياسة الخصوصية (Privacy Policy)</a>
+                <a href="/terms">شروط الخدمة (Terms of Service)</a>
+                <a href="/about">عن التطبيق (About)</a>
+                <a href="mailto:ndrew7533@gmail.com">الدعم: ndrew7533@gmail.com</a>
+            </nav>
+            <p style="margin: 0;">أندرو — نظام إدارة محلات ومشاغل الخياطة © 2026 Andrew (v3.2.3). جميع الحقوق محفوظة.</p>
+        </footer>
+    </div>
+    <script>
+      (function () {
+        try {
+          var origin = window.location.origin;
+          if (origin && origin.indexOf('http') === 0) {
+            var links = document.querySelectorAll('.js-origin-link');
+            for (var i = 0; i < links.length; i++) {
+              links[i].textContent = origin;
+              links[i].setAttribute('href', origin + '/');
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
+</body>
+</html>

@@ -1,0 +1,2632 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import {
+  Rocket,
+  RefreshCw,
+  UploadCloud,
+  Download,
+  CheckCircle2,
+  AlertTriangle,
+  Globe,
+  Monitor,
+  Smartphone,
+  Apple,
+  Loader2,
+  RotateCcw,
+  Terminal,
+  ExternalLink,
+  KeyRound,
+  PackageCheck,
+  Clock,
+  XCircle,
+  ArrowUpCircle,
+  ChevronDown,
+  ChevronUp,
+  Lock,
+  Unlock,
+  StopCircle,
+  SlidersHorizontal,
+  Eye,
+  EyeOff,
+  X,
+  ShieldCheck,
+  FileText,
+  Copy,
+  Check,
+  Upload,
+  Trash2,
+} from "lucide-react";
+import { AppSettings, formatDigits } from "../types";
+import { useAppStore } from "../store/useAppStore";
+import {
+  APP_BUNDLE_VERSION,
+  AndroidKeystoreStatus,
+  BuildEnvironmentInfo,
+  BuildRunResult,
+  BuildTargetId,
+  CloudBuildArtifactInfo,
+  CloudBuildPlatformTarget,
+  CloudBuildRunDiagnostics,
+  CloudBuildRunInfo,
+  CloudBuildStatusResponse,
+  CloudBuildVerifyResponse,
+  CloudReleaseAssetInfo,
+  DownloadPackageTargetId,
+  GithubOtaCheckResult,
+  InstalledOtaRecord,
+  MultiPlatformVersionSnapshot,
+  RuntimePlatformKind,
+  VersionBumpKind,
+  bumpAllPlatformVersionsApi,
+  cancelCloudBuildRunApi,
+  checkGithubForAppUpdate,
+  clearAppUpdateProgress,
+  deleteAndroidKeystoreApi,
+  downloadAndInstallGithubUpdate,
+  downloadAndroidKeystoreBackup,
+  downloadCloudBuildArtifact,
+  downloadCloudReleaseAsset,
+  emitAppUpdateProgress,
+  emitOtaAvailabilityChange,
+  enableCloudRepoActionsApi,
+  fetchAndroidKeystoreStatus,
+  fetchBuildEnvironment,
+  fetchCloudBuildRunDiagnostics,
+  fetchCloudBuildStatus,
+  fetchMultiPlatformVersions,
+  generateAndroidKeystoreApi,
+  getActiveOtaStatus,
+  getEffectiveAppVersion,
+  importAndroidKeystoreApi,
+  reloadAppIntoNewVersion,
+  revertToFactoryBuild,
+  runBackendBuild,
+  setCloudRepoVisibilityApi,
+  syncAndTriggerCloudBuild,
+  syncAndroidKeystoreApi,
+  triggerArtifactDownload,
+  verifyCloudBuildCredentials,
+} from "../services/otaUpdateService";
+import { openExternalUrl } from "../services/platformService";
+import { PWAInstallButton } from "./PWAInstallButton";
+
+interface PlatformUpdatesSettingsTabProps {
+  formData: AppSettings;
+  setFormData: React.Dispatch<React.SetStateAction<AppSettings>>;
+  isConnected?: boolean;
+  onLiveSettingsChange?: (settings: Partial<AppSettings>) => void;
+  onConnectCloud?: () => Promise<"connected" | "interactive" | "offline" | "cancelled" | void>;
+}
+
+const PLATFORM_LABELS: Record<RuntimePlatformKind, string> = {
+  web: "الويب / PWA",
+  electron: "ويندوز (EXE)",
+  android: "أندرويد (APK)",
+  ios: "آيفون (iOS)",
+};
+
+const formatBytes = (bytes?: number | null, digitStyle: "western" | "eastern" = "western"): string => {
+  if (!bytes || bytes <= 0) return formatDigits("0 KB", digitStyle);
+  if (bytes < 1024 * 1024) {
+    return `${formatDigits((bytes / 1024).toFixed(0), digitStyle)} KB`;
+  }
+  return `${formatDigits((bytes / (1024 * 1024)).toFixed(2), digitStyle)} MB`;
+};
+
+const formatDateShort = (iso?: string | null): string => {
+  if (!iso) return "غير محدد";
+  try {
+    return new Date(iso).toLocaleString("ar-EG", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+};
+
+export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProps> = ({
+  formData,
+  setFormData,
+  onLiveSettingsChange,
+}) => {
+  const { showDialog, hideDialog } = useAppStore();
+  const digitStyle = formData.numberFormatStyle || "western";
+
+  const [runtimePlatform, setRuntimePlatform] = useState<RuntimePlatformKind>("web");
+  const [isOtaActive, setIsOtaActive] = useState(false);
+  const [installedOta, setInstalledOta] = useState<InstalledOtaRecord | null>(null);
+
+  const [envInfo, setEnvInfo] = useState<BuildEnvironmentInfo | null>(null);
+  const [envLoading, setEnvLoading] = useState(true);
+
+  // GitHub-Only OTA Update State
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckError, setUpdateCheckError] = useState<string>("");
+  const [githubUpdateResult, setGithubUpdateResult] = useState<GithubOtaCheckResult | null>(null);
+  const [installingGithubUpdate, setInstallingGithubUpdate] = useState(false);
+  const [progressPct, setProgressPct] = useState<number>(0);
+  const [progressText, setProgressText] = useState<string>("");
+
+  // Cloud & Local Build State
+  const [runningTarget, setRunningTarget] = useState<BuildTargetId | null>(null);
+  const [buildLogs, setBuildLogs] = useState<string>("");
+  const [buildBanner, setBuildBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showBuildLogs, setShowBuildLogs] = useState(false);
+
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
+  const [showTokenText, setShowTokenText] = useState<boolean>(false);
+  const [verifyingToken, setVerifyingToken] = useState(false);
+  const [cloudVerified, setCloudVerified] = useState<CloudBuildVerifyResponse | null>(null);
+  const [cloudTriggeringTarget, setCloudTriggeringTarget] = useState<CloudBuildPlatformTarget | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudBuildStatusResponse | null>(null);
+  const [cloudStatusLoading, setCloudStatusLoading] = useState(false);
+  const [cancellingRunId, setCancellingRunId] = useState<number | null>(null);
+  const [downloadingArtifactId, setDownloadingArtifactId] = useState<number | null>(null);
+  const [downloadingReleaseAssetId, setDownloadingReleaseAssetId] = useState<number | null>(null);
+  const [downloadingLocalTarget, setDownloadingLocalTarget] = useState<DownloadPackageTargetId | null>(null);
+
+  const [versionSnapshot, setVersionSnapshot] = useState<MultiPlatformVersionSnapshot | null>(null);
+  const [bumpType, setBumpType] = useState<VersionBumpKind>("patch");
+  const [autoBumpOnBuild, setAutoBumpOnBuild] = useState<boolean>(true);
+  const [isBumpingVersion, setIsBumpingVersion] = useState<boolean>(false);
+  const [isFixingActions, setIsFixingActions] = useState<boolean>(false);
+  const [isTogglingVisibility, setIsTogglingVisibility] = useState<boolean>(false);
+
+  // Feature 2: Android Release Keystore Manager State
+  const [keystoreStatus, setKeystoreStatus] = useState<AndroidKeystoreStatus | null>(null);
+  const [ksGenerating, setKsGenerating] = useState(false);
+  const [ksSyncing, setKsSyncing] = useState(false);
+  const [ksDownloading, setKsDownloading] = useState(false);
+  const [ksImporting, setKsImporting] = useState(false);
+  const [showKsImportForm, setShowKsImportForm] = useState(false);
+  const [ksImportFileName, setKsImportFileName] = useState("");
+  const [ksImportB64, setKsImportB64] = useState("");
+  const [ksImportAlias, setKsImportAlias] = useState("andrew_release");
+  const [ksImportPass, setKsImportPass] = useState("");
+  const [ksBanner, setKsBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedSha, setCopiedSha] = useState(false);
+
+  // Feature 3: In-App Cloud Build Failure Log Reader State
+  const [openDiagRunId, setOpenDiagRunId] = useState<number | null>(null);
+  const [diagLoadingRunId, setDiagLoadingRunId] = useState<number | null>(null);
+  const [diagResultMap, setDiagResultMap] = useState<Record<number, CloudBuildRunDiagnostics>>({});
+  const [diagErrorMap, setDiagErrorMap] = useState<Record<number, string>>({});
+  const [copiedLogRunId, setCopiedLogRunId] = useState<number | null>(null);
+
+  const tokenInputRef = useRef<HTMLInputElement | null>(null);
+  const advancedRef = useRef<HTMLDivElement | null>(null);
+  const keystoreRef = useRef<HTMLDivElement | null>(null);
+  const buildBannerRef = useRef<HTMLDivElement | null>(null);
+  const githubAutoVerifiedRef = useRef<boolean>(false);
+
+  const effectiveCurrentVersion =
+    installedOta?.appVersion || versionSnapshot?.version || getEffectiveAppVersion();
+
+  const hasCloudCredentials = Boolean(formData.githubWorkflowToken?.trim() || envInfo?.hasServerCloudToken);
+  const effectiveRepoSlug =
+    formData.githubRepoSlug?.trim() ||
+    cloudVerified?.repoSlug ||
+    envInfo?.serverDefaultRepoSlug ||
+    "";
+  const hasCloudRepo = Boolean(hasCloudCredentials && effectiveRepoSlug);
+  const isGithubAccountFlagged = Boolean(cloudStatus?.accountFlagged || cloudVerified?.accountFlagged);
+  const githubFlagReason =
+    cloudStatus?.accountFlaggedReason ||
+    cloudVerified?.accountFlaggedReason ||
+    "حساب GitHub المرتبط مقيّد حالياً من إدارة GitHub (صفحة الحساب العامة تعطي 404 وحد الطلبات 60/ساعة)، وهو ما يمنع تشغيل خوادم Actions ويترك Releases فارغة.";
+
+  // Auto-open GitHub Connection Setup if no token is configured OR the account is flagged
+  useEffect(() => {
+    if (!envLoading && (!hasCloudCredentials || isGithubAccountFlagged)) {
+      setShowAdvanced(true);
+    }
+  }, [envLoading, hasCloudCredentials, isGithubAccountFlagged]);
+
+  const loadEnvironmentAndStatus = useCallback(async () => {
+    setEnvLoading(true);
+    try {
+      const [status, env, verSnap] = await Promise.all([
+        getActiveOtaStatus(),
+        fetchBuildEnvironment(),
+        fetchMultiPlatformVersions(),
+      ]);
+      setRuntimePlatform(status.platform);
+      setIsOtaActive(status.isOtaActive);
+      setInstalledOta(status.installedOta);
+      setEnvInfo(env);
+      setVersionSnapshot(verSnap || env?.versionSnapshot || null);
+      if (env?.androidKeystore) {
+        setKeystoreStatus(env.androidKeystore);
+      }
+    } finally {
+      setEnvLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEnvironmentAndStatus();
+  }, [loadEnvironmentAndStatus]);
+
+  useEffect(() => {
+    if (!effectiveRepoSlug) return;
+    void fetchAndroidKeystoreStatus(effectiveRepoSlug).then((st) => {
+      if (st) setKeystoreStatus(st);
+    });
+  }, [effectiveRepoSlug]);
+
+  const updatePreference = useCallback(
+    (patch: Partial<AppSettings>) => {
+      setFormData((prev) => ({ ...prev, ...patch }));
+      onLiveSettingsChange?.(patch);
+    },
+    [setFormData, onLiveSettingsChange]
+  );
+
+  const refreshCloudBuildStatus = useCallback(
+    async (silent = false) => {
+      const token = formData.githubWorkflowToken?.trim() || "";
+      const repoSlug = effectiveRepoSlug;
+      if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) return;
+      if (!silent) setCloudStatusLoading(true);
+      try {
+        const res = await fetchCloudBuildStatus({ token, repoSlug });
+        setCloudStatus(res);
+      } catch (err: any) {
+        if (!silent) {
+          setBuildBanner({
+            ok: false,
+            text: err?.message || "تعذر قراءة حالة البناء السحابي من GitHub.",
+          });
+        }
+      } finally {
+        if (!silent) setCloudStatusLoading(false);
+      }
+    },
+    [formData.githubWorkflowToken, effectiveRepoSlug, envInfo?.hasServerCloudToken]
+  );
+
+  useEffect(() => {
+    if (hasCloudRepo) {
+      void refreshCloudBuildStatus(true);
+    }
+  }, [hasCloudRepo, refreshCloudBuildStatus]);
+
+  useEffect(() => {
+    if (!envInfo?.hasServerCloudToken || githubAutoVerifiedRef.current) return;
+    githubAutoVerifiedRef.current = true;
+    const candidateRepo = formData.githubRepoSlug?.trim() || envInfo.serverDefaultRepoSlug || "";
+    void verifyCloudBuildCredentials({
+      token: formData.githubWorkflowToken?.trim() || "",
+      repoSlug: candidateRepo,
+    })
+      .then((verified) => {
+        setCloudVerified(verified);
+        if (verified.repoSlug && !verified.accountFlagged && !formData.githubRepoSlug?.trim()) {
+          updatePreference({ githubRepoSlug: verified.repoSlug });
+        }
+        return checkGithubForAppUpdate({
+          token: formData.githubWorkflowToken?.trim() || "",
+          repoSlug: verified.repoSlug,
+        }).catch(() => null);
+      })
+      .then((ghRes) => {
+        if (ghRes) setGithubUpdateResult(ghRes);
+      })
+      .catch(() => {});
+  }, [
+    envInfo?.hasServerCloudToken,
+    envInfo?.serverDefaultRepoSlug,
+    formData.githubWorkflowToken,
+    formData.githubRepoSlug,
+    updatePreference,
+  ]);
+
+  // Auto-poll GitHub Cloud Runners while any build is queued or running
+  const hasActiveCloudRun = useMemo(
+    () =>
+      Boolean(
+        cloudStatus?.runs?.some(
+          (r) => r.status === "queued" || r.status === "in_progress" || r.status === "waiting"
+        )
+      ),
+    [cloudStatus]
+  );
+
+  useEffect(() => {
+    if (!hasActiveCloudRun || !hasCloudRepo) return;
+    const interval = setInterval(() => {
+      void refreshCloudBuildStatus(true);
+    }, 12000);
+    return () => clearInterval(interval);
+  }, [hasActiveCloudRun, hasCloudRepo, refreshCloudBuildStatus]);
+
+  const latestArtifactByPlatform = useMemo(() => {
+    const map: Partial<Record<CloudBuildArtifactInfo["platformKind"], CloudBuildArtifactInfo>> = {};
+    for (const art of cloudStatus?.artifacts || []) {
+      if (!map[art.platformKind]) {
+        map[art.platformKind] = art;
+      }
+    }
+    return map;
+  }, [cloudStatus]);
+
+  const latestReleaseAssetByPlatform = useMemo(() => {
+    const map: Partial<Record<CloudReleaseAssetInfo["platformKind"], CloudReleaseAssetInfo>> = {};
+    for (const asset of cloudStatus?.releaseAssets || []) {
+      if (!map[asset.platformKind]) {
+        map[asset.platformKind] = asset;
+      }
+    }
+    return map;
+  }, [cloudStatus]);
+
+  const activeRunByPlatform = useMemo(() => {
+    const map: Partial<Record<"android" | "windows" | "ios", CloudBuildRunInfo>> = {};
+    for (const run of cloudStatus?.runs || []) {
+      const isRunning =
+        run.status === "queued" || run.status === "in_progress" || run.status === "waiting";
+      if (!isRunning) continue;
+      const wf = (run.workflowPath || run.name || "").toLowerCase();
+      if (wf.includes("build-all")) {
+        if (!map.android) map.android = run;
+        if (!map.windows) map.windows = run;
+        if (!map.ios) map.ios = run;
+      } else if (wf.includes("android") && !map.android) {
+        map.android = run;
+      } else if (wf.includes("windows") && !map.windows) {
+        map.windows = run;
+      } else if (wf.includes("ios") && !map.ios) {
+        map.ios = run;
+      }
+    }
+    return map;
+  }, [cloudStatus]);
+
+  const computeCloudRunProgress = (run: CloudBuildRunInfo) => {
+    const steps = run.steps || [];
+    const totalSteps = steps.length;
+    const completedSteps = steps.filter((s) => s.status === "completed").length;
+    const inProgressStep = steps.find((s) => s.status === "in_progress");
+    const percent =
+      run.status === "completed"
+        ? 100
+        : totalSteps > 0
+          ? Math.min(96, Math.max(8, Math.round(((completedSteps + (inProgressStep ? 0.5 : 0)) / totalSteps) * 100)))
+          : run.status === "queued" || run.status === "waiting"
+            ? 8
+            : 25;
+    const stepLabel = inProgressStep?.name
+      ? `الخطوة: ${inProgressStep.name}`
+      : run.status === "queued"
+        ? "في طابور خادم البناء..."
+        : run.status === "completed"
+          ? "اكتمل البناء"
+          : "جاري التنفيذ...";
+    return { percent, completedSteps, totalSteps, stepLabel };
+  };
+
+  const scrollElementIntoView = (el: HTMLElement | null) => {
+    if (!el) return;
+    try {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch {}
+  };
+
+  const promptConfigureCloudToken = () => {
+    setShowAdvanced(true);
+    setBuildBanner({
+      ok: false,
+      text: "للتحويل والتحديث عبر GitHub بدون حاسوب، أدخل رمز GitHub في قسم الإعدادات أدناه.",
+    });
+    setTimeout(() => {
+      scrollElementIntoView(advancedRef.current || buildBannerRef.current);
+      tokenInputRef.current?.focus();
+    }, 120);
+  };
+
+  // GitHub-Only Update Check
+  const handleCheckGithubUpdates = async () => {
+    if (!hasCloudCredentials && !effectiveRepoSlug) {
+      promptConfigureCloudToken();
+      return;
+    }
+
+    setCheckingUpdates(true);
+    setUpdateCheckError("");
+    try {
+      const token = formData.githubWorkflowToken?.trim() || "";
+      const [ghRes] = await Promise.all([
+        checkGithubForAppUpdate({
+          token,
+          repoSlug: effectiveRepoSlug,
+        }),
+        effectiveRepoSlug
+          ? fetchCloudBuildStatus({ token, repoSlug: effectiveRepoSlug })
+              .then((st) => setCloudStatus(st))
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      setGithubUpdateResult(ghRes);
+      if (ghRes.repoSlug && ghRes.repoSlug !== formData.githubRepoSlug) {
+        updatePreference({ githubRepoSlug: ghRes.repoSlug });
+      }
+      updatePreference({ lastUpdateCheckAt: new Date().toISOString() });
+    } catch (err: any) {
+      setUpdateCheckError(err?.message || "تعذر فحص التحديثات من GitHub.");
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleInstallGithubUpdate = async () => {
+    const repoSlug = githubUpdateResult?.repoSlug || effectiveRepoSlug;
+    if (!repoSlug) {
+      promptConfigureCloudToken();
+      return;
+    }
+
+    setInstallingGithubUpdate(true);
+    setUpdateCheckError("");
+    setProgressPct(8);
+    setProgressText("جاري تنزيل التحديث المباشر من GitHub...");
+    try {
+      const result = await downloadAndInstallGithubUpdate({
+        token: formData.githubWorkflowToken?.trim() || "",
+        repoSlug,
+        releaseAsset: githubUpdateResult?.otaReleaseAsset,
+        artifact: githubUpdateResult?.otaArtifact,
+        remoteMeta: githubUpdateResult?.remoteMeta,
+        onProgress: (pct, msg) => {
+          setProgressPct(pct);
+          setProgressText(msg);
+        },
+      });
+      setInstalledOta(result.record);
+      setIsOtaActive(true);
+      emitOtaAvailabilityChange(false);
+      updatePreference({
+        installedOtaBuildId: result.record.buildId,
+        installedOtaVersion: result.record.appVersion,
+        lastUpdateCheckAt: new Date().toISOString(),
+      });
+      await loadEnvironmentAndStatus();
+      setGithubUpdateResult((prev) =>
+        prev ? { ...prev, hasUpdate: false, reason: "up_to_date", installedOta: result.record } : prev
+      );
+
+      showDialog({
+        title: "تم التحديث من GitHub بنجاح",
+        message: `تم تثبيت الإصدار v${result.record.appVersion} من GitHub (${formatDigits(result.record.filesCount || 0, digitStyle)} ملف). سيتم إعادة تشغيل التطبيق الآن لتفعيل النسخة المحدثة.`,
+        variant: "success",
+        confirmText: "إعادة التشغيل الآن",
+        cancelText: "لاحقاً",
+        onConfirm: async () => {
+          hideDialog();
+          await reloadAppIntoNewVersion();
+        },
+      });
+    } catch (err: any) {
+      setUpdateCheckError(err?.message || "تعذر تنزيل أو تثبيت التحديث من GitHub.");
+    } finally {
+      setInstallingGithubUpdate(false);
+      setProgressPct(0);
+      setProgressText("");
+    }
+  };
+
+  const handleRevertFactory = () => {
+    showDialog({
+      title: "استعادة النسخة الأصلية المدمجة",
+      message: "سيتم حذف ملفات التحديث المؤقتة والرجوع إلى النسخة المدمجة، مع الحفاظ على جميع بيانات العملاء والطلبات.",
+      variant: "danger",
+      confirmText: "استعادة وإعادة التشغيل",
+      cancelText: "إلغاء",
+      onConfirm: async () => {
+        hideDialog();
+        await revertToFactoryBuild();
+        updatePreference({
+          installedOtaBuildId: undefined,
+          installedOtaVersion: undefined,
+        });
+        await reloadAppIntoNewVersion();
+      },
+    });
+  };
+
+  const handleBumpAllVersionsNow = async () => {
+    setIsBumpingVersion(true);
+    setBuildBanner(null);
+    try {
+      const snap = await bumpAllPlatformVersionsApi(bumpType);
+      setVersionSnapshot(snap);
+      setBuildBanner({
+        ok: true,
+        text: `تمت ترقية الإصدار الموحد لجميع المنصات إلى v${snap.version} (Build #${snap.buildCode}).`,
+      });
+      await loadEnvironmentAndStatus();
+    } catch (err: any) {
+      setBuildBanner({
+        ok: false,
+        text: err?.message || "تعذر ترقية الإصدارات.",
+      });
+    } finally {
+      setIsBumpingVersion(false);
+    }
+  };
+
+  const handleRunBuild = async (target: BuildTargetId) => {
+    setRunningTarget(target);
+    setBuildBanner(null);
+    const shouldBump =
+      autoBumpOnBuild && (target === "web" || target === "android_apk" || target === "windows_exe");
+    const targetName =
+      target === "web"
+        ? "نسخة الويب و PWA"
+        : target === "android_apk"
+          ? "تطبيق أندرويد APK"
+          : target === "windows_exe"
+            ? "برنامج ويندوز EXE"
+            : "مشروع آيفون iOS";
+
+    emitAppUpdateProgress({
+      active: true,
+      mode: "build",
+      stage: shouldBump ? "bump_version" : "building",
+      title: `جاري بناء ${targetName}`,
+      message: `جاري تنفيذ بناء ${targetName}...`,
+      percent: shouldBump ? 28 : 45,
+      targetVersion: versionSnapshot?.version || effectiveCurrentVersion,
+      stepIndex: shouldBump ? 1 : 2,
+      totalSteps: 4,
+      canMinimize: true,
+    });
+
+    try {
+      const result: BuildRunResult = await runBackendBuild(target, {
+        bumpVersion: shouldBump,
+        bumpType,
+      });
+      setBuildLogs(result.logs || "");
+      setBuildBanner({ ok: result.success, text: result.messageAr });
+      if (result.versionSnapshot) setVersionSnapshot(result.versionSnapshot);
+      emitAppUpdateProgress({
+        active: true,
+        mode: "build",
+        stage: result.success ? "done" : "error",
+        title: result.success ? `اكتمل بناء ${targetName}` : `تعذر بناء ${targetName}`,
+        message: result.messageAr,
+        percent: result.success ? 100 : 0,
+        targetVersion: result.versionSnapshot?.version || effectiveCurrentVersion,
+        stepIndex: result.success ? 4 : 2,
+        totalSteps: 4,
+      });
+      if (result.success) {
+        setTimeout(() => clearAppUpdateProgress(), 1800);
+      }
+      await loadEnvironmentAndStatus();
+    } catch (err: any) {
+      const msg = err?.message || "تعذر تشغيل البناء.";
+      setBuildBanner({ ok: false, text: msg });
+      emitAppUpdateProgress({
+        active: true,
+        mode: "build",
+        stage: "error",
+        title: `خطأ أثناء بناء ${targetName}`,
+        message: msg,
+        percent: 0,
+        stepIndex: 2,
+        totalSteps: 4,
+      });
+    } finally {
+      setRunningTarget(null);
+    }
+  };
+
+  const verifyTokenExplicitly = async (tokenValue: string, repoOverride?: string) => {
+    const token = tokenValue.trim();
+    if (!token && !envInfo?.hasServerCloudToken) {
+      setBuildBanner({
+        ok: false,
+        text: "يرجى لصق رمز GitHub Personal Token أولاً ثم الضغط على فحص وحفظ.",
+      });
+      tokenInputRef.current?.focus();
+      return;
+    }
+
+    setVerifyingToken(true);
+    setBuildBanner(null);
+    try {
+      const verified = await verifyCloudBuildCredentials({
+        token,
+        repoSlug: repoOverride !== undefined ? repoOverride : formData.githubRepoSlug || "",
+      });
+      setCloudVerified(verified);
+      if (verified.repoSlug && verified.repoSlug !== formData.githubRepoSlug) {
+        updatePreference({ githubRepoSlug: verified.repoSlug });
+      }
+      setBuildBanner({
+        ok: !verified.accountFlagged,
+        text: verified.message,
+      });
+      if (verified.repoExists) {
+        const [status, ghUpdate] = await Promise.all([
+          fetchCloudBuildStatus({ token, repoSlug: verified.repoSlug }).catch(() => null),
+          checkGithubForAppUpdate({ token, repoSlug: verified.repoSlug }).catch(() => null),
+        ]);
+        if (status) setCloudStatus(status);
+        if (ghUpdate) setGithubUpdateResult(ghUpdate);
+      } else {
+        setCloudStatus(null);
+        setGithubUpdateResult(null);
+      }
+    } catch (err: any) {
+      setCloudVerified(null);
+      setBuildBanner({
+        ok: false,
+        text: err?.message || "تعذر التحقق من رمز GitHub.",
+      });
+    } finally {
+      setVerifyingToken(false);
+    }
+  };
+
+  const handleVerifyAndSaveCloudToken = async () => {
+    await verifyTokenExplicitly(formData.githubWorkflowToken || "");
+  };
+
+  const handleTokenInputChange = (rawVal: string) => {
+    const trimmed = rawVal.trim();
+    setCloudVerified(null);
+    setCloudStatus(null);
+    setGithubUpdateResult(null);
+    const shouldClearStaleSlug = Boolean(
+      formData.githubRepoSlug?.trim() &&
+        (formData.githubRepoSlug.trim().toLowerCase().startsWith("2ndrw/") ||
+          formData.githubRepoSlug.trim() === envInfo?.serverDefaultRepoSlug)
+    );
+    updatePreference({
+      githubWorkflowToken: rawVal,
+      ...(shouldClearStaleSlug ? { githubRepoSlug: "" } : {}),
+    });
+    if (/^(ghp_|github_pat_|gho_)[A-Za-z0-9_]{16,}$/.test(trimmed)) {
+      void verifyTokenExplicitly(trimmed, shouldClearStaleSlug ? "" : formData.githubRepoSlug || "");
+    }
+  };
+
+  const handleFixAndEnableActions = async (makePublic = true) => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug;
+    if (!token && !envInfo?.hasServerCloudToken) {
+      promptConfigureCloudToken();
+      return;
+    }
+    if (!repoSlug) {
+      setBuildBanner({ ok: false, text: "يرجى تحديد اسم المستودع أولاً." });
+      return;
+    }
+
+    setIsFixingActions(true);
+    setBuildBanner(null);
+    try {
+      const result = await enableCloudRepoActionsApi({
+        token,
+        repoSlug,
+        makePublic,
+        triggerBuild: true,
+      });
+      setBuildBanner({ ok: true, text: result.message });
+      await refreshCloudBuildStatus(false);
+    } catch (err: any) {
+      setBuildBanner({ ok: false, text: err?.message || "تعذر تفعيل خوادم Actions." });
+    } finally {
+      setIsFixingActions(false);
+    }
+  };
+
+  const handleToggleRepoVisibility = async (makePrivate: boolean) => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug;
+    if (!token && !envInfo?.hasServerCloudToken) {
+      promptConfigureCloudToken();
+      return;
+    }
+    if (!repoSlug) return;
+
+    setIsTogglingVisibility(true);
+    setBuildBanner(null);
+    try {
+      const res = await setCloudRepoVisibilityApi({
+        token,
+        repoSlug,
+        isPrivate: makePrivate,
+      });
+      setBuildBanner({ ok: true, text: res.message });
+      await refreshCloudBuildStatus(false);
+    } catch (err: any) {
+      setBuildBanner({ ok: false, text: err?.message || "تعذر تغيير خصوصية المستودع." });
+    } finally {
+      setIsTogglingVisibility(false);
+    }
+  };
+
+  const handleCancelCloudRun = async (runId: number) => {
+    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    if (!repoSlug) return;
+    setCancellingRunId(runId);
+    setBuildBanner(null);
+    try {
+      const res = await cancelCloudBuildRunApi({
+        token: formData.githubWorkflowToken?.trim() || "",
+        repoSlug,
+        runId,
+      });
+      setBuildBanner({ ok: true, text: res.message });
+      setTimeout(() => void refreshCloudBuildStatus(true), 1500);
+    } catch (err: any) {
+      setBuildBanner({ ok: false, text: err?.message || "تعذر إيقاف عملية البناء." });
+    } finally {
+      setCancellingRunId(null);
+    }
+  };
+
+  const handleRetryCloudRun = async (run: CloudBuildRunInfo) => {
+    const wf = (run.workflowPath || run.name || "").toLowerCase();
+    if (wf.includes("android") && !wf.includes("all")) {
+      await handleCloudBuildTarget("android");
+    } else if (wf.includes("windows")) {
+      await handleCloudBuildTarget("windows");
+    } else if (wf.includes("ios")) {
+      await handleCloudBuildTarget("ios");
+    } else {
+      await handleCloudBuildTarget("all");
+    }
+  };
+
+  const handleCloudBuildTarget = async (target: CloudBuildPlatformTarget) => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    if (!token && !envInfo?.hasServerCloudToken) {
+      promptConfigureCloudToken();
+      return;
+    }
+
+    setCloudTriggeringTarget(target);
+    setBuildBanner(null);
+    emitAppUpdateProgress({
+      active: true,
+      mode: "build",
+      stage: autoBumpOnBuild ? "bump_version" : "building",
+      title: "إطلاق البناء السحابي",
+      message: "جاري مزامنة الكود وتشغيل خادم البناء السحابي...",
+      percent: 32,
+      targetVersion: versionSnapshot?.version || effectiveCurrentVersion,
+      stepIndex: 1,
+      totalSteps: 4,
+      canMinimize: true,
+    });
+
+    try {
+      const res = await syncAndTriggerCloudBuild({
+        token,
+        repoSlug: effectiveRepoSlug,
+        target,
+        autoCreateRepo: true,
+        bumpVersion: autoBumpOnBuild,
+        bumpType,
+      });
+
+      if (res.repoSlug && res.repoSlug !== formData.githubRepoSlug) {
+        updatePreference({ githubRepoSlug: res.repoSlug });
+      }
+      if (res.versionSnapshot) {
+        setVersionSnapshot(res.versionSnapshot);
+      }
+
+      setBuildBanner({
+        ok: true,
+        text: `${res.message} — يمكنك متابعة التقدم المباشر أدناه حتى يظهر زر التنزيل.`,
+      });
+      emitAppUpdateProgress({
+        active: true,
+        mode: "build",
+        stage: "done",
+        title: res.versionSnapshot
+          ? `انطلق البناء السحابي (v${res.versionSnapshot.version})`
+          : "تم إطلاق البناء السحابي",
+        message: "جاري التجميع على خادم GitHub...",
+        percent: 100,
+        targetVersion: res.versionSnapshot?.version || effectiveCurrentVersion,
+        stepIndex: 4,
+        totalSteps: 4,
+      });
+      setTimeout(() => clearAppUpdateProgress(), 1800);
+      setTimeout(() => scrollElementIntoView(buildBannerRef.current), 100);
+
+      await loadEnvironmentAndStatus();
+      const status = await fetchCloudBuildStatus({ token, repoSlug: res.repoSlug }).catch(() => null);
+      if (status) setCloudStatus(status);
+    } catch (err: any) {
+      const msg = err?.message || "تعذر تشغيل بيئة البناء السحابية.";
+      setBuildBanner({ ok: false, text: msg });
+      emitAppUpdateProgress({
+        active: true,
+        mode: "build",
+        stage: "error",
+        title: "تعذر إطلاق البناء السحابي",
+        message: msg,
+        percent: 0,
+        stepIndex: 1,
+        totalSteps: 4,
+      });
+      setTimeout(() => scrollElementIntoView(buildBannerRef.current), 100);
+    } finally {
+      setCloudTriggeringTarget(null);
+    }
+  };
+
+  const handlePlatformSmartBuild = async (platform: "android" | "windows" | "ios") => {
+    if (platform === "android" && envInfo?.hasJava && envInfo?.hasAndroidSdk) {
+      await handleRunBuild("android_apk");
+      return;
+    }
+    if (platform === "windows" && envInfo && (envInfo.platform === "win32" || envInfo.hasWine)) {
+      await handleRunBuild("windows_exe");
+      return;
+    }
+    if (platform === "ios" && envInfo?.hasXcode) {
+      await handleRunBuild("ios_sync");
+      return;
+    }
+    await handleCloudBuildTarget(platform);
+  };
+
+  const handleDownloadCloudArtifact = async (art: CloudBuildArtifactInfo) => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) return;
+
+    setDownloadingArtifactId(art.id);
+    try {
+      const res = await downloadCloudBuildArtifact({
+        token,
+        repoSlug,
+        artifactId: art.id,
+        fallbackFilename: art.platformKind === "ota" ? "Andrew_App_Update_Package.zip" : `${art.name}.zip`,
+        extractSingle: true,
+      });
+      setBuildBanner({
+        ok: true,
+        text: `تم تنزيل (${res.filename}) بنجاح.`,
+      });
+    } catch (err: any) {
+      setBuildBanner({
+        ok: false,
+        text: err?.message || "تعذر تنزيل الملف من GitHub.",
+      });
+    } finally {
+      setDownloadingArtifactId(null);
+    }
+  };
+
+  const handleDownloadCloudReleaseAsset = async (asset: CloudReleaseAssetInfo) => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) return;
+
+    setDownloadingReleaseAssetId(asset.id);
+    try {
+      const res = await downloadCloudReleaseAsset({
+        token,
+        repoSlug,
+        assetId: asset.id,
+        fallbackFilename: asset.name,
+        apiUrl: asset.apiUrl,
+        browserDownloadUrl: asset.browserDownloadUrl,
+      });
+      setBuildBanner({
+        ok: true,
+        text: `تم تنزيل (${res.filename}) بنجاح.`,
+      });
+    } catch (err: any) {
+      setBuildBanner({
+        ok: false,
+        text: err?.message || "تعذر تنزيل ملف التثبيت.",
+      });
+    } finally {
+      setDownloadingReleaseAssetId(null);
+    }
+  };
+
+  const handleLocalPackageDownload = async (target: DownloadPackageTargetId) => {
+    setDownloadingLocalTarget(target);
+    try {
+      const res = await triggerArtifactDownload(target);
+      setBuildBanner({
+        ok: true,
+        text: `تم تنزيل (${res.filename}) بنجاح (${formatBytes(res.sizeBytes, digitStyle)}).`,
+      });
+    } catch (err: any) {
+      setBuildBanner({
+        ok: false,
+        text: err?.message || "تعذر تنزيل الحزمة من الخادم.",
+      });
+      setTimeout(() => scrollElementIntoView(buildBannerRef.current), 100);
+    } finally {
+      setDownloadingLocalTarget(null);
+    }
+  };
+
+  // Feature 3 Handler: Inspect & Diagnose Cloud Run Error In-App
+  const handleInspectCloudRun = async (run: CloudBuildRunInfo) => {
+    if (openDiagRunId === run.id) {
+      setOpenDiagRunId(null);
+      return;
+    }
+    setOpenDiagRunId(run.id);
+    if (diagResultMap[run.id]) return;
+
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    if (!repoSlug) return;
+
+    setDiagLoadingRunId(run.id);
+    setDiagErrorMap((prev) => {
+      const next = { ...prev };
+      delete next[run.id];
+      return next;
+    });
+    try {
+      const diag = await fetchCloudBuildRunDiagnostics({
+        token,
+        repoSlug,
+        runId: run.id,
+      });
+      setDiagResultMap((prev) => ({ ...prev, [run.id]: diag }));
+    } catch (err: any) {
+      setDiagErrorMap((prev) => ({
+        ...prev,
+        [run.id]: err?.message || "تعذر قراءة سجل الخطأ من GitHub.",
+      }));
+    } finally {
+      setDiagLoadingRunId(null);
+    }
+  };
+
+  const handleCopyDiagLog = async (runId: number, diag: CloudBuildRunDiagnostics) => {
+    const text = [
+      `[${diag.runName}] ${diag.diagnosisTitleAr}`,
+      diag.failedStepName ? `Step: ${diag.failedStepName}` : "",
+      ...(diag.errorLines.length > 0 ? diag.errorLines : [diag.logTail]),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLogRunId(runId);
+      setTimeout(() => setCopiedLogRunId((cur) => (cur === runId ? null : cur)), 2200);
+    } catch {}
+  };
+
+  // Feature 2 Handlers: Android Release Keystore Manager
+  const handleGenerateAndSyncKeystore = async () => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    setKsGenerating(true);
+    setKsBanner(null);
+    try {
+      const res = await generateAndroidKeystoreApi({
+        commonName: formData.appName?.trim() || "Andrew Tailor Manager",
+        orgName: formData.appName?.trim() || "Andrew Tailor",
+        token,
+        repoSlug,
+      });
+      setKeystoreStatus(res.status);
+      setKsBanner({ ok: true, text: res.message });
+    } catch (err: any) {
+      setKsBanner({ ok: false, text: err?.message || "تعذر إنشاء مفتاح التوقيع الرسمي." });
+    } finally {
+      setKsGenerating(false);
+    }
+  };
+
+  const handleSyncKeystoreNow = async () => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) {
+      setKsBanner({ ok: false, text: "يرجى ربط رمز GitHub واسم المستودع أولاً." });
+      return;
+    }
+    setKsSyncing(true);
+    setKsBanner(null);
+    try {
+      const res = await syncAndroidKeystoreApi({ token, repoSlug });
+      setKeystoreStatus(res.status);
+      setKsBanner({ ok: true, text: res.message });
+    } catch (err: any) {
+      setKsBanner({ ok: false, text: err?.message || "تعذر مزامنة المفتاح مع GitHub." });
+    } finally {
+      setKsSyncing(false);
+    }
+  };
+
+  const handleDownloadKeystoreBackup = async () => {
+    setKsDownloading(true);
+    setKsBanner(null);
+    try {
+      const res = await downloadAndroidKeystoreBackup();
+      setKsBanner({
+        ok: true,
+        text: `تم تنزيل النسخة الاحتياطية (${res.filename}) — احتفظ بها في مكان آمن.`,
+      });
+    } catch (err: any) {
+      setKsBanner({ ok: false, text: err?.message || "تعذر تنزيل النسخة الاحتياطية." });
+    } finally {
+      setKsDownloading(false);
+    }
+  };
+
+  const handleSelectKeystoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setKsImportFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const resStr = typeof reader.result === "string" ? reader.result : "";
+      const b64 = resStr.includes(",") ? resStr.split(",")[1] || "" : resStr;
+      setKsImportB64(b64);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleImportKeystoreSubmit = async () => {
+    if (!ksImportB64 || !ksImportAlias.trim() || !ksImportPass) {
+      setKsBanner({ ok: false, text: "يرجى اختيار ملف Keystore وإدخال الـ Alias وكلمة المرور." });
+      return;
+    }
+    setKsImporting(true);
+    setKsBanner(null);
+    try {
+      const token = formData.githubWorkflowToken?.trim() || "";
+      const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+      const res = await importAndroidKeystoreApi({
+        keystoreBase64: ksImportB64,
+        alias: ksImportAlias.trim(),
+        storePassword: ksImportPass,
+        token,
+        repoSlug,
+      });
+      setKeystoreStatus(res.status);
+      setShowKsImportForm(false);
+      setKsImportPass("");
+      setKsImportB64("");
+      setKsImportFileName("");
+      setKsBanner({ ok: true, text: res.message });
+    } catch (err: any) {
+      setKsBanner({ ok: false, text: err?.message || "تعذر استيراد ملف التوقيع." });
+    } finally {
+      setKsImporting(false);
+    }
+  };
+
+  const handleDeleteKeystore = () => {
+    showDialog({
+      title: "حذف مفتاح التوقيع المحلي",
+      message: "هل تريد مسح مفتاح التوقيع المحفوظ؟ لن يتأثر التطبيق المثبت حالياً، لكن ستحتاج لمفتاح للتحديثات المستقبلية الموقّعة.",
+      variant: "danger",
+      confirmText: "حذف المفتاح",
+      cancelText: "إلغاء",
+      onConfirm: async () => {
+        hideDialog();
+        try {
+          const res = await deleteAndroidKeystoreApi();
+          setKeystoreStatus(res.status);
+          setKsBanner({ ok: true, text: res.message });
+        } catch (err: any) {
+          setKsBanner({ ok: false, text: err?.message || "تعذر حذف المفتاح." });
+        }
+      },
+    });
+  };
+
+  const canInstallGithubOta = Boolean(githubUpdateResult?.otaReleaseAsset || githubUpdateResult?.otaArtifact);
+
+  return (
+    <div className="space-y-6 animate-fade-in max-w-4xl mx-auto pb-8">
+      {/* Section 1: Live App Updates strictly from GitHub */}
+      <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 md:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-700">
+          <div className="space-y-1">
+            <h3 className="text-base md:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Rocket size={20} className="text-amber-600 dark:text-amber-500 shrink-0" />
+              <span>تحديث التطبيق من GitHub</span>
+            </h3>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <span>البيئة: {PLATFORM_LABELS[runtimePlatform]}</span>
+              <span aria-hidden="true">·</span>
+              <span>الإصدار الحالي: v{formatDigits(effectiveCurrentVersion, digitStyle)}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {isOtaActive && installedOta
+                  ? `تحديث GitHub نشط (${installedOta.buildId})`
+                  : "النسخة الأساسية المدمجة"}
+              </span>
+              {formData.lastUpdateCheckAt && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>آخر فحص: {formatDateShort(formData.lastUpdateCheckAt)}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={checkingUpdates || installingGithubUpdate}
+              onClick={() => void handleCheckGithubUpdates()}
+              className="min-h-[44px] px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              {checkingUpdates ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+              <span>فحص تحديثات GitHub</span>
+            </button>
+
+            {isOtaActive && (
+              <button
+                type="button"
+                disabled={installingGithubUpdate}
+                onClick={handleRevertFactory}
+                className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+              >
+                <RotateCcw size={15} />
+                <span>النسخة الأصلية</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* GitHub Update Status Row (clean hairline divider layout) */}
+        {(githubUpdateResult || updateCheckError) && (
+          <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden bg-slate-50/70 dark:bg-slate-900/40 divide-y divide-slate-200 dark:divide-slate-700">
+            {updateCheckError && (
+              <div className="p-3.5 flex items-center gap-2 text-xs font-bold text-red-700 dark:text-red-300 bg-red-50/70 dark:bg-red-950/30">
+                <AlertTriangle size={16} className="shrink-0" />
+                <span>{updateCheckError}</span>
+              </div>
+            )}
+
+            {githubUpdateResult && (
+              <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2 text-xs md:text-sm font-bold text-slate-900 dark:text-white">
+                    {githubUpdateResult.hasUpdate ? (
+                      <AlertTriangle size={17} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    ) : (
+                      <CheckCircle2 size={17} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                    <span>
+                      {githubUpdateResult.hasUpdate
+                        ? `يتوفر تحديث جديد من GitHub (${githubUpdateResult.tagName || `v${githubUpdateResult.latestVersion || APP_BUNDLE_VERSION}`})`
+                        : githubUpdateResult.message}
+                    </span>
+                  </div>
+                  {(githubUpdateResult.releaseNotes || githubUpdateResult.publishedAt) && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                      {githubUpdateResult.releaseNotes || "حزمة إصدار سحابية"}
+                      {githubUpdateResult.publishedAt ? ` · ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}
+                    </p>
+                  )}
+                </div>
+
+                {canInstallGithubOta && (
+                  <button
+                    type="button"
+                    disabled={installingGithubUpdate || checkingUpdates}
+                    onClick={() => void handleInstallGithubUpdate()}
+                    className={`min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                      githubUpdateResult.hasUpdate
+                        ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                        : "bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {installingGithubUpdate ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                    <span>
+                      {githubUpdateResult.hasUpdate
+                        ? `تثبيت التحديث الآن (v${githubUpdateResult.latestVersion || effectiveCurrentVersion})`
+                        : "إعادة تثبيت نسخة GitHub"}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active GitHub OTA Download Progress */}
+        {installingGithubUpdate && (
+          <div className="space-y-2 p-3.5 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+              <span>{progressText || "جاري تنزيل التحديث من GitHub..."}</span>
+              <span>{formatDigits(progressPct, digitStyle)}%</span>
+            </div>
+            <div className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-md overflow-hidden">
+              <div
+                className="h-full bg-amber-600 transition-all duration-200"
+                style={{ width: `${Math.max(4, Math.min(100, progressPct))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Auto-Update Policy Controls */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 cursor-pointer min-h-[54px]">
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold text-slate-800 dark:text-white">
+                البحث التلقائي عن تحديثات GitHub
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                يفحص صفحة الإصدارات في GitHub تلقائياً عند تشغيل التطبيق
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={formData.autoCheckUpdates !== false}
+              onChange={(e) => updatePreference({ autoCheckUpdates: e.target.checked })}
+              className="w-5 h-5 accent-amber-600 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 cursor-pointer min-h-[54px]">
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold text-slate-800 dark:text-white">
+                التثبيت التلقائي الصامت للتحديثات الجديدة
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                ينزل التحديث فور صدوره على GitHub ويجهزه للتشغيل مباشرة
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(formData.autoInstallCloudUpdates)}
+              onChange={(e) => updatePreference({ autoInstallCloudUpdates: e.target.checked })}
+              className="w-5 h-5 accent-amber-600 cursor-pointer shrink-0"
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Section 2: No-PC Multi-Platform Cloud Builder via GitHub */}
+      <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 md:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-700">
+          <div className="space-y-1">
+            <h3 className="text-base md:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Terminal size={20} className="text-amber-600 dark:text-amber-500 shrink-0" />
+              <span>التحويل والبناء السحابي بدون حاسوب</span>
+            </h3>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {envLoading ? (
+                <span>جاري فحص جاهزية البيئة...</span>
+              ) : (
+                <>
+                  <span>
+                    ملفات الويب: {envInfo?.distReady ? `${formatDigits(envInfo.distFileCount, digitStyle)} ملف` : "جاهزة للبناء"}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={
+                      !hasCloudCredentials
+                        ? "text-amber-600 dark:text-amber-400 font-bold"
+                        : isGithubAccountFlagged
+                          ? "text-red-600 dark:text-red-400 font-bold"
+                          : "text-emerald-600 dark:text-emerald-400 font-bold"
+                    }
+                  >
+                    {!hasCloudCredentials
+                      ? "يلزم إدخال رمز GitHub في الإعدادات أدناه"
+                      : isGithubAccountFlagged
+                        ? `حساب GitHub مقيّد (${effectiveRepoSlug || "GitHub"}) — يلزم حساب بديل أو فك التقييد`
+                        : `متصل بـ ${effectiveRepoSlug || "GitHub"}`}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={Boolean(runningTarget) || Boolean(cloudTriggeringTarget)}
+            onClick={() => void handleCloudBuildTarget("all")}
+            className="min-h-[44px] px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50 transition"
+          >
+            {cloudTriggeringTarget === "all" ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : (
+              <Rocket size={16} />
+            )}
+            <span>تحويل وبناء الكل (APK + EXE + IPA)</span>
+          </button>
+        </div>
+
+        {/* Status Feedback Banner */}
+        {buildBanner && (
+          <div
+            ref={buildBannerRef}
+            className={`p-3.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-3 ${
+              buildBanner.ok
+                ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200"
+                : "bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
+            }`}
+          >
+            <span>{buildBanner.text}</span>
+            {buildLogs && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdvanced(true);
+                  setShowBuildLogs((v) => !v);
+                }}
+                className="underline whitespace-nowrap shrink-0"
+              >
+                {showBuildLogs ? "إخفاء السجل" : "عرض السجل"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Flagged Account or Disabled Private Actions Diagnostic */}
+        {isGithubAccountFlagged ? (
+          <div className="p-4 rounded-xl border border-red-300 dark:border-red-800 bg-red-50/90 dark:bg-red-950/30 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="text-red-600 dark:text-red-400 shrink-0 mt-0.5" size={18} />
+              <div className="space-y-1.5">
+                <div className="text-xs md:text-sm font-bold text-slate-900 dark:text-white">
+                  سبب توقف البناء السحابي ورسالة «Unable to enable Actions»
+                </div>
+                <p className="text-[11px] md:text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {githubFlagReason}
+                </p>
+                <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed font-semibold">
+                  مهم: هذا التقييد من خوادم شركة GitHub نفسها، ولن يزول برمز جديد من نفس الحساب المقيّد. لحل المشكلة فوراً من هاتفك خلال دقيقتين: سجّل حساب GitHub جديد ببريد إلكتروني آخر (أو عبر نافذة متصفح متخفّية) ثم أنشئ منه رمزاً جديداً والصقه بالأسفل.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void openExternalUrl("https://github.com/signup")}
+                className="min-h-[42px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+              >
+                <ExternalLink size={14} />
+                <span>١. إنشاء حساب GitHub جديد</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  void openExternalUrl(
+                    "https://github.com/settings/tokens/new?scopes=repo,workflow&description=Andrew-Tailor-Cloud-Build"
+                  )
+                }
+                className="min-h-[42px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center gap-1.5"
+              >
+                <ExternalLink size={14} />
+                <span>٢. إنشاء رمز بالحساب الجديد</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdvanced(true);
+                  setTimeout(() => {
+                    scrollElementIntoView(advancedRef.current);
+                    tokenInputRef.current?.focus();
+                  }, 120);
+                }}
+                className="min-h-[42px] px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+              >
+                <KeyRound size={14} />
+                <span>٣. لصق الرمز الجديد هنا</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void openExternalUrl("https://support.github.com/contact/account")}
+                className="min-h-[42px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-red-100/60 dark:hover:bg-slate-700 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-xl text-xs font-bold flex items-center gap-1.5"
+              >
+                <ExternalLink size={14} />
+                <span>٤. متابعة طلب فك التقييد</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          (cloudStatus?.actionsMayBeDisabled ||
+            (cloudStatus?.isPrivate && (!cloudStatus.runs || cloudStatus.runs.length === 0))) && (
+            <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" size={18} />
+                <div className="space-y-1">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    تفعيل البناء السحابي المجاني على GitHub
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    المستودع مسجل كـ «خاص (Private)»، وهو ما قد يعطل خوادم البناء المجانية. اضغط الزر أدناه لتحويله إلى «عام (Public)» وتفعيل البناء وبدء استخراج التطبيقات فوراً.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isFixingActions || isTogglingVisibility}
+                  onClick={() => void handleFixAndEnableActions(true)}
+                  className="min-h-[42px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isFixingActions ? <Loader2 size={14} className="animate-spin" /> : <Rocket size={14} />}
+                  <span>تحويل لعام وتفعيل البناء فوراً</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isFixingActions || isTogglingVisibility}
+                  onClick={() => void handleFixAndEnableActions(false)}
+                  className="min-h-[42px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isFixingActions ? <Loader2 size={14} className="animate-spin" /> : <KeyRound size={14} />}
+                  <span>تفعيل عبر API مع الإبقاء خاصاً</span>
+                </button>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* 4 Essential Platform Cards (APK + EXE + IPA + Instant PWA Install) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Android APK */}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                  <Smartphone size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>تطبيق أندرويد (APK)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAdvanced(true);
+                    setTimeout(() => scrollElementIntoView(keystoreRef.current), 120);
+                  }}
+                  className={`text-[10px] font-bold flex items-center gap-1 hover:underline ${
+                    keystoreStatus?.configured && keystoreStatus?.syncedToRepo
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-amber-600 dark:text-amber-400"
+                  }`}
+                >
+                  <ShieldCheck size={12} />
+                  <span>
+                    {keystoreStatus?.configured
+                      ? keystoreStatus.syncedToRepo
+                        ? "توقيع رسمي دائم ✓"
+                        : "مفتاح جاهز (بانتظار المزامنة)"
+                      : "وضع تجريبي · إعداد التوقيع"}
+                  </span>
+                </button>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                بناء ملف التثبيت المباشر لهواتف الأندرويد عبر GitHub وتنزيله فور الجاهزية.
+              </p>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {latestReleaseAssetByPlatform.android
+                  ? `ملف APK مباشر جاهز · ${formatBytes(latestReleaseAssetByPlatform.android.sizeInBytes, digitStyle)}`
+                  : latestArtifactByPlatform.android
+                    ? `ملف APK سحابي جاهز · ${formatBytes(latestArtifactByPlatform.android.sizeInBytes, digitStyle)}`
+                    : envInfo?.artifacts.androidApkPath
+                      ? `ملف APK محلي جاهز · ${formatBytes(envInfo.artifacts.androidApkSize, digitStyle)}`
+                      : "يستغرق البناء السحابي ٤ إلى ٦ دقائق ثم يظهر زر التنزيل مباشرة"}
+              </div>
+              {activeRunByPlatform.android && (() => {
+                const p = computeCloudRunProgress(activeRunByPlatform.android);
+                return (
+                  <div className="mt-2 space-y-1.5 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-200 tabular-nums">
+                      <span className="truncate">{p.stepLabel}</span>
+                      <span>{formatDigits(p.percent, digitStyle)}%</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-emerald-200/70 dark:bg-emerald-900 rounded-full overflow-hidden">
+                      <div className="h-full bg-emerald-600 transition-all duration-300" style={{ width: `${p.percent}%` }} />
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(runningTarget) || cloudTriggeringTarget === "android"}
+                onClick={() => void handlePlatformSmartBuild("android")}
+                className="min-h-[44px] flex-1 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+              >
+                {runningTarget === "android_apk" || cloudTriggeringTarget === "android" ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={15} />
+                )}
+                <span>تحويل وبناء APK</span>
+              </button>
+
+              {latestReleaseAssetByPlatform.android ? (
+                <button
+                  type="button"
+                  disabled={downloadingReleaseAssetId === latestReleaseAssetByPlatform.android.id}
+                  onClick={() => void handleDownloadCloudReleaseAsset(latestReleaseAssetByPlatform.android!)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingReleaseAssetId === latestReleaseAssetByPlatform.android.id ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل APK</span>
+                </button>
+              ) : latestArtifactByPlatform.android ? (
+                <button
+                  type="button"
+                  disabled={downloadingArtifactId === latestArtifactByPlatform.android.id}
+                  onClick={() => void handleDownloadCloudArtifact(latestArtifactByPlatform.android!)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingArtifactId === latestArtifactByPlatform.android.id ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل APK</span>
+                </button>
+              ) : envInfo?.artifacts.androidApkPath ? (
+                <button
+                  type="button"
+                  disabled={downloadingLocalTarget === "android_apk"}
+                  onClick={() => void handleLocalPackageDownload("android_apk")}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingLocalTarget === "android_apk" ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل APK</span>
+                </button>
+              ) : hasCloudRepo && effectiveRepoSlug ? (
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(`https://github.com/${effectiveRepoSlug}/releases`)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <ExternalLink size={14} />
+                  <span>التنزيلات</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Windows EXE */}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                <Monitor size={18} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span>برنامج كمبيوتر (Windows EXE)</span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                بناء ملف التثبيت الكامل والنسخة المحمولة لأجهزة ويندوز عبر GitHub مباشرة.
+              </p>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {latestReleaseAssetByPlatform.windows
+                  ? `ملف EXE مباشر جاهز · ${formatBytes(latestReleaseAssetByPlatform.windows.sizeInBytes, digitStyle)}`
+                  : latestArtifactByPlatform.windows
+                    ? `ملف EXE سحابي جاهز · ${formatBytes(latestArtifactByPlatform.windows.sizeInBytes, digitStyle)}`
+                    : envInfo?.artifacts.windowsExeName
+                      ? `ملف EXE محلي جاهز: ${envInfo.artifacts.windowsExeName}`
+                      : "يستغرق البناء السحابي ٤ إلى ٦ دقائق ثم يظهر زر التنزيل مباشرة"}
+              </div>
+              {activeRunByPlatform.windows && (() => {
+                const p = computeCloudRunProgress(activeRunByPlatform.windows);
+                return (
+                  <div className="mt-2 space-y-1.5 p-2.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 tabular-nums">
+                      <span className="truncate">{p.stepLabel}</span>
+                      <span>{formatDigits(p.percent, digitStyle)}%</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-indigo-200/70 dark:bg-indigo-900 rounded-full overflow-hidden">
+                      <div className="h-full bg-indigo-600 transition-all duration-300" style={{ width: `${p.percent}%` }} />
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(runningTarget) || cloudTriggeringTarget === "windows"}
+                onClick={() => void handlePlatformSmartBuild("windows")}
+                className="min-h-[44px] flex-1 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+              >
+                {runningTarget === "windows_exe" || cloudTriggeringTarget === "windows" ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={15} />
+                )}
+                <span>تحويل وبناء EXE</span>
+              </button>
+
+              {latestReleaseAssetByPlatform.windows ? (
+                <button
+                  type="button"
+                  disabled={downloadingReleaseAssetId === latestReleaseAssetByPlatform.windows.id}
+                  onClick={() => void handleDownloadCloudReleaseAsset(latestReleaseAssetByPlatform.windows!)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingReleaseAssetId === latestReleaseAssetByPlatform.windows.id ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل EXE</span>
+                </button>
+              ) : latestArtifactByPlatform.windows ? (
+                <button
+                  type="button"
+                  disabled={downloadingArtifactId === latestArtifactByPlatform.windows.id}
+                  onClick={() => void handleDownloadCloudArtifact(latestArtifactByPlatform.windows!)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingArtifactId === latestArtifactByPlatform.windows.id ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل EXE</span>
+                </button>
+              ) : envInfo?.artifacts.windowsExeName ? (
+                <button
+                  type="button"
+                  disabled={downloadingLocalTarget === "windows_exe"}
+                  onClick={() => void handleLocalPackageDownload("windows_exe")}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingLocalTarget === "windows_exe" ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل EXE</span>
+                </button>
+              ) : hasCloudRepo && effectiveRepoSlug ? (
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(`https://github.com/${effectiveRepoSlug}/releases`)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <ExternalLink size={14} />
+                  <span>التنزيلات</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* iPhone iOS IPA */}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                <Apple size={18} className="text-slate-800 dark:text-slate-200 shrink-0" />
+                <span>تطبيق آيفون (iOS IPA)</span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                بناء حزمة IPA جاهزة للتثبيت على هواتف الآيفون عبر AltStore أو Sideloadly بدون حاسوب ماك.
+              </p>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {latestReleaseAssetByPlatform.ios
+                  ? `ملف IPA مباشر جاهز · ${formatBytes(latestReleaseAssetByPlatform.ios.sizeInBytes, digitStyle)}`
+                  : latestArtifactByPlatform.ios
+                    ? `ملف IPA سحابي جاهز · ${formatBytes(latestArtifactByPlatform.ios.sizeInBytes, digitStyle)}`
+                    : "يستغرق البناء على خوادم macOS من ٥ إلى ٨ دقائق"}
+              </div>
+              {activeRunByPlatform.ios && (() => {
+                const p = computeCloudRunProgress(activeRunByPlatform.ios);
+                return (
+                  <div className="mt-2 space-y-1.5 p-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 border border-slate-300 dark:border-slate-700">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+                      <span className="truncate">{p.stepLabel}</span>
+                      <span>{formatDigits(p.percent, digitStyle)}%</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full overflow-hidden">
+                      <div className="h-full bg-amber-600 transition-all duration-300" style={{ width: `${p.percent}%` }} />
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(runningTarget) || cloudTriggeringTarget === "ios"}
+                onClick={() => void handlePlatformSmartBuild("ios")}
+                className="min-h-[44px] flex-1 px-3 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+              >
+                {runningTarget === "ios_sync" || cloudTriggeringTarget === "ios" ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={15} />
+                )}
+                <span>تحويل وبناء IPA</span>
+              </button>
+
+              {latestReleaseAssetByPlatform.ios ? (
+                <button
+                  type="button"
+                  disabled={downloadingReleaseAssetId === latestReleaseAssetByPlatform.ios.id}
+                  onClick={() => void handleDownloadCloudReleaseAsset(latestReleaseAssetByPlatform.ios!)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingReleaseAssetId === latestReleaseAssetByPlatform.ios.id ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل IPA</span>
+                </button>
+              ) : latestArtifactByPlatform.ios ? (
+                <button
+                  type="button"
+                  disabled={downloadingArtifactId === latestArtifactByPlatform.ios.id}
+                  onClick={() => void handleDownloadCloudArtifact(latestArtifactByPlatform.ios!)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {downloadingArtifactId === latestArtifactByPlatform.ios.id ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Download size={15} />
+                  )}
+                  <span>تنزيل IPA</span>
+                </button>
+              ) : hasCloudRepo && effectiveRepoSlug ? (
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(`https://github.com/${effectiveRepoSlug}/releases`)}
+                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <ExternalLink size={14} />
+                  <span>التنزيلات</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Instant App Install on Current Device (PWA) */}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                <Globe size={18} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                <span>التثبيت المباشر على الجهاز (PWA)</span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                ثبّت التطبيق فوراً على شاشة الهاتف أو الكمبيوتر ليعمل كتطبيق مستقل بدون إنترنت.
+              </p>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {envInfo?.distReady
+                  ? `آخر بناء ويب: ${formatDateShort(envInfo.distBuiltAt)}`
+                  : "جاهز للتثبيت المباشر"}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <PWAInstallButton variant="compact" />
+
+              <button
+                type="button"
+                disabled={!envInfo || Boolean(runningTarget)}
+                onClick={() => void handleRunBuild("web")}
+                className="min-h-[44px] flex-1 px-3 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+              >
+                {runningTarget === "web" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
+                <span>تحديث نسخة الويب</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Cloud Build Runs & Direct Downloads */}
+        {hasCloudRepo && cloudStatus && (
+          <div className="border-t border-slate-200 dark:border-slate-700 pt-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <PackageCheck size={17} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>عمليات البناء والملفات الجاهزة ({cloudStatus.repoSlug})</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold">
+                {hasActiveCloudRun && (
+                  <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                    <Loader2 size={12} className="animate-spin" />
+                    <span>تحديث تلقائي مباشر</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={cloudStatusLoading}
+                  onClick={() => void refreshCloudBuildStatus(false)}
+                  className="text-slate-700 dark:text-slate-200 hover:text-amber-600 flex items-center gap-1 disabled:opacity-50"
+                >
+                  <RefreshCw size={12} className={cloudStatusLoading ? "animate-spin" : ""} />
+                  <span>تحديث</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openExternalUrl(
+                      cloudStatus.releasesUrl || `https://github.com/${cloudStatus.repoSlug}/releases`
+                    )
+                  }
+                  className="text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                >
+                  <span>صفحة Releases</span>
+                  <ExternalLink size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openExternalUrl(
+                      cloudStatus.actionsUrl || `https://github.com/${cloudStatus.repoSlug}/actions`
+                    )
+                  }
+                  className="text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1"
+                >
+                  <span>سجل Actions</span>
+                  <ExternalLink size={12} />
+                </button>
+              </div>
+            </div>
+
+            {cloudStatus.rateLimited && !isGithubAccountFlagged && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
+                {cloudStatus.rateLimitMessage}
+              </div>
+            )}
+
+            {/* Direct Release Installers (.apk / .exe / .ipa / OTA) */}
+            {cloudStatus.releaseAssets && cloudStatus.releaseAssets.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  ملفات التثبيت المباشرة الجاهزة:
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {cloudStatus.releaseAssets.slice(0, 6).map((asset) => (
+                    <div
+                      key={`rel-${asset.id}`}
+                      className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-emerald-200 dark:border-emerald-800/60"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {asset.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {asset.tagName ? `${asset.tagName} · ` : ""}
+                          {formatBytes(asset.sizeInBytes, digitStyle)} · {formatDateShort(asset.createdAt)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={downloadingReleaseAssetId === asset.id}
+                        onClick={() => void handleDownloadCloudReleaseAsset(asset)}
+                        className="min-h-[38px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                      >
+                        {downloadingReleaseAssetId === asset.id ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Download size={14} />
+                        )}
+                        <span>تنزيل</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Recent Workflow Runs with Live Cancel & Retry */}
+            {cloudStatus.runs.length > 0 ? (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  سجل مهام البناء السحابي:
+                </div>
+                <div className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden bg-slate-50/40 dark:bg-slate-900/40">
+                  {cloudStatus.runs.slice(0, 4).map((run) => {
+                    const isRunning =
+                      run.status === "queued" || run.status === "in_progress" || run.status === "waiting";
+                    const isSuccess = run.status === "completed" && run.conclusion === "success";
+                    const isFailed = run.status === "completed" && !isSuccess && run.conclusion !== "cancelled";
+                    const progress = computeCloudRunProgress(run);
+                    return (
+                      <div key={run.id} className="p-3 space-y-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {isRunning ? (
+                              <Loader2 size={16} className="animate-spin text-amber-600 shrink-0" />
+                            ) : isSuccess ? (
+                              <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                            ) : (
+                              <XCircle size={16} className="text-red-500 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {run.name}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {isRunning
+                                  ? `${progress.stepLabel} (${formatDigits(progress.percent, digitStyle)}%)`
+                                  : isSuccess
+                                    ? "اكتمل البناء بنجاح"
+                                    : run.conclusion === "cancelled"
+                                      ? "تم إيقاف البناء"
+                                      : `فشل البناء (${run.conclusion || run.status})`}
+                                {" · "}
+                                {formatDateShort(run.updatedAt)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isRunning && (
+                              <button
+                                type="button"
+                                disabled={cancellingRunId === run.id}
+                                onClick={() => void handleCancelCloudRun(run.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                              >
+                                {cancellingRunId === run.id ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                  <StopCircle size={12} />
+                                )}
+                                <span>إيقاف</span>
+                              </button>
+                            )}
+
+                            {isFailed && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={diagLoadingRunId === run.id}
+                                  onClick={() => void handleInspectCloudRun(run)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  {diagLoadingRunId === run.id ? (
+                                    <Loader2 size={12} className="animate-spin" />
+                                  ) : (
+                                    <FileText size={12} />
+                                  )}
+                                  <span>{openDiagRunId === run.id ? "إخفاء الخطأ" : "قراءة سبب الفشل"}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(cloudTriggeringTarget)}
+                                  onClick={() => void handleRetryCloudRun(run)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <RefreshCw size={12} />
+                                  <span>إعادة</span>
+                                </button>
+                              </>
+                            )}
+
+                            {!isFailed && !isRunning && (
+                              <button
+                                type="button"
+                                disabled={diagLoadingRunId === run.id}
+                                onClick={() => void handleInspectCloudRun(run)}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                              >
+                                {diagLoadingRunId === run.id ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                  <FileText size={12} />
+                                )}
+                                <span>{openDiagRunId === run.id ? "إخفاء السجل" : "قراءة السجل"}</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => void openExternalUrl(run.htmlUrl)}
+                              title="فتح في GitHub"
+                              className="px-2 py-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 hover:text-amber-600 flex items-center gap-1"
+                            >
+                              <ExternalLink size={12} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isRunning && (
+                          <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-amber-600 transition-all duration-300 rounded-full"
+                              style={{ width: `${progress.percent}%` }}
+                            />
+                          </div>
+                        )}
+
+                        {openDiagRunId === run.id && (
+                          <div className="mt-2 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950/70 space-y-2.5">
+                            {diagLoadingRunId === run.id ? (
+                              <div className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 py-2">
+                                <Loader2 size={15} className="animate-spin text-amber-600" />
+                                <span>جاري سحب سجل البناء من GitHub وتحليل الخطأ...</span>
+                              </div>
+                            ) : diagErrorMap[run.id] ? (
+                              <div className="flex items-center justify-between gap-2 text-xs font-bold text-red-700 dark:text-red-300">
+                                <span>{diagErrorMap[run.id]}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void openExternalUrl(run.htmlUrl)}
+                                  className="underline whitespace-nowrap shrink-0"
+                                >
+                                  فتح GitHub
+                                </button>
+                              </div>
+                            ) : diagResultMap[run.id] ? (() => {
+                              const diag = diagResultMap[run.id];
+                              const linesToShow =
+                                diag.errorLines.length > 0
+                                  ? diag.errorLines.join("\n")
+                                  : diag.logTail || "لا توجد تفاصيل إضافية متاحة لهذا التشغيل.";
+                              return (
+                                <div className="space-y-2.5">
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <div className="space-y-0.5">
+                                      <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                        {diag.conclusion === "success" ? (
+                                          <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                                        ) : (
+                                          <AlertTriangle size={14} className="text-red-600 dark:text-red-400 shrink-0" />
+                                        )}
+                                        <span>{diag.diagnosisTitleAr}</span>
+                                      </div>
+                                      {(diag.failedJobName || diag.failedStepName) && (
+                                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                          {diag.failedJobName ? `المهمة: ${diag.failedJobName}` : ""}
+                                          {diag.failedJobName && diag.failedStepName ? " · " : ""}
+                                          {diag.failedStepName ? `الخطوة: ${diag.failedStepName}` : ""}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopyDiagLog(run.id, diag)}
+                                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1"
+                                    >
+                                      {copiedLogRunId === run.id ? (
+                                        <>
+                                          <Check size={12} className="text-emerald-600" />
+                                          <span>تم النسخ</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy size={12} />
+                                          <span>نسخ الخطأ</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+
+                                  <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                                    {diag.diagnosisAr}
+                                  </p>
+                                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
+                                    الحل المقترح: {diag.solutionAr}
+                                  </div>
+
+                                  <pre
+                                    dir="ltr"
+                                    className="rounded-lg bg-slate-950 text-slate-200 p-3 text-[10px] font-mono max-h-48 overflow-auto whitespace-pre-wrap break-words border border-slate-800"
+                                  >
+                                    {linesToShow}
+                                  </pre>
+                                </div>
+                              );
+                            })() : null}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              !isGithubAccountFlagged &&
+              (!cloudStatus.releaseAssets || cloudStatus.releaseAssets.length === 0) && (
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 text-xs text-slate-500 dark:text-slate-400">
+                  لا توجد عمليات بناء سابقة بعد. اضغط على أي منصة أعلاه (مثل «تحويل وبناء APK») وسيظهر التقدم ورابط التنزيل هنا تلقائياً.
+                </div>
+              )
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Section 3: Essential GitHub Connection & Version Controls (Cleanly Collapsed when healthy) */}
+      <section
+        ref={advancedRef}
+        className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="w-full p-5 flex items-center justify-between gap-3 text-right hover:bg-slate-50 dark:hover:bg-slate-800/70 transition"
+        >
+          <div className="flex items-center gap-2.5">
+            <SlidersHorizontal size={18} className="text-slate-600 dark:text-slate-300 shrink-0" />
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                إعدادات الربط بـ GitHub ورقم الإصدار
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {!hasCloudCredentials
+                  ? "إدخال رمز GitHub وتحديد المستودع"
+                  : isGithubAccountFlagged
+                    ? `يتطلب تبديل رمز GitHub · (${effectiveRepoSlug || "مقيّد"})`
+                    : `مرتبط بـ (${effectiveRepoSlug || "GitHub"}) · الإصدار الموحّد v${formatDigits(effectiveCurrentVersion, digitStyle)}`}
+              </div>
+            </div>
+          </div>
+          {showAdvanced ? (
+            <ChevronUp size={18} className="text-slate-500 shrink-0" />
+          ) : (
+            <ChevronDown size={18} className="text-slate-500 shrink-0" />
+          )}
+        </button>
+
+        {showAdvanced && (
+          <div className="p-5 md:p-6 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-6">
+            {/* Sub-section A: GitHub Token & Repo Setup */}
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h4 className="text-xs md:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <KeyRound size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>بيانات الاتصال بـ GitHub</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    أنشئ رمزاً بصلاحية repo + workflow ثم الصقه واضغط «فحص وحفظ الرمز السحابي».
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openExternalUrl(
+                      "https://github.com/settings/tokens/new?scopes=repo,workflow&description=Andrew-Tailor-Cloud-Build"
+                    )
+                  }
+                  className="min-h-[38px] px-3 py-1.5 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink size={13} />
+                  <span>١. إنشاء رمز GitHub جديد</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      ٢. الصق رمز الدخول السحابي (GitHub Token) *
+                    </label>
+                    {!formData.githubWorkflowToken?.trim() && envInfo?.hasServerCloudToken && (
+                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        يوجد رمز افتراضي في الخادم
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative flex items-center">
+                    <input
+                      ref={tokenInputRef}
+                      type={showTokenText ? "text" : "password"}
+                      dir="ltr"
+                      value={formData.githubWorkflowToken || ""}
+                      onChange={(e) => handleTokenInputChange(e.target.value)}
+                      placeholder={
+                        envInfo?.hasServerCloudToken
+                          ? envInfo.serverTokenMasked || "ghp_••••••••••••••••"
+                          : "ghp_xxxxxxxxxxxxxxxxxxxx"
+                      }
+                      className="w-full px-3 py-2.5 pl-16 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
+                    />
+                    <div className="absolute left-1.5 flex items-center gap-1">
+                      {formData.githubWorkflowToken?.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCloudVerified(null);
+                            setCloudStatus(null);
+                            updatePreference({ githubWorkflowToken: "", githubRepoSlug: "" });
+                          }}
+                          title="مسح الرمز المخصص"
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg"
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowTokenText((v) => !v)}
+                        title={showTokenText ? "إخفاء الرمز" : "إظهار الرمز"}
+                        className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg"
+                      >
+                        {showTokenText ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    لصق رمز حساب جديد هنا يتجاوز الرمز الافتراضي فوراً (اترك اسم المستودع فارغاً ليُنشأ تلقائياً في الحساب الجديد).
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    اسم المستودع على GitHub (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={formData.githubRepoSlug || ""}
+                    onChange={(e) => updatePreference({ githubRepoSlug: e.target.value })}
+                    placeholder="andrew-tailor-app أو username/andrew-tailor-app"
+                    className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+
+              {cloudVerified && (
+                <div
+                  className={`p-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-2 ${
+                    cloudVerified.accountFlagged
+                      ? "bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
+                      : "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                  }`}
+                >
+                  {cloudVerified.accountFlagged ? (
+                    <AlertTriangle size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                  ) : (
+                    <CheckCircle2 size={15} className="shrink-0" />
+                  )}
+                  <span>{cloudVerified.message}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={verifyingToken}
+                  onClick={() => void handleVerifyAndSaveCloudToken()}
+                  className="min-h-[40px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {verifyingToken ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                  <span>فحص وحفظ الرمز السحابي</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(cloudTriggeringTarget)}
+                  onClick={() => void handleCloudBuildTarget("sync_only")}
+                  className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {cloudTriggeringTarget === "sync_only" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <UploadCloud size={14} />
+                  )}
+                  <span>مزامنة الكود إلى GitHub فقط</span>
+                </button>
+
+                {cloudStatus && (
+                  <button
+                    type="button"
+                    disabled={isTogglingVisibility || isFixingActions}
+                    onClick={() => void handleToggleRepoVisibility(!cloudStatus.isPrivate)}
+                    className="min-h-[40px] px-3.5 py-2 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isTogglingVisibility ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : cloudStatus.isPrivate ? (
+                      <Unlock size={13} />
+                    ) : (
+                      <Lock size={13} />
+                    )}
+                    <span>{cloudStatus.isPrivate ? "تحويل المستودع إلى عام" : "تحويل المستودع إلى خاص"}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Sub-section B: Official Android Release Keystore Manager */}
+            <div ref={keystoreRef} className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h4 className="text-xs md:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <ShieldCheck size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>توقيع أندرويد الرسمي الدائم (Release Keystore)</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    يجعل ملفات APK القادمة موقّعة بمفتاح دائم ثابت لتثبيت التحديثات فوق النسخة السابقة مباشرة دون حذف البيانات.
+                  </p>
+                </div>
+
+                <span
+                  className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                    keystoreStatus?.configured
+                      ? keystoreStatus.syncedToRepo
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-amber-600 dark:text-amber-400"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  {keystoreStatus?.configured
+                    ? keystoreStatus.syncedToRepo
+                      ? "مفعّل ومزامن مع GitHub ✓"
+                      : "محفوظ محلياً · بانتظار المزامنة"
+                    : "غير مُعد (وضع Debug التجريبي)"}
+                </span>
+              </div>
+
+              {ksBanner && (
+                <div
+                  className={`p-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-2 ${
+                    ksBanner.ok
+                      ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                      : "bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200"
+                  }`}
+                >
+                  {ksBanner.ok ? <CheckCircle2 size={14} className="shrink-0" /> : <AlertTriangle size={14} className="shrink-0" />}
+                  <span>{ksBanner.text}</span>
+                </div>
+              )}
+
+              {keystoreStatus?.configured && (
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
+                    <span>
+                      المعرف (Alias): <strong className="font-mono">{keystoreStatus.alias}</strong>
+                    </span>
+                    <span className="tabular-nums text-slate-500 dark:text-slate-400">
+                      {formatBytes(keystoreStatus.sizeBytes, digitStyle)}
+                      {keystoreStatus.lastSyncedAt ? ` · مزامن ${formatDateShort(keystoreStatus.lastSyncedAt)}` : ""}
+                    </span>
+                  </div>
+                  {keystoreStatus.sha256 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
+                        SHA-256: {keystoreStatus.sha256}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(keystoreStatus.sha256).then(() => {
+                            setCopiedSha(true);
+                            setTimeout(() => setCopiedSha(false), 2000);
+                          });
+                        }}
+                        className="text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-600 flex items-center gap-1 shrink-0"
+                      >
+                        {copiedSha ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                        <span>{copiedSha ? "نُسخ" : "نسخ"}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!keystoreStatus?.configured ? (
+                  <button
+                    type="button"
+                    disabled={ksGenerating}
+                    onClick={() => void handleGenerateAndSyncKeystore()}
+                    className="min-h-[40px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {ksGenerating ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+                    <span>إنشاء ومزامنة مفتاح توقيع رسمي الآن</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={ksSyncing}
+                      onClick={() => void handleSyncKeystoreNow()}
+                      className="min-h-[40px] px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {ksSyncing ? <Loader2 size={14} className="animate-spin" /> : <UploadCloud size={14} />}
+                      <span>{keystoreStatus.syncedToRepo ? "إعادة مزامنة المفتاح مع GitHub" : "مزامنة المفتاح مع GitHub الآن"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={ksDownloading}
+                      onClick={() => void handleDownloadKeystoreBackup()}
+                      className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {ksDownloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                      <span>تنزيل نسخة احتياطية</span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowKsImportForm((v) => !v)}
+                  className="min-h-[40px] px-3.5 py-2 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload size={13} />
+                  <span>{showKsImportForm ? "إغلاق الاستيراد" : "استيراد ملف Keystore"}</span>
+                </button>
+
+                {keystoreStatus?.configured && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteKeystore}
+                    className="min-h-[40px] px-3 py-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Trash2 size={13} />
+                    <span>مسح</span>
+                  </button>
+                )}
+              </div>
+
+              {showKsImportForm && (
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        ملف (.keystore / .jks / .p12)
+                      </span>
+                      <input
+                        type="file"
+                        accept=".keystore,.jks,.p12,.pfx"
+                        onChange={handleSelectKeystoreFile}
+                        className="block w-full text-[11px] text-slate-600 dark:text-slate-300 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-amber-600 file:text-white hover:file:bg-amber-700 cursor-pointer"
+                      />
+                      {ksImportFileName && (
+                        <span className="block text-[10px] text-emerald-600 truncate">{ksImportFileName}</span>
+                      )}
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        اسم المفتاح (Key Alias)
+                      </span>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={ksImportAlias}
+                        onChange={(e) => setKsImportAlias(e.target.value)}
+                        placeholder="andrew_release"
+                        className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
+                      />
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        كلمة مرور المفتاح
+                      </span>
+                      <input
+                        type="password"
+                        dir="ltr"
+                        value={ksImportPass}
+                        onChange={(e) => setKsImportPass(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={ksImporting}
+                    onClick={() => void handleImportKeystoreSubmit()}
+                    className="min-h-[38px] px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {ksImporting ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                    <span>حفظ ومزامنة المفتاح المستورد</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Sub-section C: Unified Versioning */}
+            <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  إدارة رقم الإصدار الموحّد في جميع المنصات
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <select
+                    value={bumpType}
+                    onChange={(e) => setBumpType(e.target.value as VersionBumpKind)}
+                    className="min-h-[38px] px-2.5 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-100 outline-none"
+                  >
+                    <option value="patch">ترقية فرعية (+0.0.1)</option>
+                    <option value="minor">إصدار ميزات (+0.1.0)</option>
+                    <option value="major">إصدار رئيسي (+1.0.0)</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    disabled={isBumpingVersion || Boolean(runningTarget)}
+                    onClick={() => void handleBumpAllVersionsNow()}
+                    className="min-h-[38px] px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-amber-600 dark:hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isBumpingVersion ? <Loader2 size={14} className="animate-spin" /> : <ArrowUpCircle size={14} />}
+                    <span>ترقية الإصدار للكل الآن</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                <div>
+                  <span className="block text-slate-400">الويب / PWA</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
+                    v{formatDigits(versionSnapshot?.platforms.web || effectiveCurrentVersion, digitStyle)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">أندرويد APK</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
+                    v{formatDigits(versionSnapshot?.platforms.androidVersion || effectiveCurrentVersion, digitStyle)}
+                    {versionSnapshot?.platforms.androidCode ? ` (#${formatDigits(versionSnapshot.platforms.androidCode, digitStyle)})` : ""}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">ويندوز EXE</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
+                    v{formatDigits(versionSnapshot?.platforms.electron || effectiveCurrentVersion, digitStyle)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">آيفون IPA</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
+                    v{formatDigits(versionSnapshot?.platforms.iosVersion || effectiveCurrentVersion, digitStyle)}
+                    {versionSnapshot?.platforms.iosBuildNumber ? ` (#${formatDigits(versionSnapshot.platforms.iosBuildNumber, digitStyle)})` : ""}
+                  </span>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoBumpOnBuild}
+                  onChange={(e) => setAutoBumpOnBuild(e.target.checked)}
+                  className="w-4 h-4 accent-amber-600"
+                />
+                <span>ترقية رقم الإصدار تلقائياً مع كل تحديث أو بناء جديد</span>
+              </label>
+
+              {showBuildLogs && buildLogs && (
+                <div
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-950 text-slate-200 p-3.5 text-[11px] font-mono max-h-56 overflow-y-auto whitespace-pre-wrap"
+                  dir="ltr"
+                >
+                  {buildLogs}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};
+
+export default PlatformUpdatesSettingsTab;

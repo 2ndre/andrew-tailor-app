@@ -1,0 +1,25 @@
+{
+  "name": "أندرو للخياطة",
+  "description": "نظام أندرو الشامل لإدارة محلات ومشاغل الخياطة وقص وتصميم الأزياء وإدارة الفواتير والطباعة والتزامن السحابي لكافة المنصات (الويب، أندرويد، آيفون، وويندوز).",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation",
+    "clipboard-read",
+    "clipboard-write",
+    "notifications",
+    "window-management",
+    "background-sync",
+    "local-fonts",
+    "bluetooth",
+    "usb",
+    "serial",
+    "hid",
+    "screen-wake-lock",
+    "storage-access",
+    "display-capture"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

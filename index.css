@@ -1,0 +1,310 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    overscroll-behavior-y: none;
+    overscroll-behavior-x: none;
+    overflow-x: hidden;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    /* Updated font stack: Cairo first, then system fonts for offline fallback */
+    font-family:
+      "Cairo",
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      Roboto,
+      "Helvetica Neue",
+      Arial,
+      sans-serif;
+    background-color: #f8fafd;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: none;
+    overscroll-behavior-x: none;
+    overflow-x: hidden;
+    overflow-x: clip;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    -webkit-touch-callout: default;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .dark body {
+    background-color: #0a101f;
+    color: #f8fafd;
+  }
+
+  /* Density Classes */
+  html.ui-compact {
+    font-size: 14px;
+  }
+
+  html.ui-comfortable {
+    font-size: 16px;
+  }
+
+  /* Force high contrast for all inputs */
+  input,
+  textarea,
+  select {
+    @apply text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500;
+  }
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f1f1;
+}
+.dark ::-webkit-scrollbar-track {
+  background: #1e293b;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #475569;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.msm-scroll-locked::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+.msm-scroll-locked {
+  overflow: hidden !important;
+  overflow-x: hidden !important;
+  overflow-y: hidden !important;
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+}
+
+/* --- NATIVE SCANNER TRANSPARENCY FIX --- */
+html.scanner-active,
+body.scanner-active {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+body.scanner-active > *:not(.scanner-portal) {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+body.scanner-active #root {
+  display: none !important;
+}
+
+body.scanner-active .scanner-portal {
+  display: flex !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  background-color: transparent !important;
+}
+
+/* Highlight Animation for Deep Linking */
+@keyframes border-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgba(245, 158, 11, 0);
+    transform: scale(1.02);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+    transform: scale(1);
+  }
+}
+
+.highlight-pulse {
+  animation: border-pulse 1.5s infinite;
+  border: 2px solid #f59e0b !important;
+  z-index: 50;
+  position: relative;
+}
+
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+.dark .custom-scrollbar {
+  scrollbar-color: #475569 transparent;
+}
+
+@layer utilities {
+  /* Fix for Phones in Landscape Mode */
+  /* If height is small (phone landscape), force mobile UI layout */
+  @media (max-height: 500px) and (orientation: landscape) and (max-width: 900px) {
+    /* Force single column for order cards */
+    .force-mobile-grid {
+      grid-template-columns: 1fr !important;
+    }
+
+    /* Force mobile bottom bar to show */
+    .force-mobile-bottom-nav {
+      display: block !important;
+    }
+
+    /* Force mobile menu to show */
+    .force-mobile-menu {
+      display: flex !important;
+    }
+
+    /* Hide desktop-only elements in header */
+    .hide-on-mobile-landscape {
+      display: none !important;
+    }
+
+    /* Add padding for bottom nav */
+    .mobile-landscape-padding-fix {
+      padding-bottom: 80px !important;
+    }
+  }
+}
+
+/* Cross-Platform Responsive Range Slider Touch Optimization (Android, iOS Safari, Web, Desktop) */
+input[type="range"] {
+  touch-action: none;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+input[type="range"]:focus {
+  outline: none;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.32);
+}
+
+.dark input[type="range"]::-webkit-slider-runnable-track {
+  background: rgba(51, 65, 85, 0.85);
+}
+
+input[type="range"].range-transparent-track::-webkit-slider-runnable-track {
+  background: transparent;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.45);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+  border: 2.5px solid #ffffff;
+}
+
+input[type="range"]:active::-webkit-slider-thumb,
+input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+  background: #d97706;
+}
+
+input[type="range"]::-moz-range-track {
+  height: 10px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.32);
+}
+
+.dark input[type="range"]::-moz-range-track {
+  background: rgba(51, 65, 85, 0.85);
+}
+
+input[type="range"].range-transparent-track::-moz-range-track {
+  background: transparent;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #f59e0b;
+  cursor: pointer;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.45);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+input[type="range"]:active::-moz-range-thumb,
+input[type="range"]:hover::-moz-range-thumb {
+  transform: scale(1.18);
+  background: #d97706;
+}
+
+/* Fix html2canvas FontMetrics baseline calculation (Tailwind preflight sets img { display: block }, pushing all text downward) */
+body > div[style*="visibility: hidden"] img,
+body > div[style*="visibility:hidden"] img {
+  display: inline !important;
+}
+
+@media print {
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
+  }
+  p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol,
+  h1, h2, h3, h4, h5, h6, table, thead, tbody, tr,
+  .field-value, .amount-value, .notes-value, .code-text,
+  .shop-title, .shop-name, .shop-desc, .shop-info,
+  .doc-title, .title, .order-title, .item-name,
+  .row, .t-row, .total-row, .footer-text, .linear-meta,
+  .m-label, .m-lbl, .m-val, .m-num, .m-value,
+  .label-card, .container, .print-page, .receipt-container, .thermal-receipt, .doc-container {
+    overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
+    text-overflow: clip !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
