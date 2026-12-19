@@ -186,6 +186,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [ksImportAlias, setKsImportAlias] = useState("andrew_release");
   const [ksImportPass, setKsImportPass] = useState("");
   const [ksBanner, setKsBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedSha1, setCopiedSha1] = useState(false);
   const [copiedSha, setCopiedSha] = useState(false);
 
   // Feature 3: In-App Cloud Build Failure Log Reader State
@@ -2405,6 +2406,26 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       {keystoreStatus.lastSyncedAt ? ` · مزامن ${formatDateShort(keystoreStatus.lastSyncedAt)}` : ""}
                     </span>
                   </div>
+                  {keystoreStatus.sha1 && (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400 font-bold truncate" dir="ltr">
+                        SHA-1 (لـ Google Cloud): {keystoreStatus.sha1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(keystoreStatus.sha1).then(() => {
+                            setCopiedSha1(true);
+                            setTimeout(() => setCopiedSha1(false), 2000);
+                          });
+                        }}
+                        className="text-[10px] font-bold text-amber-700 dark:text-amber-400 hover:text-amber-600 flex items-center gap-1 shrink-0"
+                      >
+                        {copiedSha1 ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                        <span>{copiedSha1 ? "نُسخ" : "نسخ"}</span>
+                      </button>
+                    </div>
+                  )}
                   {keystoreStatus.sha256 && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">

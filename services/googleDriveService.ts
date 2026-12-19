@@ -538,13 +538,20 @@ const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutM
 };
 
 // --- MANUAL TOKEN EXCHANGE (Code Flow + PKCE) ---
-const exchangeCodeForToken = async (code: string, redirectUri: string = 'https://localhost'): Promise<boolean> => {
+const exchangeCodeForToken = async (
+    code: string,
+    redirectUri: string = 'https://localhost',
+    options?: { usePkce?: boolean }
+): Promise<boolean> => {
     try {
         lastAuthError = '';
         let tokenData: any = null;
         let proxySuccess = false;
         let sawMissingSecret = false;
-        const storedVerifier = lastPkceVerifier || (await getStoredValue(PKCE_VERIFIER_KEY)) || '';
+        const usePkce = options?.usePkce !== false;
+        const storedVerifier = usePkce
+            ? (lastPkceVerifier || (await getStoredValue(PKCE_VERIFIER_KEY)) || '')
+            : '';
 
         const currentOrigin = typeof window !== 'undefined' ? window.location.origin : null;
         const serverUrlsToTry = await getServerUrlsToTry();
@@ -1320,7 +1327,25 @@ export const handleAuthClick = async (
             throw "Bypass_Native_For_Custom_Dynamic_Flow";
         }
 
-        const googleUser = await GoogleAuth.signIn();
+        let googleUser: any;
+        try {
+            googleUser = await GoogleAuth.signIn();
+        } catch (nativeErr: any) {
+            const rawCode = String(nativeErr?.code || nativeErr?.error || '');
+            const rawMsg = String(nativeErr?.message || nativeErr || '').toLowerCase();
+            if (
+                rawCode === '12501' ||
+                rawMsg.includes('12501') ||
+                rawMsg.includes('sign_in_cancelled') ||
+                rawMsg.includes('user_cancelled') ||
+                rawMsg.includes('canceled') ||
+                rawMsg.includes('cancelled')
+            ) {
+                throw new Error('USER_CANCELLED');
+            }
+            throw nativeErr;
+        }
+
         const token = googleUser.authentication?.accessToken;
         const authCode =
             googleUser.serverAuthCode ||
@@ -1328,13 +1353,11 @@ export const handleAuthClick = async (
             (googleUser as any).authentication?.serverAuthCode;
 
         if (authCode) {
-            const success = await exchangeCodeForToken(authCode, "");
+            const success = await exchangeCodeForToken(authCode, "", { usePkce: false });
             if (success) return;
-            if (token) {
-                await saveTokens({ access_token: token, expires_in: 3600 });
-                return;
-            }
-            throw new Error("فشل تبادل رمز التفويض بالوصول");
+            throw new Error(
+                lastAuthError || "فشل تبادل رمز التفويض بالوصول السحابي (Google Drive & Gmail)"
+            );
         }
         if (token) {
             await saveTokens({ access_token: token, expires_in: 3600 });

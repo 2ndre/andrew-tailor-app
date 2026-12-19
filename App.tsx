@@ -5489,7 +5489,6 @@ const App: React.FC = () => {
     }
 
     triggerSyncStatusDisplay();
-    const isMobile = Capacitor.isNativePlatform();
     const verifiedOnline = await backgroundSync.verifyOnlineConnectivity(2200);
     if (!isOnline && !verifiedOnline) {
       showDialog({
@@ -5525,13 +5524,8 @@ const App: React.FC = () => {
       activeSettings.googleDriveProxyUrl
     );
 
-    // On mobile / Android / iOS, show the internal approval modal
-    if (isMobile) {
-      setIsAndroidAuthOpen(true);
-      return "interactive";
-    }
-
-    // On Web / Desktop, trigger the official Google Identity Services / Electron auth flow
+    // Trigger native automatic Google Sign-In on Android/iOS (or official Google Identity / Electron flow on Web/Desktop)
+    // and fall back to the interactive browser modal only if native auth is unavailable or fails.
     try {
       const authUser = await googleDrive.handleAuthClick(activeSettings.googleDriveConnectedUser?.email);
       setIsDriveConnected(true);
@@ -5587,10 +5581,16 @@ const App: React.FC = () => {
       });
       return "connected";
     } catch (err: any) {
-      if (err?.message === "USER_CANCELLED") {
+      const errMsg = String(err?.message || err || "").toLowerCase();
+      if (
+        err?.message === "USER_CANCELLED" ||
+        errMsg.includes("12501") ||
+        errMsg.includes("user_cancelled") ||
+        errMsg.includes("sign_in_cancelled")
+      ) {
         return "cancelled";
       }
-      console.warn("Web auth click fallback, opening interactive auth modal", err);
+      console.warn("Primary Google auth failed, opening interactive auth modal fallback", err);
       setIsAndroidAuthOpen(true);
       return "interactive";
     }

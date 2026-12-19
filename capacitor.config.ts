@@ -45,10 +45,10 @@ const config: CapacitorConfig = {
         "https://www.googleapis.com/auth/drive.file",
         "https://www.googleapis.com/auth/gmail.send",
       ],
+      clientId:
+        "1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com",
       serverClientId:
         "1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com",
-      androidClientId:
-        "1024613520156-j6i5smgghkvtadjrtqobj88bhci7esi8.apps.googleusercontent.com",
       ...(process.env.VITE_GOOGLE_IOS_CLIENT_ID
         ? { iosClientId: process.env.VITE_GOOGLE_IOS_CLIENT_ID }
         : {}),
