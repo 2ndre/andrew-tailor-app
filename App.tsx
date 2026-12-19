@@ -115,7 +115,7 @@ import { SequentialPermissionsModal } from "./components/SequentialPermissionsMo
 import { CloudSyncHubModal } from "./components/CloudSyncHubModal";
 import { ExitAppToast } from "./components/ExitAppToast";
 import { Logo } from "./components/Logo";
-import { BiometricPromptSection } from "./components/BiometricPromptSection";
+import { SecurityPinModal } from "./components/SecurityPinModal";
 import QuickMiniEntryModal from "./components/QuickMiniEntryModal";
 import GalleryModal from "./components/GalleryModal";
 import QuickReturnModal from "./components/QuickReturnModal";
@@ -593,9 +593,9 @@ const App: React.FC = () => {
   const [pinVerifyModal, setPinVerifyModal] = useState<{
     isOpen: boolean;
     onSuccess: () => void;
+    title?: string;
+    subtitle?: string;
   }>({ isOpen: false, onSuccess: () => {} });
-  const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState(false);
   const touchStartY = useRef(0);
   const touchGestureRef = useRef<{
     startX: number;
@@ -1498,8 +1498,6 @@ const App: React.FC = () => {
   useBackButton(
     () => {
       setPinVerifyModal({ isOpen: false, onSuccess: () => {} });
-      setPinInput("");
-      setPinError(false);
     },
     pinVerifyModal.isOpen,
     40
@@ -4922,8 +4920,6 @@ const App: React.FC = () => {
   const handleManualLock = () => setLocked(true);
   const handleUnlock = () => {
     setLocked(false);
-    setPinInput("");
-    setPinError(false);
   };
   const handleManualSyncTrigger = (isConnected: boolean) => {
     setIsDriveConnected(isConnected);
@@ -5371,26 +5367,6 @@ const App: React.FC = () => {
       });
     }
   };
-  const handlePinSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      normalizeSecurityDigits(pinInput) ===
-      normalizeSecurityDigits(appSettings.pin)
-    ) {
-      playSuccess();
-      hapticNotificationSuccess();
-      setPinVerifyModal({ isOpen: false, onSuccess: () => {} });
-      setPinInput("");
-      setPinError(false);
-      pinVerifyModal.onSuccess();
-    } else {
-      playError();
-      hapticNotificationError();
-      setPinError(true);
-      setPinInput("");
-      setTimeout(() => setPinError(false), 500);
-    }
-  };
   const dismissInstallBanner = () => {
     setInstallBannerDismissed(true);
     try {
@@ -5403,9 +5379,20 @@ const App: React.FC = () => {
       setInstallBannerDismissed(true);
     }
   };
-  const verifyPinAndAction = (action: () => void) => {
-    if (appSettings.pin) setPinVerifyModal({ isOpen: true, onSuccess: action });
-    else action();
+  const verifyPinAndAction = (
+    action: () => void,
+    options?: { title?: string; subtitle?: string }
+  ) => {
+    if (appSettings.pin) {
+      setPinVerifyModal({
+        isOpen: true,
+        onSuccess: action,
+        title: options?.title,
+        subtitle: options?.subtitle,
+      });
+    } else {
+      action();
+    }
   };
   const handleConnectCloud = async (): Promise<"connected" | "interactive" | "offline" | "cancelled"> => {
     const freshStore = useAppStore.getState();
@@ -7298,89 +7285,28 @@ const App: React.FC = () => {
           </div>
         </div>
       )}
-      {pinVerifyModal.isOpen && (
-        <div 
-          className="fixed inset-0 z-[110] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
-          onClick={() => {
-            setPinVerifyModal({ isOpen: false, onSuccess: () => {} });
-            setPinInput("");
-            setPinError(false);
-          }}
-        >
-          <div 
-            className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 w-full max-w-sm text-center shadow-2xl border border-slate-200 dark:border-slate-800"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-4 flex justify-center">
-              <div className="w-16 h-16 bg-amber-500/10 dark:bg-amber-500/20 border-2 border-amber-500/40 rounded-2xl flex items-center justify-center text-amber-500 shadow-lg shadow-amber-500/15">
-                <Lock size={30} />
-              </div>
-            </div>
-            <h3 className="text-xl font-black text-slate-800 dark:text-white mb-1.5">
-              التحقق من الهوية
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 font-medium leading-relaxed">
-              هذا القسم مؤمن. يمكنك الدخول فوراً ببصمة الوجه أو الإصبع أو إدخال رمز PIN:
-            </p>
-
-            <BiometricPromptSection
-              onSuccess={() => {
-                setPinVerifyModal({ isOpen: false, onSuccess: () => {} });
-                setPinInput("");
-                setPinError(false);
-                pinVerifyModal.onSuccess();
-              }}
-              appName={appSettings.appName || "أندرو"}
-              compact={false}
-              showDivider={true}
-              dividerText="أو استخدام رمز PIN"
-            />
-
-            <form onSubmit={handlePinSubmit}>
-              <input
-                type="password"
-                inputMode="numeric"
-                autoFocus
-                value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setPinVerifyModal({ isOpen: false, onSuccess: () => {} });
-                    setPinInput("");
-                    setPinError(false);
-                  }
-                }}
-                className={`w-full p-4 text-center text-2xl font-bold tracking-[0.5em] border-2 rounded-2xl outline-none transition-all mb-5 ${
-                  pinError
-                    ? "border-red-500 bg-red-50 dark:bg-red-900/20 animate-shake text-red-800 dark:text-red-300"
-                    : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-white focus:border-amber-500"
-                }`}
-                placeholder="••••"
-              />
-              <div className="flex gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPinVerifyModal({ isOpen: false, onSuccess: () => {} });
-                    setPinInput("");
-                    setPinError(false);
-                  }}
-                  className="flex-1 py-3 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-xl font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  className="flex-[2] py-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-lg shadow-amber-600/30 transition transform active:scale-95"
-                >
-                  تأكيد الدخول
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <SecurityPinModal
+        isOpen={pinVerifyModal.isOpen}
+        onClose={() => setPinVerifyModal({ isOpen: false, onSuccess: () => {} })}
+        onSuccess={() => {
+          const action = pinVerifyModal.onSuccess;
+          setPinVerifyModal({ isOpen: false, onSuccess: () => {} });
+          action();
+        }}
+        expectedPin={appSettings.pin || ""}
+        appName={appSettings.appName || "أندرو"}
+        title={pinVerifyModal.title || "التحقق من الهوية"}
+        subtitle={
+          pinVerifyModal.subtitle ||
+          "هذا القسم مؤمن. يمكنك الدخول ببصمة الوجه أو الإصبع أو إدخال رمز PIN:"
+        }
+        confirmLabel="تأكيد الدخول"
+        cancelLabel="إلغاء"
+        variant="amber"
+        lockScope="window_pin"
+        zIndexClass="z-[110]"
+        positioning="fixed"
+      />
         <div
           ref={mainPullContainerRef}
           className={`min-h-screen pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-10 bg-slate-50/50 dark:bg-slate-900 transition-colors ${

@@ -1735,6 +1735,13 @@ public class BackgroundNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void openAppNotificationSettings(PluginCall call) {
+        Context context = getContext();
+        ensureChannel(context);
+        openNotificationSettings(context, call, false);
+    }
+
+    @PluginMethod
     public void requestBatteryOptimizationExemption(PluginCall call) {
         Context context = getContext();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {

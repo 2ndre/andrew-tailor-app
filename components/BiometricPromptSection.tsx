@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Fingerprint, ScanFace, Loader2, AlertCircle } from "lucide-react";
 import {
   isBiometricSupported,
@@ -18,7 +18,7 @@ import { useAppStore } from "../store/useAppStore";
 
 export interface BiometricPromptSectionProps {
   onSuccess: () => void;
-  onError?: (error?: any) => void;
+  onError?: (error?: unknown) => void;
   appName?: string;
   compact?: boolean;
   showDivider?: boolean;
@@ -26,6 +26,7 @@ export interface BiometricPromptSectionProps {
   className?: string;
   buttonText?: string;
   autoPrompt?: boolean;
+  disabled?: boolean;
   biometricMode?: "face" | "fingerprint" | "both";
 }
 
@@ -39,6 +40,7 @@ export const BiometricPromptSection: React.FC<BiometricPromptSectionProps> = ({
   className = "",
   buttonText,
   autoPrompt = false,
+  disabled = false,
   biometricMode,
 }) => {
   const storeBiometricMode = useAppStore((s) => s.settings?.biometricMode);
@@ -47,33 +49,43 @@ export const BiometricPromptSection: React.FC<BiometricPromptSectionProps> = ({
   const [bioInfo, setBioInfo] = useState<BiometricInfo | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const isRunningRef = useRef(false);
+  const autoPromptedRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
     (async () => {
       try {
         const supported = await isBiometricSupported();
-        if (!mounted) return;
+        if (!mountedRef.current) return;
         setIsSupported(supported);
         if (supported) {
           const info = await getBiometricInfo();
-          if (mounted) {
+          if (mountedRef.current) {
             setBioInfo(info);
           }
         }
-      } catch (err) {
-        if (mounted) {
+      } catch {
+        if (mountedRef.current) {
           setIsSupported(false);
         }
       }
     })();
     return () => {
-      mounted = false;
+      mountedRef.current = false;
     };
   }, []);
 
+  useEffect(() => {
+    if (disabled && errorMessage) {
+      setErrorMessage(null);
+    }
+  }, [disabled, errorMessage]);
+
   const handleBiometricAuth = useCallback(async () => {
-    if (isLoading) return;
+    if (disabled || isLoading || isRunningRef.current) return;
+    isRunningRef.current = true;
     try {
       setIsLoading(true);
       setErrorMessage(null);
@@ -81,10 +93,11 @@ export const BiometricPromptSection: React.FC<BiometricPromptSectionProps> = ({
 
       const success =
         effectiveMode === "face"
-          ? await authenticateWithFace(`التحقق من الهوية - ${appName}`)
+          ? await authenticateWithFace(appName, `التحقق من الهوية - ${appName}`)
           : effectiveMode === "fingerprint"
-          ? await authenticateWithFingerprint(`التحقق من الهوية - ${appName}`)
+          ? await authenticateWithFingerprint(appName, `التحقق من الهوية - ${appName}`)
           : await authenticateBiometric(appName);
+      if (!mountedRef.current) return;
       if (success) {
         hapticNotificationSuccess();
         playSuccess();
@@ -95,21 +108,32 @@ export const BiometricPromptSection: React.FC<BiometricPromptSectionProps> = ({
         setErrorMessage("تعذر التحقق من البصمة. يرجى المحاولة ثانية أو إدخال الرمز.");
         if (onError) onError();
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
       hapticNotificationError();
       playError();
       setErrorMessage("حدث خطأ أثناء المصادقة الحيوية.");
       if (onError) onError(err);
     } finally {
-      setIsLoading(false);
+      isRunningRef.current = false;
+      if (mountedRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [isLoading, appName, effectiveMode, onSuccess, onError]);
+  }, [disabled, isLoading, appName, effectiveMode, onSuccess, onError]);
 
   useEffect(() => {
-    if (autoPrompt && isSupported && !isLoading) {
+    if (
+      autoPrompt &&
+      !disabled &&
+      isSupported === true &&
+      !autoPromptedRef.current &&
+      !isRunningRef.current
+    ) {
+      autoPromptedRef.current = true;
       handleBiometricAuth();
     }
-  }, [autoPrompt, isSupported]);
+  }, [autoPrompt, disabled, isSupported, handleBiometricAuth]);
 
   // If biometrics not supported on this device/browser, render nothing
   if (isSupported === false) {
@@ -131,12 +155,13 @@ export const BiometricPromptSection: React.FC<BiometricPromptSectionProps> = ({
         <button
           type="button"
           onClick={handleBiometricAuth}
-          disabled={isLoading}
+          disabled={disabled || isLoading || isSupported === null}
+          aria-busy={isLoading}
           className={`w-full flex items-center justify-center gap-2.5 rounded-2xl font-black transition active:scale-95 shadow-xs border ${
             compact
               ? "py-2.5 px-3 text-xs bg-amber-500 hover:bg-amber-600 text-white border-amber-600"
               : "py-3 px-4 text-sm bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white border-amber-600/80 shadow-md hover:shadow-lg"
-          } disabled:opacity-60 disabled:cursor-not-allowed`}
+          } disabled:opacity-55 disabled:cursor-not-allowed disabled:active:scale-100`}
         >
           {isLoading ? (
             <>
@@ -151,7 +176,7 @@ export const BiometricPromptSection: React.FC<BiometricPromptSectionProps> = ({
           )}
         </button>
 
-        {errorMessage && (
+        {errorMessage && !disabled && (
           <div className="flex items-center gap-1.5 mt-2 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 p-2 rounded-xl border border-amber-200 dark:border-amber-900 w-full animate-shake">
             <AlertCircle size={14} className="shrink-0" />
             <span>{errorMessage}</span>

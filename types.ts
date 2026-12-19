@@ -368,6 +368,23 @@ export interface AppNotification {
     lastModified?: string;
 }
 
+export interface NotificationChannelPreference {
+  enabled: boolean;
+  silent?: boolean;
+  drawer?: boolean;
+  banner?: boolean;
+  lockScreen?: boolean;
+  badge?: boolean;
+  sound?: boolean;
+  vibrate?: boolean;
+  allowDnd?: boolean;
+  hideLockDetails?: boolean;
+  leadDays?: number;
+  startHour?: number;
+  startMinute?: number;
+  repeatHours?: number;
+}
+
 export interface AppSettings {
   urgentThreshold: number;
   reminderInterval: number;
@@ -512,7 +529,21 @@ export interface AppSettings {
   enableHaptics?: boolean;
   hapticIntensity?: 'light' | 'medium' | 'heavy'; 
 
-  // NEW: Advanced Notifications
+  // NEW: Advanced Notifications & Channel Preferences
+  enableNotifications?: boolean;
+  notificationSilentMode?: boolean;
+  notificationShowLockScreen?: boolean;
+  notificationShowBanner?: boolean;
+  notificationShowBadges?: boolean;
+  notificationHideLockDetails?: boolean;
+  notificationBubbles?: boolean;
+  notificationRingSound?: boolean;
+  notificationVibrate?: boolean;
+  notificationAllowDnd?: boolean;
+  notificationQuietHoursEnabled?: boolean;
+  notificationQuietStartHour?: number;
+  notificationQuietEndHour?: number;
+  notificationChannels?: Record<string, NotificationChannelPreference>;
   notificationHour?: number;
   notificationMinute?: number;
   repeatIntervalHours?: number;

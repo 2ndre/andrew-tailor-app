@@ -106,7 +106,225 @@ const SNOOZE_UNTIL_KEY = "andrew_snooze_until_map";
 const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";
 const BG_SYNC_STORE_NAME = "syncStore";
 
+export interface NotificationChannelDef {
+  id: string;
+  group: "app" | "other";
+  title: string;
+  description: string;
+  supportsSchedule?: boolean;
+  defaultSound?: boolean;
+  defaultVibrate?: boolean;
+  defaultBanner?: boolean;
+  defaultLockScreen?: boolean;
+  defaultBadge?: boolean;
+}
+
+export const NOTIFICATION_CHANNEL_CATALOG: NotificationChannelDef[] = [
+  {
+    id: "orders_due",
+    group: "app",
+    title: "الطلبات ومواعيد التسليم",
+    description: "تنبيهات الطلبات القريبة من موعد التسليم والجاهزة للاستلام",
+    supportsSchedule: true,
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "orders_late",
+    group: "app",
+    title: "الطلبات المتأخرة والمستعجلة",
+    description: "تنبيهات الأولوية العالية للطلبات المتأخرة أو العاجلة",
+    supportsSchedule: true,
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "low_stock",
+    group: "app",
+    title: "نواقص المخزون والأقمشة",
+    description: "إشعارات انخفاض رصيد الأقمشة والمستلزمات عن الحد الأدنى",
+    supportsSchedule: true,
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "notes_reminders",
+    group: "app",
+    title: "الملاحظات والتذكيرات",
+    description: "تذكيرات الملاحظات الداخلية ومهام الورشة المؤجلة",
+    supportsSchedule: true,
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "pos_sales",
+    group: "app",
+    title: "نقطة البيع والفواتير",
+    description: "تأكيدات المبيعات السريعة والفواتير المعلقة والمرتجعات",
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "customers",
+    group: "app",
+    title: "العملاء والتواصل",
+    description: "تحديثات العملاء والمقاسات ورسائل الواتساب",
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "employees",
+    group: "app",
+    title: "الموظفين والحضور والرواتب",
+    description: "تنبيهات الحضور والانصراف والسلف ومواعيد الرواتب",
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "expenses",
+    group: "app",
+    title: "المصروفات وحركة الخزينة",
+    description: "إشعارات تسجيل المصروفات اليومية وتنبيهات الخزينة",
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "reports_daily",
+    group: "app",
+    title: "التقارير والملخص اليومي",
+    description: "ملخص المبيعات والأرباح والتسليمات في وقت البدء المحدد",
+    supportsSchedule: true,
+    defaultSound: true,
+    defaultVibrate: false,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "calendar_events",
+    group: "app",
+    title: "تقويم المواعيد والورشة",
+    description: "مواعيد القياس والبروفة والتسليمات المجدولة في التقويم",
+    supportsSchedule: true,
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "cloud_sync",
+    group: "app",
+    title: "المزامنة والنسخ الاحتياطي",
+    description: "إشعارات اكتمال أو تعذر النسخ الاحتياطي السحابي",
+    defaultSound: false,
+    defaultVibrate: false,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: false,
+  },
+  {
+    id: "security_alerts",
+    group: "app",
+    title: "الأمان وتنبيهات النظام",
+    description: "تنبيهات القفل وكلمات المرور وتحديثات التطبيق الهامة",
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "device_level",
+    group: "other",
+    title: "الإشعارات على مستوى الجهاز",
+    description: "إشعارات التشغيل الخلفي والوصول السريع على الهاتف والكمبيوتر",
+    defaultSound: true,
+    defaultVibrate: true,
+    defaultBanner: true,
+    defaultLockScreen: true,
+    defaultBadge: true,
+  },
+  {
+    id: "media_upload",
+    group: "other",
+    title: "قناة رفع الوسائط والملفات",
+    description: "شريط تقدم رفع الصور والملفات والنسخ الاحتياطية",
+    defaultSound: false,
+    defaultVibrate: false,
+    defaultBanner: false,
+    defaultLockScreen: true,
+    defaultBadge: false,
+  },
+];
+
+export const resolveNotificationChannelId = (
+  type?: string,
+  subType?: string
+): string => {
+  if (type === "order") {
+    return subType === "late" || subType === "urgent"
+      ? "orders_late"
+      : "orders_due";
+  }
+  if (type === "inventory" || subType === "low_stock") return "low_stock";
+  if (type === "note" || subType === "reminder") return "notes_reminders";
+  if (type === "pos" || type === "sale") return "pos_sales";
+  if (type === "customer") return "customers";
+  if (type === "employee") return "employees";
+  if (type === "expense") return "expenses";
+  if (type === "report") return "reports_daily";
+  if (type === "calendar") return "calendar_events";
+  if (type === "sync" || type === "backup") return "cloud_sync";
+  if (type === "security") return "security_alerts";
+  return "device_level";
+};
+
+export const isInQuietHours = (
+  settings: {
+    notificationQuietHoursEnabled?: boolean;
+    notificationQuietStartHour?: number;
+    notificationQuietEndHour?: number;
+  },
+  nowDate: Date = new Date()
+): boolean => {
+  if (!settings.notificationQuietHoursEnabled) return false;
+  const start = Math.max(0, Math.min(23, Number(settings.notificationQuietStartHour ?? 23)));
+  const end = Math.max(0, Math.min(23, Number(settings.notificationQuietEndHour ?? 7)));
+  if (start === end) return false;
+  const h = nowDate.getHours();
+  if (start > end) {
+    return h >= start || h < end;
+  }
+  return h >= start && h < end;
+};
+
 export interface NormalizedAlertConfig {
+  enabled: boolean;
   orderLeadDays: number;
   notificationHour: number;
   notificationMinute: number;
@@ -116,6 +334,13 @@ export interface NormalizedAlertConfig {
   enableSounds: boolean;
   enableNotificationSounds: boolean;
   silent: boolean;
+  vibrate: boolean;
+  showLockScreen: boolean;
+  showBanner: boolean;
+  showBadges: boolean;
+  hideLockDetails: boolean;
+  bubbles: boolean;
+  allowDnd: boolean;
 }
 
 export const getNormalizedAlertConfig = (
@@ -146,10 +371,18 @@ export const getNormalizedAlertConfig = (
   const notificationMinute = Math.max(0, Math.min(59, Number(s.notificationMinute ?? 0)));
   const lowStockAlerts = s.lowStockAlerts !== false;
   const lowStockThreshold = Math.max(1, Number(s.lowStockThreshold ?? 5));
+  const enabled = s.enableNotifications !== false;
   const enableSounds = s.enableSounds !== false;
-  const enableNotificationSounds = s.enableNotificationSounds !== false;
+  const enableNotificationSounds =
+    s.enableNotificationSounds !== false && s.notificationRingSound !== false;
+  const silentMode = Boolean(s.notificationSilentMode);
+  const quietNow = isInQuietHours(s) && !s.notificationAllowDnd;
+  const silent = silentMode || quietNow || !enableSounds || !enableNotificationSounds;
+  const vibrate =
+    !silentMode && !quietNow && s.notificationVibrate !== false;
 
   return {
+    enabled,
     orderLeadDays,
     notificationHour,
     notificationMinute,
@@ -158,7 +391,14 @@ export const getNormalizedAlertConfig = (
     lowStockThreshold,
     enableSounds,
     enableNotificationSounds,
-    silent: !enableSounds || !enableNotificationSounds,
+    silent,
+    vibrate,
+    showLockScreen: s.notificationShowLockScreen !== false,
+    showBanner: s.notificationShowBanner !== false,
+    showBadges: s.notificationShowBadges !== false,
+    hideLockDetails: Boolean(s.notificationHideLockDetails),
+    bubbles: Boolean(s.notificationBubbles),
+    allowDnd: Boolean(s.notificationAllowDnd),
   };
 };
 
@@ -772,10 +1012,43 @@ export const showWebNotification = async (
   if (typeof window === "undefined") return false;
 
   const cfg = getNormalizedAlertConfig();
+  if (!cfg.enabled && !extra?.forceTest) {
+    return false;
+  }
+
   const notifType = String(extra?.type || "system");
   const notifSubType = extra?.subType ? String(extra.subType) : "";
+  const channelId = String(
+    extra?.channelId || resolveNotificationChannelId(notifType, notifSubType)
+  );
+  const lsSettings = loadSettings();
+  let storeSettings: any = null;
+  try {
+    storeSettings = useAppStore.getState().settings;
+  } catch {}
+  const mergedSettings = { ...lsSettings, ...(storeSettings || {}) };
+  const channelPref = mergedSettings.notificationChannels?.[channelId];
+
+  if (channelPref && channelPref.enabled === false && !extra?.forceTest) {
+    return false;
+  }
+
   const targetId = String(extra?.targetId || extra?.id || "");
-  const isSilent = extra?.silent !== undefined ? Boolean(extra.silent) : cfg.silent;
+  const channelSilent =
+    channelPref?.silent === true || channelPref?.sound === false;
+  const isSilent =
+    extra?.silent !== undefined
+      ? Boolean(extra.silent)
+      : cfg.silent || channelSilent;
+  const shouldVibrate =
+    !mergedSettings.notificationSilentMode &&
+    cfg.vibrate &&
+    channelPref?.vibrate !== false;
+  const hideDetails =
+    Boolean(channelPref?.hideLockDetails ?? cfg.hideLockDetails);
+  const displayBody =
+    hideDetails && !extra?.forceTest ? "لديك إشعار جديد — افتح التطبيق لعرض التفاصيل" : body;
+
   const dynActions: NotificationActionDef[] =
     Array.isArray(extra?.actions) && extra.actions.length > 0
       ? extra.actions
@@ -785,12 +1058,13 @@ export const showWebNotification = async (
     ...(extra || {}),
     type: notifType,
     subType: notifSubType,
+    channelId,
     targetId,
     id: extra?.id || targetId || `${notifType}-${Date.now()}`,
     phone: extra?.phone || "",
     customerName: extra?.customerName || "",
     silent: isSilent,
-    repeatHours: extra?.repeatHours || cfg.repeatIntervalHours,
+    repeatHours: extra?.repeatHours || channelPref?.repeatHours || cfg.repeatIntervalHours,
   };
 
   // Sound & Haptic sensory feedback (only when document is visible & notification sound allowed)
@@ -799,7 +1073,9 @@ export const showWebNotification = async (
       if (!isSilent) {
         playNotification();
       }
-      hapticNotificationWarning();
+      if (shouldVibrate) {
+        hapticNotificationWarning();
+      }
     }
   } catch {}
 
@@ -922,10 +1198,14 @@ export const showWebNotification = async (
           ? `alert-${notifType}-${targetId}`
           : `alert-${notifType}-${Date.now()}`;
         const baseOptions: any = {
-          body,
+          body: displayBody,
           icon: swBrandIcon,
           badge: swBadgeIcon,
-          ...(isSilent ? { silent: true } : { vibrate: [150, 80, 150] }),
+          ...(isSilent
+            ? { silent: true }
+            : shouldVibrate
+              ? { vibrate: [150, 80, 150] }
+              : {}),
           data: swData,
           tag,
           renotify: true,
@@ -954,7 +1234,7 @@ export const showWebNotification = async (
   // Fallback to direct HTML5 Notification
   try {
     const notif = new Notification(title, {
-      body,
+      body: displayBody,
       icon: directBrandIcon,
       badge: swBadgeIcon,
       silent: isSilent,

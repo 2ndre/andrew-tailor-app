@@ -160,6 +160,7 @@ interface BackgroundNotificationsPlugin {
     appName?: string;
   }): Promise<{ updated: boolean; cleared?: boolean }>;
   checkShortcutPinPermission?(): Promise<{ supported: boolean }>;
+  openAppNotificationSettings?(): Promise<{ opened: boolean }>;
   checkRuntimeHardwarePermissions?(): Promise<{
     recordAudio: boolean;
     mediaImages: boolean;

@@ -15,6 +15,200 @@ export const normalizeSecurityDigits = (value: string): string => {
     .trim();
 };
 
+/**
+ * Normalizes a security question answer safely (digits, whitespace, casing).
+ */
+export const normalizeSecurityAnswer = (value: string): string => {
+  if (!value) return "";
+  return normalizeSecurityDigits(value).replace(/\s+/g, " ").toLowerCase();
+};
+
+/**
+ * Constant-time string comparison to avoid timing leaks on secret/PIN checks.
+ */
+export const timingSafeEqualStrings = (a: string, b: string): boolean => {
+  const strA = String(a ?? "");
+  const strB = String(b ?? "");
+  const maxLen = Math.max(strA.length, strB.length);
+  let diff = strA.length ^ strB.length;
+  for (let i = 0; i < maxLen; i++) {
+    const codeA = i < strA.length ? strA.charCodeAt(i) : 0;
+    const codeB = i < strB.length ? strB.charCodeAt(i) : 0;
+    diff |= codeA ^ codeB;
+  }
+  return diff === 0;
+};
+
+/**
+ * Verifies a user-supplied PIN against the stored PIN using digit normalization
+ * and constant-time comparison.
+ */
+export const verifySecurityPin = (
+  input: string,
+  storedPin: string,
+): boolean => {
+  const normalizedInput = normalizeSecurityDigits(input);
+  const normalizedStored = normalizeSecurityDigits(storedPin);
+  if (!normalizedInput || !normalizedStored) return false;
+  return timingSafeEqualStrings(normalizedInput, normalizedStored);
+};
+
+export type SecurityLockScope =
+  | "lock_screen"
+  | "window_pin"
+  | "recovery_question"
+  | "reset_pin";
+
+export const SECURITY_LOCKOUT_MAX_ATTEMPTS = 5;
+const SECURITY_LOCKOUT_STEPS_SEC = [15, 30, 60, 120, 300];
+const SECURITY_LOCKOUT_STORAGE_PREFIX = "andrew_security_lockout_v1_";
+
+interface PersistedLockoutRecord {
+  attempts: number;
+  lockedUntil: number;
+  strikeLevel: number;
+}
+
+export interface SecurityLockoutState {
+  attempts: number;
+  lockedUntil: number;
+  remainingSeconds: number;
+  strikeLevel: number;
+  maxAttempts: number;
+  remainingAttempts: number;
+  isLockedOut: boolean;
+}
+
+const readLockoutRecord = (scope: SecurityLockScope): PersistedLockoutRecord => {
+  try {
+    if (typeof localStorage === "undefined") {
+      return { attempts: 0, lockedUntil: 0, strikeLevel: 0 };
+    }
+    const raw = localStorage.getItem(`${SECURITY_LOCKOUT_STORAGE_PREFIX}${scope}`);
+    if (!raw) return { attempts: 0, lockedUntil: 0, strikeLevel: 0 };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") {
+      return { attempts: 0, lockedUntil: 0, strikeLevel: 0 };
+    }
+    const attempts =
+      Number.isFinite(parsed.attempts) && parsed.attempts > 0
+        ? Math.floor(parsed.attempts)
+        : 0;
+    const lockedUntil =
+      Number.isFinite(parsed.lockedUntil) && parsed.lockedUntil > 0
+        ? Math.floor(parsed.lockedUntil)
+        : 0;
+    const strikeLevel =
+      Number.isFinite(parsed.strikeLevel) && parsed.strikeLevel > 0
+        ? Math.floor(parsed.strikeLevel)
+        : 0;
+    return { attempts, lockedUntil, strikeLevel };
+  } catch {
+    return { attempts: 0, lockedUntil: 0, strikeLevel: 0 };
+  }
+};
+
+const writeLockoutRecord = (
+  scope: SecurityLockScope,
+  record: PersistedLockoutRecord,
+): void => {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(
+      `${SECURITY_LOCKOUT_STORAGE_PREFIX}${scope}`,
+      JSON.stringify(record),
+    );
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+};
+
+const toLockoutState = (
+  record: PersistedLockoutRecord,
+  nowMs: number = Date.now(),
+): SecurityLockoutState => {
+  const remainingMs = Math.max(0, record.lockedUntil - nowMs);
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const isLockedOut = remainingSeconds > 0;
+  const effectiveAttempts =
+    !isLockedOut && record.lockedUntil > 0 ? 0 : record.attempts;
+  return {
+    attempts: effectiveAttempts,
+    lockedUntil: isLockedOut ? record.lockedUntil : 0,
+    remainingSeconds,
+    strikeLevel: record.strikeLevel,
+    maxAttempts: SECURITY_LOCKOUT_MAX_ATTEMPTS,
+    remainingAttempts: Math.max(
+      0,
+      SECURITY_LOCKOUT_MAX_ATTEMPTS - effectiveAttempts,
+    ),
+    isLockedOut,
+  };
+};
+
+export const getSecurityLockoutState = (
+  scope: SecurityLockScope,
+): SecurityLockoutState => {
+  const record = readLockoutRecord(scope);
+  const now = Date.now();
+  // Reset attempt counter if previous lockout already expired, keep strikeLevel
+  // until a successful verification clears it.
+  if (record.lockedUntil > 0 && now >= record.lockedUntil) {
+    const updated: PersistedLockoutRecord = {
+      attempts: 0,
+      lockedUntil: 0,
+      strikeLevel: record.strikeLevel,
+    };
+    writeLockoutRecord(scope, updated);
+    return toLockoutState(updated, now);
+  }
+  return toLockoutState(record, now);
+};
+
+export const recordSecurityFailure = (
+  scope: SecurityLockScope,
+): SecurityLockoutState => {
+  const current = getSecurityLockoutState(scope);
+  const now = Date.now();
+  if (current.isLockedOut) {
+    return current;
+  }
+
+  const nextAttempts = current.attempts + 1;
+  if (nextAttempts >= SECURITY_LOCKOUT_MAX_ATTEMPTS) {
+    const stepIndex = Math.min(
+      current.strikeLevel,
+      SECURITY_LOCKOUT_STEPS_SEC.length - 1,
+    );
+    const cooldownSec = SECURITY_LOCKOUT_STEPS_SEC[stepIndex];
+    const nextRecord: PersistedLockoutRecord = {
+      attempts: 0,
+      lockedUntil: now + cooldownSec * 1000,
+      strikeLevel: current.strikeLevel + 1,
+    };
+    writeLockoutRecord(scope, nextRecord);
+    return toLockoutState(nextRecord, now);
+  }
+
+  const nextRecord: PersistedLockoutRecord = {
+    attempts: nextAttempts,
+    lockedUntil: 0,
+    strikeLevel: current.strikeLevel,
+  };
+  writeLockoutRecord(scope, nextRecord);
+  return toLockoutState(nextRecord, now);
+};
+
+export const clearSecurityLockout = (scope: SecurityLockScope): void => {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(`${SECURITY_LOCKOUT_STORAGE_PREFIX}${scope}`);
+  } catch {
+    // Ignore storage errors
+  }
+};
+
+
 export const isWebCryptoAvailable = (): boolean => {
   return (
     typeof window !== "undefined" &&
