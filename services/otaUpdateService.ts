@@ -2241,23 +2241,426 @@ export interface CloudBuildVerifyResponse {
   message: string;
 }
 
+function normalizeGithubRepoSlugClient(raw: string): string {
+  return (raw || "")
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+}
+
+function classifyCloudArtifactKindClient(
+  name: string
+): "android" | "windows" | "ios" | "ota" | "other" {
+  const lower = (name || "").toLowerCase();
+  if (lower.endsWith(".apk") || lower.includes("android")) return "android";
+  if (lower.endsWith(".exe") || lower.endsWith(".msi") || lower.includes("windows")) return "windows";
+  if (lower.endsWith(".ipa") || lower.includes("ios")) return "ios";
+  if (lower.includes("update_package") || lower.includes("ota")) return "ota";
+  return "other";
+}
+
+async function githubDirectJsonRequest<T = any>(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 15000
+): Promise<{
+  ok: boolean;
+  status: number;
+  data: T | null;
+  getHeader: (name: string) => string;
+  errorMessage: string;
+}> {
+  const parseBody = (raw: unknown): T | null => {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === "string") {
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof raw === "object") return raw as T;
+    return null;
+  };
+
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.request({
+      url,
+      method: "GET",
+      headers,
+      connectTimeout: 10000,
+      readTimeout: timeoutMs,
+    });
+    const status = Number(res?.status || 0);
+    const data = parseBody(res?.data);
+    const errorMessage =
+      typeof (data as any)?.message === "string"
+        ? (data as any).message
+        : typeof res?.data === "string"
+          ? res.data.slice(0, 200)
+          : "";
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      data,
+      getHeader: (name: string) => getHeaderCaseInsensitive(res?.headers, name),
+      errorMessage,
+    };
+  }
+
+  const res = await fetchWithTimeout(
+    url,
+    { method: "GET", headers, cache: "no-store" },
+    timeoutMs
+  );
+  const data = (await res.json().catch(() => null)) as T | null;
+  return {
+    ok: res.ok,
+    status: res.status,
+    data,
+    getHeader: (name: string) => res.headers.get(name) || "",
+    errorMessage: typeof (data as any)?.message === "string" ? (data as any).message : "",
+  };
+}
+
+function buildGithubApiHeaders(token: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function formatClientGithubApiError(status: number, rawMsg: string, fallback: string): string {
+  const lower = (rawMsg || "").toLowerCase();
+  if ((status === 403 || status === 429) && (lower.includes("rate limit") || lower.includes("secondary rate"))) {
+    return "تم تجاوز حد استعلامات GitHub مؤقتاً. انتظر قليلاً ثم أعد المحاولة.";
+  }
+  if (status === 401) {
+    return "رمز GitHub غير صالح أو منتهي الصلاحية. أنشئ رمزاً جديداً بصلاحية repo وworkflow.";
+  }
+  if (status === 404) {
+    return rawMsg ? `لم يتم العثور على المورد المطلوب في GitHub (${rawMsg}).` : "لم يتم العثور على المستودع في GitHub.";
+  }
+  if (rawMsg) {
+    return `${fallback} (${rawMsg})`;
+  }
+  return fallback;
+}
+
+async function verifyCloudBuildCredentialsDirect(
+  token: string,
+  repoSlug?: string
+): Promise<CloudBuildVerifyResponse> {
+  const headers = buildGithubApiHeaders(token);
+  const userRes = await githubDirectJsonRequest<{ login?: string }>(
+    "https://api.github.com/user",
+    headers,
+    15000
+  );
+
+  if (userRes.status === 401) {
+    throw new Error("رمز GitHub غير صالح أو منتهي الصلاحية. أنشئ رمزاً جديداً بصلاحية repo وworkflow.");
+  }
+  if (!userRes.ok || !userRes.data?.login) {
+    throw new Error(
+      formatClientGithubApiError(
+        userRes.status,
+        userRes.errorMessage,
+        "تعذر التحقق من رمز GitHub. تأكد من الاتصال بالإنترنت ومن صحة الرمز."
+      )
+    );
+  }
+
+  const username = String(userRes.data.login).trim();
+  const scopesRaw = userRes.getHeader("x-oauth-scopes");
+  const scopes = scopesRaw
+    ? scopesRaw.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+  const rateLimitRaw = userRes.getHeader("x-ratelimit-limit");
+  const rateLimitLimit = rateLimitRaw ? Number(rateLimitRaw) || null : null;
+  const cappedAtUnauthLimit = rateLimitLimit !== null && rateLimitLimit <= 60;
+
+  let cleanSlug = normalizeGithubRepoSlugClient(repoSlug || "");
+  if (!cleanSlug) {
+    cleanSlug = `${username}/andrew-tailor-app`;
+  } else if (!cleanSlug.includes("/")) {
+    cleanSlug = `${username}/${cleanSlug}`;
+  }
+
+  // Classic tokens report x-oauth-scopes; fine-grained tokens leave header empty
+  const isClassicToken = scopes.length > 0;
+  const hasRepoScope =
+    !isClassicToken || scopes.includes("repo") || scopes.includes("public_repo");
+  const hasWorkflowScope = !isClassicToken || scopes.includes("workflow");
+
+  if (!hasRepoScope) {
+    throw new Error(
+      `الرمز متصل بالحساب (${username}) لكنه يفتقر لصلاحية repo. يرجى تفعيلها في GitHub.`
+    );
+  }
+
+  let repoRes = await githubDirectJsonRequest<{
+    full_name?: string;
+    permissions?: { push?: boolean };
+  }>(`https://api.github.com/repos/${cleanSlug}`, headers, 15000);
+
+  const [slugOwner, slugRepoNameRaw] = cleanSlug.split("/");
+  const slugRepoName = slugRepoNameRaw || "andrew-tailor-app";
+  if (
+    slugOwner &&
+    slugOwner.toLowerCase() !== username.toLowerCase() &&
+    repoRes.status !== 200
+  ) {
+    const fallbackSlug = `${username}/${slugRepoName}`;
+    const fallbackRepoRes = await githubDirectJsonRequest<{
+      full_name?: string;
+      permissions?: { push?: boolean };
+    }>(`https://api.github.com/repos/${fallbackSlug}`, headers, 15000);
+    if (fallbackRepoRes.status === 200) {
+      cleanSlug = fallbackSlug;
+      repoRes = fallbackRepoRes;
+    }
+  }
+
+  const repoExists = repoRes.status === 200;
+  if (repoExists && repoRes.data?.full_name) {
+    cleanSlug = repoRes.data.full_name;
+  }
+
+  const accountFlagged = Boolean(cappedAtUnauthLimit);
+  const accountFlaggedReason = accountFlagged
+    ? `حساب GitHub (@${username}) مقيّد حالياً (حد الطلبات ${rateLimitLimit}/ساعة).`
+    : undefined;
+
+  let message: string;
+  if (accountFlagged) {
+    message = `تم التحقق من الرمز (@${username})، لكن حساب GitHub مقيّد حالياً (حد الطلبات ${rateLimitLimit}/ساعة).`;
+  } else if (repoExists && !hasWorkflowScope) {
+    message = `تم التحقق بنجاح! الحساب (@${username}) والمستودع (${cleanSlug}) جاهزان لمتابعة وتنزيل التحديثات. (أضف صلاحية workflow لتشغيل البناء السحابي.)`;
+  } else if (repoExists) {
+    message = `تم التحقق بنجاح! الحساب (@${username}) والمستودع (${cleanSlug}) جاهزان لمتابعة التحديثات والبناء الفوري.`;
+  } else {
+    message = `تم التحقق بنجاح! الحساب (@${username}) جاهز وسيتم إنشاء المستودع (${cleanSlug}) تلقائياً عند أول بناء.`;
+  }
+
+  return {
+    ok: true,
+    username,
+    repoSlug: cleanSlug,
+    repoExists,
+    hasRepoScope,
+    hasWorkflowScope,
+    accountFlagged,
+    accountFlaggedReason,
+    rateLimitLimit,
+    publicProfile404: false,
+    message,
+  };
+}
+
+async function fetchCloudBuildStatusDirect(
+  token: string,
+  repoSlug: string
+): Promise<CloudBuildStatusResponse> {
+  const cleanSlug = normalizeGithubRepoSlugClient(repoSlug);
+  if (!cleanSlug.includes("/")) {
+    throw new Error("يرجى تحديد اسم المستودع على GitHub بصيغة owner/repo.");
+  }
+  const headers = buildGithubApiHeaders(token);
+  const repoUrl = `https://github.com/${cleanSlug}`;
+  const actionsUrl = `${repoUrl}/actions`;
+  const releasesUrl = `${repoUrl}/releases`;
+
+  const [runsRes, artifactsRes, releasesRes, repoRes, permsRes] = await Promise.all([
+    githubDirectJsonRequest<{ workflow_runs?: any[] }>(
+      `https://api.github.com/repos/${cleanSlug}/actions/runs?per_page=8`,
+      headers,
+      15000
+    ),
+    githubDirectJsonRequest<{ artifacts?: any[] }>(
+      `https://api.github.com/repos/${cleanSlug}/actions/artifacts?per_page=15`,
+      headers,
+      15000
+    ),
+    githubDirectJsonRequest<any[]>(
+      `https://api.github.com/repos/${cleanSlug}/releases?per_page=4`,
+      headers,
+      15000
+    ).catch(() => null),
+    githubDirectJsonRequest<{ private?: boolean; html_url?: string; default_branch?: string }>(
+      `https://api.github.com/repos/${cleanSlug}`,
+      headers,
+      15000
+    ).catch(() => null),
+    githubDirectJsonRequest<{ enabled?: boolean }>(
+      `https://api.github.com/repos/${cleanSlug}/actions/permissions`,
+      headers,
+      12000
+    ).catch(() => null),
+  ]);
+
+  const rawReleases = Array.isArray(releasesRes?.data) ? releasesRes!.data : [];
+  const releaseAssets: CloudReleaseAssetInfo[] = [];
+  for (const rel of rawReleases) {
+    if (rel?.draft) continue;
+    const tagName = String(rel?.tag_name || "");
+    const assetsList = Array.isArray(rel?.assets) ? rel.assets : [];
+    for (const asset of assetsList) {
+      const name = String(asset?.name || "");
+      if (!name) continue;
+      releaseAssets.push({
+        id: Number(asset.id),
+        name,
+        sizeInBytes: Number(asset.size || 0),
+        createdAt: String(asset.updated_at || asset.created_at || rel.published_at || ""),
+        tagName,
+        browserDownloadUrl: String(asset.browser_download_url || ""),
+        apiUrl: String(asset.url || ""),
+        platformKind: classifyCloudArtifactKindClient(name),
+      });
+    }
+  }
+
+  const rateLimitRaw = runsRes.getHeader("x-ratelimit-limit") || repoRes?.getHeader("x-ratelimit-limit") || "";
+  const rateLimitLimit = rateLimitRaw ? Number(rateLimitRaw) || null : null;
+  const accountFlagged = rateLimitLimit !== null && rateLimitLimit <= 60;
+
+  if (runsRes.status === 403 || runsRes.status === 429) {
+    return {
+      ok: true,
+      repoSlug: cleanSlug,
+      repoUrl,
+      actionsUrl,
+      releasesUrl,
+      isPrivate: Boolean(repoRes?.data?.private ?? false),
+      actionsEnabled: !accountFlagged,
+      actionsMayBeDisabled: accountFlagged,
+      accountFlagged,
+      rateLimitLimit,
+      publicProfile404: false,
+      defaultBranch: String(repoRes?.data?.default_branch || "main"),
+      runs: [],
+      artifacts: [],
+      releaseAssets,
+      rateLimited: true,
+      rateLimitMessage: formatClientGithubApiError(
+        runsRes.status,
+        runsRes.errorMessage,
+        "تم تجاوز حد استعلامات GitHub مؤقتاً."
+      ),
+    };
+  }
+
+  if (!runsRes.ok) {
+    throw new Error(
+      formatClientGithubApiError(
+        runsRes.status,
+        runsRes.errorMessage,
+        "تعذر قراءة حالة مستودع GitHub."
+      )
+    );
+  }
+
+  const rawRuns = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data!.workflow_runs : [];
+  const runs: CloudBuildRunInfo[] = rawRuns.slice(0, 6).map((run: any) => ({
+    id: Number(run.id),
+    name: String(run.name || run.display_title || "Cloud Build"),
+    workflowPath: String(run.path || ""),
+    status: String(run.status || "queued"),
+    conclusion: run.conclusion ? String(run.conclusion) : null,
+    createdAt: String(run.created_at || ""),
+    updatedAt: String(run.updated_at || ""),
+    htmlUrl: String(run.html_url || actionsUrl),
+  }));
+
+  const rawArtifacts = Array.isArray(artifactsRes.data?.artifacts) ? artifactsRes.data!.artifacts : [];
+  const artifacts: CloudBuildArtifactInfo[] = rawArtifacts
+    .filter((a: any) => !a.expired)
+    .map((a: any) => ({
+      id: Number(a.id),
+      name: String(a.name || "artifact"),
+      sizeInBytes: Number(a.size_in_bytes || 0),
+      createdAt: String(a.created_at || ""),
+      expiresAt: String(a.expires_at || ""),
+      workflowRunId: a.workflow_run?.id ? Number(a.workflow_run.id) : null,
+      expired: Boolean(a.expired),
+      platformKind: classifyCloudArtifactKindClient(String(a.name || "")),
+    }));
+
+  const firstHeadRepo = rawRuns[0]?.repository;
+  const isPrivate = Boolean(repoRes?.data?.private ?? (firstHeadRepo?.private ?? true));
+  const actionsEnabled = accountFlagged ? false : (permsRes?.data?.enabled ?? true);
+
+  return {
+    ok: true,
+    repoSlug: cleanSlug,
+    repoUrl: repoRes?.data?.html_url || firstHeadRepo?.html_url || repoUrl,
+    actionsUrl,
+    releasesUrl,
+    isPrivate,
+    actionsEnabled,
+    actionsMayBeDisabled: accountFlagged || (isPrivate && rawRuns.length === 0),
+    accountFlagged,
+    rateLimitLimit,
+    publicProfile404: false,
+    defaultBranch: String(repoRes?.data?.default_branch || rawRuns[0]?.head_branch || "main"),
+    runs,
+    artifacts,
+    releaseAssets,
+  };
+}
+
 export async function verifyCloudBuildCredentials(options: {
   token?: string;
   repoSlug?: string;
 }): Promise<CloudBuildVerifyResponse> {
-  const res = await fetchApiWithFallback("/api/cloud-build/verify", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      token: options.token?.trim() || "",
-      repoSlug: options.repoSlug?.trim() || "",
-    }),
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data?.ok) {
-    throw new Error(data?.message || "تعذر التحقق من رمز GitHub السحابي.");
+  const cleanToken = options.token?.trim() || "";
+  const cleanRepoSlug = options.repoSlug?.trim() || "";
+  const isStandaloneApp = Capacitor.isNativePlatform() || isElectron();
+
+  if (isStandaloneApp && cleanToken) {
+    return verifyCloudBuildCredentialsDirect(cleanToken, cleanRepoSlug);
   }
-  return data as CloudBuildVerifyResponse;
+
+  let backendData: any = null;
+  let backendError: unknown = null;
+  try {
+    const res = await fetchApiWithFallback("/api/cloud-build/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: cleanToken,
+        repoSlug: cleanRepoSlug,
+      }),
+    });
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    backendData = contentType.includes("application/json")
+      ? await res.json().catch(() => null)
+      : null;
+    if (res.ok && backendData?.ok) {
+      return backendData as CloudBuildVerifyResponse;
+    }
+    if (backendData?.message && res.status >= 400 && res.status < 500 && res.status !== 404) {
+      throw new Error(backendData.message);
+    }
+  } catch (err) {
+    backendError = err;
+    if (err instanceof Error && backendData?.message === err.message) {
+      throw err;
+    }
+  }
+
+  if (cleanToken) {
+    return verifyCloudBuildCredentialsDirect(cleanToken, cleanRepoSlug);
+  }
+
+  if (backendError instanceof Error) {
+    throw backendError;
+  }
+  throw new Error(backendData?.message || "تعذر التحقق من رمز GitHub السحابي.");
 }
 
 export async function syncAndTriggerCloudBuild(options: {
@@ -2294,19 +2697,50 @@ export async function fetchCloudBuildStatus(options: {
   token: string;
   repoSlug: string;
 }): Promise<CloudBuildStatusResponse> {
-  const res = await fetchApiWithFallback("/api/cloud-build/status", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      token: options.token.trim(),
-      repoSlug: options.repoSlug.trim(),
-    }),
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data?.ok) {
-    throw new Error(data?.message || "تعذر جلب حالة البناء السحابي.");
+  const cleanToken = options.token.trim();
+  const cleanRepoSlug = options.repoSlug.trim();
+  const isStandaloneApp = Capacitor.isNativePlatform() || isElectron();
+
+  if (isStandaloneApp && cleanToken && cleanRepoSlug) {
+    return fetchCloudBuildStatusDirect(cleanToken, cleanRepoSlug);
   }
-  return data as CloudBuildStatusResponse;
+
+  let backendData: any = null;
+  let backendError: unknown = null;
+  try {
+    const res = await fetchApiWithFallback("/api/cloud-build/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: cleanToken,
+        repoSlug: cleanRepoSlug,
+      }),
+    });
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    backendData = contentType.includes("application/json")
+      ? await res.json().catch(() => null)
+      : null;
+    if (res.ok && backendData?.ok) {
+      return backendData as CloudBuildStatusResponse;
+    }
+    if (backendData?.message && res.status >= 400 && res.status < 500 && res.status !== 404) {
+      throw new Error(backendData.message);
+    }
+  } catch (err) {
+    backendError = err;
+    if (err instanceof Error && backendData?.message === err.message) {
+      throw err;
+    }
+  }
+
+  if (cleanToken && cleanRepoSlug) {
+    return fetchCloudBuildStatusDirect(cleanToken, cleanRepoSlug);
+  }
+
+  if (backendError instanceof Error) {
+    throw backendError;
+  }
+  throw new Error(backendData?.message || "تعذر جلب حالة البناء السحابي.");
 }
 
 export async function fetchCloudBuildArtifactBytes(options: {
@@ -2856,15 +3290,15 @@ export async function checkGithubForAppUpdate(options?: {
     if (!normSlug.includes("/")) {
       throw new Error("تعذر تحديد اسم المستودع على GitHub.");
     }
-    const relRes = await fetchWithTimeout(
+    const relRes = await githubDirectJsonRequest<any[]>(
       `https://api.github.com/repos/${normSlug}/releases?per_page=5`,
-      { headers, cache: "no-store" },
+      buildGithubApiHeaders(cleanToken),
       15000
     );
     if (!relRes.ok) {
       throw new Error(`تعذر الوصول إلى إصدارات GitHub (${relRes.status}).`);
     }
-    const rawRels = ((await relRes.json().catch(() => [])) || []).filter((r: any) => !r.draft);
+    const rawRels = (Array.isArray(relRes.data) ? relRes.data : []).filter((r: any) => !r.draft);
     const firstRel = rawRels[0] || null;
     const findAsset = (pred: (n: string) => boolean): CloudReleaseAssetInfo | null => {
       for (const r of rawRels) {
