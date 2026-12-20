@@ -1321,14 +1321,18 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                         ? "text-amber-600 dark:text-amber-400 font-bold"
                         : isGithubAccountFlagged
                           ? "text-red-600 dark:text-red-400 font-bold"
-                          : "text-emerald-600 dark:text-emerald-400 font-bold"
+                          : buildBanner && !buildBanner.ok && !cloudVerified
+                            ? "text-amber-600 dark:text-amber-400 font-bold"
+                            : "text-emerald-600 dark:text-emerald-400 font-bold"
                     }
                   >
                     {!hasCloudCredentials
                       ? "يلزم إدخال رمز GitHub في الإعدادات أدناه"
                       : isGithubAccountFlagged
                         ? `حساب GitHub مقيّد (${effectiveRepoSlug || "GitHub"}) — يلزم حساب بديل أو فك التقييد`
-                        : `متصل بـ ${effectiveRepoSlug || "GitHub"}`}
+                        : buildBanner && !buildBanner.ok && !cloudVerified
+                          ? "تعذر التحقق من اتصال GitHub"
+                          : `متصل بـ ${effectiveRepoSlug || "GitHub"}`}
                   </span>
                 </>
               )}

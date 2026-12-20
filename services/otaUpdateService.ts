@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.4";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.3";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -2329,6 +2329,9 @@ function buildGithubApiHeaders(token: string): Record<string, string> {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
+  if (Capacitor.isNativePlatform()) {
+    headers["User-Agent"] = "Andrew-Tailor-App";
+  }
   if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
 }
@@ -2660,7 +2663,12 @@ export async function verifyCloudBuildCredentials(options: {
   if (backendError instanceof Error) {
     throw backendError;
   }
-  throw new Error(backendData?.message || "تعذر التحقق من رمز GitHub السحابي.");
+  throw new Error(
+    backendData?.message ||
+      (cleanToken
+        ? "تعذر التحقق من رمز GitHub. تأكد من الاتصال بالإنترنت ومن صحة الرمز."
+        : "يرجى لصق رمز GitHub Personal Token مباشرة في الخانة المخصصة ثم الضغط على فحص وحفظ.")
+  );
 }
 
 export async function syncAndTriggerCloudBuild(options: {
