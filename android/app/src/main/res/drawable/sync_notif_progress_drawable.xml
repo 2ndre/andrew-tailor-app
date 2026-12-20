@@ -3,8 +3,8 @@
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
             <corners android:radius="8dp" />
-            <solid android:color="#334155" />
-            <stroke android:width="0.5dp" android:color="#475569" />
+            <solid android:color="@color/sync_notif_track_bg" />
+            <stroke android:width="0.5dp" android:color="@color/sync_notif_track_stroke" />
         </shape>
     </item>
     <item android:id="@android:id/secondaryProgress">

@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor, CapacitorHttp, registerPlugin } from "@capacitor/core";
 import { Filesystem, Directory } from "@capacitor/filesystem";
 import { Browser } from "@capacitor/browser";
 import { Share } from "@capacitor/share";
@@ -460,14 +460,360 @@ async function resolveServerBaseCandidates(): Promise<string[]> {
   return bases;
 }
 
-async function fetchApiWithFallback(apiPath: string, init?: RequestInit): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 20000
+): Promise<Response> {
+  if (typeof AbortController === "undefined" || timeoutMs <= 0) {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+function getHeaderCaseInsensitive(
+  headers: Record<string, string> | undefined,
+  name: string
+): string {
+  if (!headers) return "";
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) return String(headers[key] || "");
+  }
+  return "";
+}
+
+function isSameHostUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+function decodeNativeHttpBinaryData(data: unknown): Uint8Array | null {
+  if (!data) return null;
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (typeof data === "string") {
+    const trimmed = data.trim();
+    if (!trimmed) return null;
+    try {
+      const cleaned = trimmed.includes(",") && trimmed.startsWith("data:")
+        ? trimmed.slice(trimmed.indexOf(",") + 1)
+        : trimmed;
+      const bytes = base64ToUint8Array(cleaned);
+      if (bytes && bytes.byteLength > 0) return bytes;
+    } catch {}
+  }
+  return null;
+}
+
+async function nativeHttpDownloadBytes(options: {
+  url: string;
+  method?: "GET" | "POST";
+  headers?: Record<string, string>;
+  data?: unknown;
+  connectTimeout?: number;
+  readTimeout?: number;
+  maxRedirects?: number;
+}): Promise<{ ok: boolean; status: number; contentType: string; bytes: Uint8Array | null; errorText?: string }> {
+  let currentUrl = options.url;
+  let currentMethod: "GET" | "POST" = options.method || "GET";
+  let currentHeaders: Record<string, string> = { ...(options.headers || {}) };
+  let currentData: unknown = options.data;
+  const maxRedirects = options.maxRedirects ?? 5;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const res = await CapacitorHttp.request({
+      url: currentUrl,
+      method: currentMethod,
+      headers: currentHeaders,
+      data: currentData,
+      responseType: "arraybuffer",
+      disableRedirects: true,
+      connectTimeout: options.connectTimeout ?? 15000,
+      readTimeout: options.readTimeout ?? 45000,
+    });
+
+    const status = Number(res?.status || 0);
+    const contentType = getHeaderCaseInsensitive(res?.headers, "content-type").toLowerCase();
+
+    if (status >= 300 && status < 400) {
+      const loc = getHeaderCaseInsensitive(res?.headers, "location");
+      if (!loc) {
+        return { ok: false, status, contentType, bytes: null, errorText: `Redirect (${status}) without Location header` };
+      }
+      const nextUrl = new URL(loc, currentUrl).toString();
+      // Drop Authorization when following cross-origin redirects (e.g. GitHub -> objects.githubusercontent.com)
+      if (!isSameHostUrl(currentUrl, nextUrl)) {
+        for (const k of Object.keys(currentHeaders)) {
+          if (k.toLowerCase() === "authorization" || k.toLowerCase() === "cookie") {
+            delete currentHeaders[k];
+          }
+        }
+      }
+      if (status === 301 || status === 302 || status === 303) {
+        currentMethod = "GET";
+        currentData = undefined;
+        for (const k of Object.keys(currentHeaders)) {
+          if (k.toLowerCase() === "content-type") delete currentHeaders[k];
+        }
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    if (status >= 200 && status < 300) {
+      return {
+        ok: true,
+        status,
+        contentType,
+        bytes: decodeNativeHttpBinaryData(res?.data),
+      };
+    }
+
+    let errorText = "";
+    if (typeof res?.data === "string") {
+      errorText = res.data;
+    } else if (res?.data && typeof res.data === "object") {
+      try {
+        errorText = JSON.stringify(res.data);
+      } catch {}
+    }
+    return { ok: false, status, contentType, bytes: null, errorText };
+  }
+
+  return { ok: false, status: 0, contentType: "", bytes: null, errorText: "Too many redirects" };
+}
+
+async function downloadBinaryFromUrl(options: {
+  url: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
+}): Promise<Uint8Array> {
+  const timeoutMs = options.timeoutMs ?? 45000;
+  if (Capacitor.isNativePlatform()) {
+    const res = await nativeHttpDownloadBytes({
+      url: options.url,
+      method: "GET",
+      headers: options.headers,
+      connectTimeout: 15000,
+      readTimeout: timeoutMs,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    if (res.contentType.includes("text/html")) {
+      throw new Error("استجابة HTML غير صالحة بدل حزمة ZIP");
+    }
+    if (!res.bytes || res.bytes.byteLength === 0) {
+      throw new Error("الملف المنزل فارغ");
+    }
+    options.onProgress?.(res.bytes.byteLength, res.bytes.byteLength);
+    return res.bytes;
+  }
+
+  const res = await fetchWithTimeout(
+    options.url,
+    {
+      method: "GET",
+      headers: options.headers,
+      cache: "no-store",
+    },
+    timeoutMs
+  );
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("text/html")) {
+    throw new Error("استجابة HTML غير صالحة بدل حزمة ZIP");
+  }
+  const totalBytes = Number(res.headers.get("content-length") || 0) || 0;
+  if (res.body && typeof res.body.getReader === "function" && options.onProgress) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        options.onProgress(loaded, totalBytes);
+      }
+    }
+    const merged = new Uint8Array(loaded);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return merged;
+  }
+  const arr = new Uint8Array(await res.arrayBuffer());
+  options.onProgress?.(arr.byteLength, totalBytes || arr.byteLength);
+  return arr;
+}
+
+async function fetchJsonViaNativeOrWeb<T = any>(
+  url: string,
+  headers?: Record<string, string>,
+  timeoutMs = 15000
+): Promise<T | null> {
+  if (Capacitor.isNativePlatform()) {
+    const res = await nativeHttpDownloadBytes({
+      url,
+      method: "GET",
+      headers,
+      connectTimeout: 10000,
+      readTimeout: timeoutMs,
+    });
+    if (!res.ok || !res.bytes) return null;
+    try {
+      return JSON.parse(strFromU8(res.bytes)) as T;
+    } catch {
+      return null;
+    }
+  }
+  const res = await fetchWithTimeout(url, { method: "GET", headers, cache: "no-store" }, timeoutMs);
+  if (!res.ok) return null;
+  return (await res.json().catch(() => null)) as T | null;
+}
+
+async function downloadBackendBinaryWithFallback(
+  apiPath: string,
+  bodyObj: Record<string, unknown>,
+  defaultErrorMsg: string,
+  timeoutMs = 45000,
+  onProgress?: (loadedBytes: number, totalBytes: number) => void
+): Promise<Uint8Array> {
+  const candidates = await resolveServerBaseCandidates();
+  let lastError: unknown = null;
+
+  for (const base of candidates) {
+    const targetUrl = base ? `${base}${apiPath}` : apiPath;
+    try {
+      if (Capacitor.isNativePlatform()) {
+        if (!base) continue;
+        // Bypass CapacitorHttp's window.fetch POST patch which decodes binary ZIP responses as UTF-8 text
+        const res = await nativeHttpDownloadBytes({
+          url: targetUrl,
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          data: bodyObj,
+          connectTimeout: 12000,
+          readTimeout: timeoutMs,
+        });
+        if (res.ok && !res.contentType.includes("text/html") && res.bytes && res.bytes.byteLength > 0) {
+          onProgress?.(res.bytes.byteLength, res.bytes.byteLength);
+          return res.bytes;
+        }
+        if (res.errorText && res.contentType.includes("application/json")) {
+          try {
+            const parsed = JSON.parse(res.errorText);
+            if (parsed?.message) {
+              lastError = new Error(parsed.message);
+              if (res.status >= 400 && res.status < 500 && res.status !== 404) {
+                throw lastError;
+              }
+              continue;
+            }
+          } catch (innerErr) {
+            if (innerErr === lastError) throw innerErr;
+          }
+        }
+        lastError = new Error(`HTTP ${res.status || "error"}`);
+        continue;
+      }
+
+      const res = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyObj),
+        },
+        timeoutMs
+      );
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html")) {
+        lastError = new Error("تعذر الوصول لخادم البناء (استجابة HTML غير صالحة).");
+        continue;
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        lastError = new Error(err?.message || defaultErrorMsg);
+        if (res.status >= 400 && res.status < 500 && res.status !== 404 && ct.includes("application/json")) {
+          throw lastError;
+        }
+        continue;
+      }
+      const totalBytes = Number(res.headers.get("content-length") || 0) || 0;
+      if (res.body && typeof res.body.getReader === "function" && onProgress) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let loaded = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            chunks.push(value);
+            loaded += value.byteLength;
+            onProgress(loaded, totalBytes);
+          }
+        }
+        const merged = new Uint8Array(loaded);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.byteLength;
+        }
+        return merged;
+      }
+      const arr = new Uint8Array(await res.arrayBuffer());
+      onProgress?.(arr.byteLength, totalBytes || arr.byteLength);
+      return arr;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(defaultErrorMsg);
+}
+
+async function fetchApiWithFallback(
+  apiPath: string,
+  init?: RequestInit,
+  timeoutMs = 18000
+): Promise<Response> {
   const candidates = await resolveServerBaseCandidates();
   let lastError: unknown = null;
   let lastRes: Response | null = null;
   for (const base of candidates) {
     const targetUrl = base ? `${base}${apiPath}` : apiPath;
     try {
-      const res = await fetch(targetUrl, init);
+      const res = await fetchWithTimeout(targetUrl, init, timeoutMs);
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
       const isHtmlProxyWall = contentType.includes("text/html");
       const isJsonResponse = contentType.includes("application/json");
@@ -712,7 +1058,19 @@ export async function reconcileStaleOtaRecord(): Promise<InstalledOtaRecord | nu
   } catch {}
 
   const platform = getRuntimePlatform();
-  if (platform === "web") {
+  if (platform === "android" || platform === "ios") {
+    try {
+      await CapacitorWebView.setServerAssetPath({ path: "public" });
+      await CapacitorWebView.persistServerBasePath();
+    } catch {}
+    try {
+      await Filesystem.rmdir({
+        path: "andrew_update",
+        directory: Directory.Data,
+        recursive: true,
+      });
+    } catch {}
+  } else if (platform === "web") {
     await clearSwOtaStateInIdb().catch(() => {});
     if (typeof window !== "undefined" && "caches" in window) {
       await caches.delete(OTA_WEB_CACHE_NAME).catch(() => {});
@@ -1464,6 +1822,7 @@ export async function applyOtaPackageBytes(options: {
   const publishedAt = effectiveMeta?.publishedAt || new Date().toISOString();
   const entries = Object.entries(filesMap);
 
+  let record!: InstalledOtaRecord;
   if (platform === "electron") {
     emitInstall(68, "جاري تثبيت التحديث على تطبيق الكمبيوتر...", "installing", 3);
     const ipc = getIpcRenderer();
@@ -1487,19 +1846,53 @@ export async function applyOtaPackageBytes(options: {
     } catch {}
 
     let done = 0;
-    for (const [relPath, bytes] of entries) {
-      done++;
-      if (done % 4 === 0 || done === entries.length) {
-        const pct = Math.min(90, 62 + Math.round((done / entries.length) * 28));
-        emitInstall(pct, `تثبيت ملفات التحديث (${done} / ${entries.length})...`, "installing", 3);
-      }
-      await Filesystem.writeFile({
-        path: `andrew_update/${relPath}`,
-        directory: Directory.Data,
-        data: uint8ArrayToBase64(bytes),
-        recursive: true,
-      });
+    const batchSize = 4;
+    for (let i = 0; i < entries.length; i += batchSize) {
+      const slice = entries.slice(i, i + batchSize);
+      await Promise.all(
+        slice.map(([relPath, bytes]) =>
+          Filesystem.writeFile({
+            path: `andrew_update/${relPath}`,
+            directory: Directory.Data,
+            data: uint8ArrayToBase64(bytes),
+            recursive: true,
+          })
+        )
+      );
+      done = Math.min(entries.length, i + slice.length);
+      const pct = Math.min(90, 62 + Math.round((done / entries.length) * 28));
+      emitInstall(pct, `تثبيت ملفات التحديث (${done} / ${entries.length})...`, "installing", 3);
     }
+
+    // Verify index.html was actually written before switching the WebView base path
+    await Filesystem.stat({
+      path: "andrew_update/index.html",
+      directory: Directory.Data,
+    });
+
+    record = {
+      buildId,
+      remoteMetaBuildId: remoteMeta?.buildId,
+      packageFileId,
+      checksum: effectiveMeta?.checksum || remoteMeta?.checksum,
+      appVersion,
+      installedAt: new Date().toISOString(),
+      publishedAt,
+      releaseNotes: effectiveMeta?.releaseNotes,
+      filesCount: entries.length,
+      platform,
+    };
+    // Persist installed OTA metadata BEFORE setServerBasePath, because Bridge.setServerBasePath immediately triggers WebView reload on Android
+    try {
+      localStorage.setItem(LS_INSTALLED_OTA_KEY, JSON.stringify(record));
+    } catch {}
+    recordAcknowledgedUpdate({
+      buildIds: [buildId, remoteMeta?.buildId],
+      checksum: record.checksum,
+      publishedAt,
+      appVersion,
+    });
+    emitOtaAvailabilityChange(false);
 
     emitInstall(94, "جاري ربط التحديث بمحرك عرض التطبيق...", "installing", 3);
     const uriRes = await Filesystem.getUri({
@@ -1561,28 +1954,30 @@ export async function applyOtaPackageBytes(options: {
     });
   }
 
-  const record: InstalledOtaRecord = {
-    buildId,
-    remoteMetaBuildId: remoteMeta?.buildId,
-    packageFileId,
-    checksum: effectiveMeta?.checksum || remoteMeta?.checksum,
-    appVersion,
-    installedAt: new Date().toISOString(),
-    publishedAt,
-    releaseNotes: effectiveMeta?.releaseNotes,
-    filesCount: entries.length,
-    platform,
-  };
-  try {
-    localStorage.setItem(LS_INSTALLED_OTA_KEY, JSON.stringify(record));
-  } catch {}
-  recordAcknowledgedUpdate({
-    buildIds: [buildId, remoteMeta?.buildId],
-    checksum: record.checksum,
-    publishedAt,
-    appVersion,
-  });
-  emitOtaAvailabilityChange(false);
+  if (!record) {
+    record = {
+      buildId,
+      remoteMetaBuildId: remoteMeta?.buildId,
+      packageFileId,
+      checksum: effectiveMeta?.checksum || remoteMeta?.checksum,
+      appVersion,
+      installedAt: new Date().toISOString(),
+      publishedAt,
+      releaseNotes: effectiveMeta?.releaseNotes,
+      filesCount: entries.length,
+      platform,
+    };
+    try {
+      localStorage.setItem(LS_INSTALLED_OTA_KEY, JSON.stringify(record));
+    } catch {}
+    recordAcknowledgedUpdate({
+      buildIds: [buildId, remoteMeta?.buildId],
+      checksum: record.checksum,
+      publishedAt,
+      appVersion,
+    });
+    emitOtaAvailabilityChange(false);
+  }
 
   emitInstall(100, `تم تثبيت الإصدار v${appVersion} بنجاح!`, "done", 4);
   return {
@@ -1919,26 +2314,20 @@ export async function fetchCloudBuildArtifactBytes(options: {
   repoSlug: string;
   artifactId: number;
   extractSingle?: boolean;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
 }): Promise<Uint8Array> {
-  const res = await fetchApiWithFallback("/api/cloud-build/download-artifact", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  return downloadBackendBinaryWithFallback(
+    "/api/cloud-build/download-artifact",
+    {
       token: options.token.trim(),
       repoSlug: options.repoSlug.trim(),
       artifactId: options.artifactId,
       extractSingle: options.extractSingle !== false,
-    }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => null);
-    throw new Error(err?.message || "تعذر تنزيل حزمة التحديث من السحابة.");
-  }
-  const ct = (res.headers.get("content-type") || "").toLowerCase();
-  if (ct.includes("text/html")) {
-    throw new Error("تعذر الوصول لخادم البناء (استجابة HTML غير صالحة).");
-  }
-  return new Uint8Array(await res.arrayBuffer());
+    },
+    "تعذر تنزيل حزمة التحديث من السحابة.",
+    45000,
+    options.onProgress
+  );
 }
 
 export async function fetchCloudReleaseAssetBytes(options: {
@@ -1946,26 +2335,20 @@ export async function fetchCloudReleaseAssetBytes(options: {
   repoSlug: string;
   assetId: number;
   fallbackFilename?: string;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
 }): Promise<Uint8Array> {
-  const res = await fetchApiWithFallback("/api/cloud-build/download-release-asset", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  return downloadBackendBinaryWithFallback(
+    "/api/cloud-build/download-release-asset",
+    {
       token: options.token.trim(),
       repoSlug: options.repoSlug.trim(),
       assetId: options.assetId,
       fallbackFilename: options.fallbackFilename,
-    }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => null);
-    throw new Error(err?.message || "تعذر سحب حزمة التحديث من صفحة الإصدارات.");
-  }
-  const ct = (res.headers.get("content-type") || "").toLowerCase();
-  if (ct.includes("text/html")) {
-    throw new Error("تعذر الوصول لخادم البناء (استجابة HTML غير صالحة).");
-  }
-  return new Uint8Array(await res.arrayBuffer());
+    },
+    "تعذر سحب حزمة التحديث من صفحة الإصدارات.",
+    45000,
+    options.onProgress
+  );
 }
 
 export async function downloadCloudBuildArtifact(options: {
@@ -2428,14 +2811,18 @@ export async function checkGithubForAppUpdate(options?: {
 
   let payload: any = null;
   try {
-    const res = await fetchApiWithFallback("/api/cloud-build/github-ota-check", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: cleanToken,
-        repoSlug: cleanSlug,
-      }),
-    });
+    const res = await fetchApiWithFallback(
+      "/api/cloud-build/github-ota-check",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: cleanToken,
+          repoSlug: cleanSlug,
+        }),
+      },
+      12000
+    );
     const data = await res.json().catch(() => null);
     if (res.ok && data?.ok) {
       payload = data;
@@ -2457,18 +2844,23 @@ export async function checkGithubForAppUpdate(options?: {
     const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
     if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
     if (!normSlug.includes("/") && cleanToken) {
-      const uRes = await fetch("https://api.github.com/user", { headers });
-      if (uRes.ok) {
-        const uData = await uRes.json().catch(() => null);
-        if (uData?.login) {
-          normSlug = normSlug ? `${uData.login}/${normSlug}` : `${uData.login}/andrew-tailor-app`;
-        }
+      const uData = await fetchJsonViaNativeOrWeb<{ login?: string }>(
+        "https://api.github.com/user",
+        headers,
+        12000
+      ).catch(() => null);
+      if (uData?.login) {
+        normSlug = normSlug ? `${uData.login}/${normSlug}` : `${uData.login}/andrew-tailor-app`;
       }
     }
     if (!normSlug.includes("/")) {
       throw new Error("تعذر تحديد اسم المستودع على GitHub.");
     }
-    const relRes = await fetch(`https://api.github.com/repos/${normSlug}/releases?per_page=5`, { headers });
+    const relRes = await fetchWithTimeout(
+      `https://api.github.com/repos/${normSlug}/releases?per_page=5`,
+      { headers, cache: "no-store" },
+      15000
+    );
     if (!relRes.ok) {
       throw new Error(`تعذر الوصول إلى إصدارات GitHub (${relRes.status}).`);
     }
@@ -2502,24 +2894,46 @@ export async function checkGithubForAppUpdate(options?: {
     };
 
     const otaReleaseAsset = findAsset((n) => n === "andrew_app_update_package.zip");
+    const metaReleaseAsset = otaReleaseAsset
+      ? findAsset((n) => n === "andrew_app_update_meta.json")
+      : null;
+
+    let remoteMeta: OtaUpdateMeta | null = null;
+    if (metaReleaseAsset) {
+      const metaHeaders: Record<string, string> = { Accept: "application/octet-stream" };
+      if (cleanToken) metaHeaders.Authorization = `Bearer ${cleanToken}`;
+      const fetchedMeta =
+        (metaReleaseAsset.apiUrl
+          ? await fetchJsonViaNativeOrWeb<OtaUpdateMeta>(metaReleaseAsset.apiUrl, metaHeaders, 12000).catch(() => null)
+          : null) ||
+        (metaReleaseAsset.browserDownloadUrl
+          ? await fetchJsonViaNativeOrWeb<OtaUpdateMeta>(metaReleaseAsset.browserDownloadUrl, undefined, 12000).catch(() => null)
+          : null);
+      if (fetchedMeta && typeof fetchedMeta.buildId === "string") {
+        remoteMeta = fetchedMeta;
+      }
+    }
+
     const tagName = String(firstRel?.tag_name || otaReleaseAsset?.tagName || "");
     const tagVer = tagName.replace(/^v/i, "").match(/\d+\.\d+\.\d+/)?.[0] || "";
-    const publishedAt = String(firstRel?.published_at || otaReleaseAsset?.createdAt || "");
-    const remoteMeta: OtaUpdateMeta | null = otaReleaseAsset
-      ? {
-          schemaVersion: 1,
-          appVersion: tagVer || APP_BUNDLE_VERSION,
-          buildId: `${tagVer || APP_BUNDLE_VERSION}+gh.${otaReleaseAsset.id}`,
-          publishedAt: publishedAt || new Date().toISOString(),
-          releaseNotes: String(firstRel?.body || firstRel?.name || "تحديث مباشر من GitHub Releases"),
-          filesCount: 0,
-          rawBytes: otaReleaseAsset.sizeInBytes,
-          packageSizeBytes: otaReleaseAsset.sizeInBytes,
-          checksum: `gh-${otaReleaseAsset.id}`,
-          includesWasm: false,
-          targetPlatforms: ["web", "windows", "android", "ios"],
-        }
-      : null;
+    const publishedAt =
+      remoteMeta?.publishedAt || String(firstRel?.published_at || otaReleaseAsset?.createdAt || "");
+
+    if (!remoteMeta && otaReleaseAsset) {
+      remoteMeta = {
+        schemaVersion: 1,
+        appVersion: tagVer || APP_BUNDLE_VERSION,
+        buildId: `${tagVer || APP_BUNDLE_VERSION}+gh.${otaReleaseAsset.id}`,
+        publishedAt: publishedAt || new Date().toISOString(),
+        releaseNotes: String(firstRel?.body || firstRel?.name || "تحديث مباشر من GitHub Releases"),
+        filesCount: 0,
+        rawBytes: otaReleaseAsset.sizeInBytes,
+        packageSizeBytes: otaReleaseAsset.sizeInBytes,
+        checksum: `gh-${otaReleaseAsset.id}`,
+        includesWasm: false,
+        targetPlatforms: ["web", "windows", "android", "ios"],
+      };
+    }
 
     payload = {
       ok: true,
@@ -2527,10 +2941,11 @@ export async function checkGithubForAppUpdate(options?: {
       repoUrl: `https://github.com/${normSlug}`,
       releasesUrl: `https://github.com/${normSlug}/releases`,
       isPrivate: false,
-      latestVersion: tagVer,
+      latestVersion: remoteMeta?.appVersion || tagVer,
       tagName,
       publishedAt,
-      releaseNotes: String(firstRel?.body || firstRel?.name || "").trim(),
+      releaseNotes:
+        remoteMeta?.releaseNotes || String(firstRel?.body || firstRel?.name || "").trim(),
       remoteMeta,
       otaReleaseAsset,
       otaArtifact: null,
@@ -2564,6 +2979,11 @@ export async function checkGithubForAppUpdate(options?: {
   const remotePubMs = (remoteMeta?.publishedAt || payload.publishedAt)
     ? Date.parse(remoteMeta?.publishedAt || payload.publishedAt)
     : 0;
+  const remoteAssetPkgId = payload.otaReleaseAsset?.id
+    ? `gh-rel-${payload.otaReleaseAsset.id}`
+    : payload.otaArtifact?.id
+      ? `gh-art-${payload.otaArtifact.id}`
+      : "";
 
   let isAlreadyInstalled = false;
   if (!hasPackage || !remoteVer) {
@@ -2576,7 +2996,12 @@ export async function checkGithubForAppUpdate(options?: {
       installedOta &&
       remoteMeta &&
       (installedOta.buildId === remoteMeta.buildId ||
-        (installedOta.checksum && remoteMeta.checksum && installedOta.checksum === remoteMeta.checksum))
+        (installedOta.checksum && remoteMeta.checksum && installedOta.checksum === remoteMeta.checksum) ||
+        (installedOta.remoteMetaBuildId && installedOta.remoteMetaBuildId === remoteMeta.buildId) ||
+        (remoteAssetPkgId &&
+          installedOta.packageFileId === remoteAssetPkgId &&
+          remoteMeta.checksum?.startsWith("gh-") &&
+          installedOta.appVersion === remoteVer))
     ) {
       isAlreadyInstalled = true;
     } else if (
@@ -2626,6 +3051,11 @@ export async function downloadAndInstallGithubUpdate(options: {
   record: InstalledOtaRecord;
 }> {
   const targetVer = options.remoteMeta?.appVersion || APP_BUNDLE_VERSION;
+  const cleanToken = (options.token || "").trim();
+  const cleanRepo = (options.repoSlug || "").trim();
+  const isNative = Capacitor.isNativePlatform();
+  const failureReasons: string[] = [];
+
   const emitStep = (pct: number, msg: string) => {
     options.onProgress?.(pct, msg);
     emitAppUpdateProgress({
@@ -2642,56 +3072,159 @@ export async function downloadAndInstallGithubUpdate(options: {
     });
   };
 
+  const makeProgressCb = (basePct: number, spanPct: number, label: string) => {
+    let lastEmit = 0;
+    return (loadedBytes: number, totalBytes: number) => {
+      const now = Date.now();
+      if (now - lastEmit < 180 && loadedBytes < totalBytes) return;
+      lastEmit = now;
+      if (totalBytes > 0) {
+        const ratio = Math.min(1, loadedBytes / totalBytes);
+        const pct = Math.min(basePct + spanPct, Math.round(basePct + ratio * spanPct));
+        const kbDone = Math.round(loadedBytes / 1024);
+        const kbTotal = Math.round(totalBytes / 1024);
+        emitStep(pct, `${label} (${kbDone} / ${kbTotal} KB)...`);
+      } else if (loadedBytes > 0) {
+        emitStep(Math.min(basePct + spanPct - 2, basePct + 6), `${label} (${Math.round(loadedBytes / 1024)} KB)...`);
+      }
+    };
+  };
+
   try {
     emitStep(12, "جاري الاتصال بـ GitHub وتنزيل حزمة التحديث...");
     let zipBytes: Uint8Array | null = null;
 
-    if (options.releaseAsset?.id) {
+    const tryDirectReleaseApi = async (pct: number) => {
+      if (!options.releaseAsset?.apiUrl || (!cleanToken && !isNative)) return;
+      if (zipBytes && googleDrive.isZipBuffer(zipBytes)) return;
       try {
-        zipBytes = await fetchCloudReleaseAssetBytes({
-          token: options.token || "",
-          repoSlug: options.repoSlug,
+        emitStep(pct, "جاري تنزيل الحزمة مباشرة من خادم GitHub...");
+        const headers: Record<string, string> = { Accept: "application/octet-stream" };
+        if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
+        const candidate = await downloadBinaryFromUrl({
+          url: options.releaseAsset.apiUrl,
+          headers,
+          timeoutMs: 45000,
+          onProgress: makeProgressCb(pct, 16, "جاري تنزيل التحديث من GitHub"),
+        });
+        if (googleDrive.isZipBuffer(candidate)) {
+          zipBytes = candidate;
+        } else {
+          failureReasons.push("API المباشر أعاد ملفاً غير صالح");
+        }
+      } catch (e: any) {
+        failureReasons.push(`API مباشر: ${e?.message || "تعذر الاتصال"}`);
+      }
+    };
+
+    const tryDirectReleaseBrowserUrl = async (pct: number) => {
+      if (!options.releaseAsset?.browserDownloadUrl) return;
+      if (zipBytes && googleDrive.isZipBuffer(zipBytes)) return;
+      try {
+        emitStep(pct, "جاري تنزيل الحزمة عبر رابط الإصدار المباشر...");
+        const candidate = await downloadBinaryFromUrl({
+          url: options.releaseAsset.browserDownloadUrl,
+          timeoutMs: 45000,
+          onProgress: makeProgressCb(pct, 16, "جاري تنزيل التحديث"),
+        });
+        if (googleDrive.isZipBuffer(candidate)) {
+          zipBytes = candidate;
+        } else {
+          failureReasons.push("الرابط المباشر أعاد ملفاً غير صالح");
+        }
+      } catch (e: any) {
+        failureReasons.push(`الرابط المباشر: ${e?.message || "تعذر الاتصال"}`);
+      }
+    };
+
+    const tryDirectArtifactApi = async (pct: number) => {
+      if (!options.artifact?.id || !cleanToken || !cleanRepo.includes("/")) return;
+      if (zipBytes && googleDrive.isZipBuffer(zipBytes)) return;
+      try {
+        emitStep(pct, "جاري تنزيل حزمة البناء مباشرة من GitHub Actions...");
+        const url = `https://api.github.com/repos/${cleanRepo}/actions/artifacts/${options.artifact.id}/zip`;
+        const candidate = await downloadBinaryFromUrl({
+          url,
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${cleanToken}`,
+          },
+          timeoutMs: 45000,
+          onProgress: makeProgressCb(pct, 16, "جاري تنزيل حزمة البناء"),
+        });
+        if (googleDrive.isZipBuffer(candidate)) {
+          zipBytes = candidate;
+        } else {
+          failureReasons.push("حزمة Actions المباشرة غير صالحة");
+        }
+      } catch (e: any) {
+        failureReasons.push(`Actions مباشر: ${e?.message || "تعذر الاتصال"}`);
+      }
+    };
+
+    const tryBackendReleaseProxy = async (pct: number) => {
+      if (!options.releaseAsset?.id) return;
+      if (zipBytes && googleDrive.isZipBuffer(zipBytes)) return;
+      try {
+        emitStep(pct, "جاري تنزيل حزمة التحديث عبر الخادم الوسيط...");
+        const candidate = await fetchCloudReleaseAssetBytes({
+          token: cleanToken,
+          repoSlug: cleanRepo,
           assetId: options.releaseAsset.id,
           fallbackFilename: options.releaseAsset.name || DRIVE_OTA_PACKAGE_FILENAME,
+          onProgress: makeProgressCb(pct, 14, "جاري التنزيل عبر الخادم"),
         });
-      } catch {}
-    }
+        if (googleDrive.isZipBuffer(candidate)) {
+          zipBytes = candidate;
+        } else {
+          failureReasons.push("الخادم الوسيط أعاد ملفاً غير صالح");
+        }
+      } catch (e: any) {
+        failureReasons.push(`الخادم الوسيط: ${e?.message || "تعذر الاتصال"}`);
+      }
+    };
 
-    if ((!zipBytes || !googleDrive.isZipBuffer(zipBytes)) && options.artifact?.id) {
+    const tryBackendArtifactProxy = async (pct: number) => {
+      if (!options.artifact?.id) return;
+      if (zipBytes && googleDrive.isZipBuffer(zipBytes)) return;
       try {
-        zipBytes = await fetchCloudBuildArtifactBytes({
-          token: options.token || "",
-          repoSlug: options.repoSlug,
+        emitStep(pct, "جاري سحب حزمة البناء عبر الخادم الوسيط...");
+        const candidate = await fetchCloudBuildArtifactBytes({
+          token: cleanToken,
+          repoSlug: cleanRepo,
           artifactId: options.artifact.id,
           extractSingle: true,
+          onProgress: makeProgressCb(pct, 14, "جاري سحب حزمة البناء"),
         });
-      } catch {}
-    }
-
-    if ((!zipBytes || !googleDrive.isZipBuffer(zipBytes)) && options.releaseAsset?.apiUrl && options.token) {
-      try {
-        const directApiRes = await fetch(options.releaseAsset.apiUrl, {
-          headers: {
-            Accept: "application/octet-stream",
-            Authorization: `Bearer ${options.token.trim()}`,
-          },
-        });
-        if (directApiRes.ok) {
-          zipBytes = new Uint8Array(await directApiRes.arrayBuffer());
+        if (googleDrive.isZipBuffer(candidate)) {
+          zipBytes = candidate;
+        } else {
+          failureReasons.push("خادم Actions أعاد ملفاً غير صالح");
         }
-      } catch {}
-    }
-
-    if ((!zipBytes || !googleDrive.isZipBuffer(zipBytes)) && options.releaseAsset?.browserDownloadUrl) {
-      const directRes = await fetch(options.releaseAsset.browserDownloadUrl);
-      if (directRes.ok) {
-        zipBytes = new Uint8Array(await directRes.arrayBuffer());
+      } catch (e: any) {
+        failureReasons.push(`خادم Actions: ${e?.message || "تعذر الاتصال"}`);
       }
+    };
+
+    if (isNative) {
+      // On standalone Android/iOS APKs, download directly via native HTTP first (faster, bypasses sleeping dev proxy)
+      await tryDirectReleaseApi(14);
+      await tryDirectReleaseBrowserUrl(20);
+      await tryDirectArtifactApi(24);
+      await tryBackendReleaseProxy(28);
+      await tryBackendArtifactProxy(34);
+    } else {
+      // On web/Electron, use backend proxy first to avoid CORS/private-repo restrictions
+      await tryBackendReleaseProxy(14);
+      await tryBackendArtifactProxy(22);
+      await tryDirectReleaseApi(28);
+      await tryDirectReleaseBrowserUrl(34);
     }
 
     if (!zipBytes || !googleDrive.isZipBuffer(zipBytes)) {
+      const detail = failureReasons.length > 0 ? ` (${failureReasons[failureReasons.length - 1]})` : "";
       throw new Error(
-        "تعذر تنزيل حزمة التحديث الصالحة من GitHub. تأكد من اكتمال البناء على صفحة Actions أو Releases."
+        `تعذر تنزيل حزمة التحديث الصالحة من GitHub${detail}. تأكد من اتصال الإنترنت ومن صلاحية رمز GitHub إذا كان المستودع خاصاً.`
       );
     }
 

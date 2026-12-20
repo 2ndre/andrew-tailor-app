@@ -16,6 +16,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -429,11 +430,15 @@ public class BackgroundNotificationPlugin extends Plugin {
         String badgeText = isError
             ? "تنبيه"
             : (isDeferred ? "مؤجلة" : (pct >= 100 && !ongoing ? "100% ✓" : pct + "%"));
+        boolean isNightMode = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
         int badgeColor = isError
-            ? Color.parseColor("#FCA5A5")
+            ? Color.parseColor(isNightMode ? "#FCA5A5" : "#DC2626")
             : (isDeferred
-                ? Color.parseColor("#38BDF8")
-                : (!ongoing && pct >= 100 ? Color.parseColor("#34D399") : Color.parseColor("#FBBF24")));
+                ? Color.parseColor(isNightMode ? "#38BDF8" : "#0284C7")
+                : (!ongoing && pct >= 100
+                    ? Color.parseColor(isNightMode ? "#34D399" : "#059669")
+                    : Color.parseColor(isNightMode ? "#FBBF24" : "#B45309")));
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelToUse)
             .setSmallIcon(smallIconRes)
@@ -459,9 +464,6 @@ public class BackgroundNotificationPlugin extends Plugin {
                 rv.setTextViewText(R.id.sync_notif_percent_badge, badgeText);
                 rv.setTextColor(R.id.sync_notif_percent_badge, badgeColor);
                 rv.setProgressBar(R.id.sync_notif_progress_bar, 100, isDeferred ? 0 : pct, ongoing && pct <= 5);
-                if (logoBitmap != null) {
-                    rv.setImageViewBitmap(R.id.sync_notif_logo, logoBitmap);
-                }
             }
             expandedView.setTextViewText(
                 R.id.sync_notif_subtitle,
@@ -486,14 +488,12 @@ public class BackgroundNotificationPlugin extends Plugin {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setAutoCancel(false)
-                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .setProgress(100, pct, pct <= 0);
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE);
         } else {
             builder
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setOngoing(false)
-                .setAutoCancel(true)
-                .setProgress(0, 0, false);
+                .setAutoCancel(true);
         }
 
         return builder.build();

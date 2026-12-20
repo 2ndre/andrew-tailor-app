@@ -445,6 +445,7 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
   const [manualCode, setManualCode] = useState("");
   const [error, setError] = useState<string>("");
   const [loading, setLoading] = useState(true);
+  const [videoReady, setVideoReady] = useState(false);
   const [usingNativeOverlay, setUsingNativeOverlay] = useState(false);
 
   const [activeFormatFilter, setActiveFormatFilter] = useState<CameraFormatFilter>(
@@ -590,6 +591,7 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
     }
     setTorchSupported(false);
     setFocusRing(null);
+    setVideoReady(false);
   }, []);
 
   const stopScanner = useCallback(async () => {
@@ -957,14 +959,36 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
           return;
         }
 
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
+        const videoEl = videoRef.current;
+        videoEl.setAttribute("playsinline", "true");
+        videoEl.setAttribute("webkit-playsinline", "true");
+        videoEl.muted = true;
+        videoEl.srcObject = stream;
+        try {
+          await videoEl.play();
+        } catch {
+          await new Promise<void>((resolve) => {
+            const onReady = () => {
+              videoEl.removeEventListener("loadedmetadata", onReady);
+              videoEl.play().catch(() => {});
+              resolve();
+            };
+            videoEl.addEventListener("loadedmetadata", onReady, { once: true });
+            window.setTimeout(() => {
+              videoEl.removeEventListener("loadedmetadata", onReady);
+              resolve();
+            }, 1200);
+          });
+        }
 
         if (currentSession !== sessionIdRef.current) {
           stopWebResources();
           return;
         }
 
+        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          setVideoReady(true);
+        }
         setLoading(false);
 
         const initialFilter = formatFilterRef.current;
@@ -1598,6 +1622,9 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
         {!usingNativeOverlay && (
           <video
             ref={videoRef}
+            poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+            controls={false}
+            disablePictureInPicture
             style={
               zoomRange.isDigital && zoomRange.value > 1
                 ? {
@@ -1606,10 +1633,35 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
                   }
                 : undefined
             }
-            className="w-full h-full object-cover transition-transform duration-150"
+            className={`w-full h-full object-cover transition-all duration-150 ${
+              videoReady ? "opacity-100" : "opacity-0"
+            }`}
             autoPlay
             playsInline
             muted
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.paused) {
+                v.play().catch(() => {});
+              }
+              if (v.videoWidth > 0) {
+                setVideoReady(true);
+              }
+            }}
+            onPlaying={(e) => {
+              if (e.currentTarget.videoWidth > 0) {
+                setVideoReady(true);
+              }
+            }}
+            onCanPlay={(e) => {
+              const v = e.currentTarget;
+              if (v.paused) {
+                v.play().catch(() => {});
+              }
+              if (v.readyState >= 2 && v.videoWidth > 0) {
+                setVideoReady(true);
+              }
+            }}
           />
         )}
 

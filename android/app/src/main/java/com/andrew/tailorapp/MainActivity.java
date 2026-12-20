@@ -20,6 +20,7 @@ import android.webkit.WebViewClient;
 import androidx.exifinterface.media.ExifInterface;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.JSObject;
 
 import org.json.JSONArray;
@@ -50,6 +51,13 @@ public class MainActivity extends BridgeActivity {
         // Register JavaScript Interface for native printing when WebView bridge is available
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
+            // Prevent Android WebView from showing its oversized grey default play-button poster on <video> elements
+            webView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+                @Override
+                public Bitmap getDefaultVideoPoster() {
+                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                }
+            });
             webView.addJavascriptInterface(new Object() {
                 @android.webkit.JavascriptInterface
                 public void printHTML(final String htmlContent, final String jobName) {

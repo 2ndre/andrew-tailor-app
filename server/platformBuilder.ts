@@ -2528,31 +2528,48 @@ export async function getCloudBuildStatus(options: {
 }
 
 export async function downloadCloudReleaseAssetPayload(options: {
-  token: string;
+  token?: string;
   repoSlug: string;
   assetId: number;
   fallbackFilename?: string;
 }): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
   const token = resolveEffectiveCloudToken(options.token);
-  if (!token) {
-    throw new Error("يرجى إدخال GitHub Token أولاً.");
-  }
   const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
   const apiUrl = `https://api.github.com/repos/${cleanSlug}/releases/assets/${Number(options.assetId)}`;
 
-  const metaRes = await ghApiRequest<{ name?: string; content_type?: string }>(token, apiUrl).catch(() => null);
+  const metaHeaders: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "Andrew-Tailor-Cloud-Builder",
+  };
+  if (token) {
+    metaHeaders.Authorization = `Bearer ${token}`;
+  }
+
+  let metaData: { name?: string; content_type?: string; browser_download_url?: string } | null = null;
+  try {
+    const mRes = await fetch(apiUrl, { method: "GET", headers: metaHeaders });
+    if (mRes.ok) {
+      metaData = (await mRes.json().catch(() => null)) as any;
+    }
+  } catch {}
+
   const resolvedName =
-    metaRes?.data?.name || options.fallbackFilename || `andrew-release-asset-${options.assetId}`;
+    metaData?.name || options.fallbackFilename || `andrew-release-asset-${options.assetId}`;
+
+  const downloadHeaders: Record<string, string> = {
+    Accept: "application/octet-stream",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "Andrew-Tailor-Cloud-Builder",
+  };
+  if (token) {
+    downloadHeaders.Authorization = `Bearer ${token}`;
+  }
 
   const initRes = await fetch(apiUrl, {
     method: "GET",
     redirect: "manual",
-    headers: {
-      Accept: "application/octet-stream",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "Andrew-Tailor-Cloud-Builder",
-    },
+    headers: downloadHeaders,
   });
 
   let binRes: Response;
@@ -2566,7 +2583,17 @@ export async function downloadCloudReleaseAssetPayload(options: {
     binRes = initRes;
   }
 
+  if (!binRes.ok && metaData?.browser_download_url) {
+    binRes = await fetch(metaData.browser_download_url, {
+      method: "GET",
+      headers: { "User-Agent": "Andrew-Tailor-Cloud-Builder" },
+    });
+  }
+
   if (!binRes.ok) {
+    if (!token && (binRes.status === 401 || binRes.status === 404)) {
+      throw new Error("المستودع خاص أو يتطلب GitHub Token لتنزيل ملف التحديث.");
+    }
     throw new Error(`فشل تنزيل ملف التثبيت من الإصدار السحابي (${binRes.status}).`);
   }
 
@@ -2578,7 +2605,7 @@ export async function downloadCloudReleaseAssetPayload(options: {
       ? "application/vnd.microsoft.portable-executable"
       : lower.endsWith(".ipa")
         ? "application/octet-stream"
-        : metaRes?.data?.content_type || "application/zip";
+        : metaData?.content_type || "application/zip";
 
   return {
     buffer,
@@ -3029,7 +3056,7 @@ export async function checkGithubOtaUpdates(options: {
   const ipaArtifact = validArtifacts.find((a) => a.platformKind === "ios") || null;
 
   let remoteMeta: OtaUpdateMeta | null = null;
-  if (metaReleaseAssetId && token) {
+  if (metaReleaseAssetId) {
     try {
       const metaPayload = await downloadCloudReleaseAssetPayload({
         token,
