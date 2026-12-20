@@ -492,6 +492,10 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
   const torchOnRef = useRef(false);
   const sessionIdRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onScanRef = useRef(onScan);
+  onScanRef.current = onScan;
   const scanCompletedRef = useRef(false);
   const continuousModeRef = useRef(continuousMode);
   continuousModeRef.current = continuousMode;
@@ -620,8 +624,8 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
   const handleClose = useCallback(() => {
     void stopScanner();
-    onClose();
-  }, [stopScanner, onClose]);
+    onCloseRef.current();
+  }, [stopScanner]);
 
   useBackButton(handleClose, isOpen, 40);
 
@@ -680,19 +684,17 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
         toastTimerRef.current = window.setTimeout(() => {
           setLastScanToast(null);
         }, 1800);
-        onScan(cleaned, { continuous: true });
+        onScanRef.current(cleaned, { continuous: true });
       } else {
         void stopScanner();
-        onClose();
-        onScan(cleaned, { continuous: false });
+        onCloseRef.current();
+        onScanRef.current(cleaned, { continuous: false });
       }
     },
     [
       allowContinuous,
       appSettings.cameraScanCooldownMs,
       appSettings.cameraScanFeedback,
-      onClose,
-      onScan,
       stopScanner,
     ],
   );
@@ -1003,6 +1005,7 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
         let lastDetectorTs = 0;
         let lastZxingTs = 0;
         let cycleStep = 0;
+        let markedVideoReady = videoEl.readyState >= 2 && videoEl.videoWidth > 0;
 
         const drawFrameWithQuietZone = (
           video: HTMLVideoElement,
@@ -1048,6 +1051,10 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
             video.videoHeight > 0 &&
             syncReader
           ) {
+            if (!markedVideoReady) {
+              markedVideoReady = true;
+              setVideoReady(true);
+            }
             // 1. Native BarcodeDetector pass (full frame every ~85ms)
             if (activeDetector && ts - lastDetectorTs >= 85) {
               lastDetectorTs = ts;
@@ -1310,7 +1317,7 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
         handleScanSuccess(result.content, formatDetectorName(result.format));
       } else {
         void stopScanner();
-        onClose();
+        onCloseRef.current();
       }
     } catch (err: any) {
       if (currentSession !== sessionIdRef.current) return;
@@ -1324,7 +1331,6 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
   }, [
     appSettings.cameraAutoTorch,
     handleScanSuccess,
-    onClose,
     startWebScanner,
     stopScanner,
   ]);
@@ -1347,18 +1353,23 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
     startWebScanner,
   ]);
 
+  const startScannerRef = useRef(startScanner);
+  startScannerRef.current = startScanner;
+  const stopScannerRef = useRef(stopScanner);
+  stopScannerRef.current = stopScanner;
+
   useEffect(() => {
     if (isOpen) {
-      startScanner();
+      startScannerRef.current();
     } else {
-      void stopScanner();
+      void stopScannerRef.current();
       setManualCode("");
       setError("");
     }
     return () => {
-      void stopScanner();
+      void stopScannerRef.current();
     };
-  }, [isOpen, startScanner, stopScanner]);
+  }, [isOpen]);
 
   // --- Live Format Filter Switcher (no modal close/reopen) ---
   const handleSelectFormatMode = (nextMode: CameraFormatFilter) => {
