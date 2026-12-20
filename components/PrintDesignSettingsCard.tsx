@@ -539,10 +539,10 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
     () =>
       generateLinearBarcodeDataUrl(linearCodePreviewValue, {
         barWidth: 2,
-        height: Math.max(28, Math.min(48, Math.round(barcodeHeightMm * 3.4))),
-        margin: 12,
+        height: Math.max(60, Math.min(110, Math.round(barcodeHeightMm * 6.5))),
+        margin: 10,
         displayValue: true,
-        fontSize: 11,
+        fontSize: 15,
         textMargin: 2,
       }),
     [linearCodePreviewValue, barcodeHeightMm]

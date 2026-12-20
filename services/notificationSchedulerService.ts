@@ -590,6 +590,16 @@ const buildCompactAlertsSnapshot = async () => {
   );
 
   const cfg = getNormalizedAlertConfig();
+  const readSubKeys: Record<string, boolean> = {};
+  for (const n of notifications || []) {
+    if (!n || n.isDeleted || !n.isRead || !n.targetId) continue;
+    if (n.type === "order") {
+      readSubKeys[`order_${n.targetId}_${n.subType || "reminder"}`] = true;
+    } else {
+      readSubKeys[computeCanonicalAlertKey(n.type, n.subType, n.targetId)] = true;
+    }
+  }
+
   return {
     orders: (orders || [])
       .filter((o) => o && !o.isDeleted && o.deliveryDate && o.status !== OrderStatus.COMPLETED && o.status !== OrderStatus.DELIVERED)
@@ -632,6 +642,7 @@ const buildCompactAlertsSnapshot = async () => {
         };
       }),
     readTargetIds,
+    readSubKeys,
     snoozeMap: getSnoozeUntilMap(),
     externalLastFired: getExternalLastFiredMap(),
   };
@@ -657,12 +668,19 @@ const buildNativeAlertSnapshot = (
   cfg: NormalizedAlertConfig
 ) => {
   const readKeys: Record<string, boolean> = {};
+  const readSubKeys: Record<string, boolean> = {};
   for (const n of allNotifications || []) {
     if (!n || n.isDeleted || !n.isRead || !n.targetId) continue;
     readKeys[computeCanonicalAlertKey(n.type, n.subType, n.targetId)] = true;
+    if (n.type === "order") {
+      readSubKeys[`order_${n.targetId}_${n.subType || "reminder"}`] = true;
+    } else {
+      readSubKeys[computeCanonicalAlertKey(n.type, n.subType, n.targetId)] = true;
+    }
   }
   return {
     config: {
+      enabled: cfg.enabled,
       notificationHour: cfg.notificationHour,
       notificationMinute: cfg.notificationMinute,
       orderLeadDays: cfg.orderLeadDays,
@@ -719,6 +737,7 @@ const buildNativeAlertSnapshot = (
       })),
     snoozeMap: getSnoozeUntilMap(),
     readKeys,
+    readSubKeys,
   };
 };
 
@@ -789,6 +808,7 @@ export const syncWebPushSubscriptionAndSchedules = async (
         timezoneOffsetMinutes,
         timeZone,
         settings: {
+          enabled: cfg.enabled,
           orderLeadDays: cfg.orderLeadDays,
           notificationHour: cfg.notificationHour,
           notificationMinute: cfg.notificationMinute,
@@ -1140,11 +1160,14 @@ export const showWebNotification = async (
             body,
             id: notifId,
             schedule: { at: new Date(Date.now() + 250) },
-            ...(isSilent || isIosNative ? {} : { sound: "beep.wav" }),
             extra: enrichedExtra,
             actionTypeId: resolveActionTypeId(notifType),
-            smallIcon: "ic_stat_icon",
-            iconColor: "#F59E0B",
+            ...(isIosNative
+              ? {}
+              : {
+                  smallIcon: "ic_stat_icon",
+                  iconColor: "#F59E0B",
+                }),
           },
         ],
       });
@@ -1396,6 +1419,9 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
   const execute = async () => {
     try {
       const cfg = getNormalizedAlertConfig(overrides?.overrideRepeatHours);
+      if (!cfg.enabled) {
+        return;
+      }
       const nowDate = new Date();
       const now = nowDate.getTime();
       const [swLastFired, swExtFired] = await Promise.all([
@@ -1638,12 +1664,12 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
         ) {
           if (isSnoozedInStorage(`order_${order.id}`)) continue;
 
-          const { deliveryD, leadDate, isTodayAppt } = computeOrderLeadInfo(order);
+          const { deliveryD, leadDate } = computeOrderLeadInfo(order);
           if (isNaN(deliveryD.getTime())) continue;
 
-          if (now >= leadDate.getTime()) {
-            const diffMs = deliveryD.getTime() - now;
-            const isLate = diffMs < 0;
+          const diffMs = deliveryD.getTime() - now;
+          const isLate = diffMs < 0;
+          if (isLate || now >= leadDate.getTime()) {
             const diffDays = Math.max(1, Math.ceil(Math.abs(diffMs) / 86400000));
             const subType = (isLate
               ? "late"
@@ -1652,20 +1678,25 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
               : "reminder") as "late" | "urgent" | "reminder";
             const key = `order_${order.id}`;
 
-            // Gate daily alerts (both internal & external) by notificationHour:notificationMinute unless a same-day specific appointmentTime applies
-            if (!duringDailyWindow && !isTodayAppt) {
-              continue;
-            }
-
-            const existingNotif = allNotifications.find(
+            // Match same or higher urgency so reading an earlier "reminder" never silences "urgent" or "late"
+            const matchingOrderNotifs = allNotifications.filter(
               (n) =>
                 n.targetId === order.id &&
                 !n.isDeleted &&
-                (n.subType === subType ||
+                (n.type === "order" ||
                   n.subType === "urgent" ||
                   n.subType === "reminder" ||
-                  n.subType === "late")
+                  n.subType === "late") &&
+                (subType === "late"
+                  ? n.subType === "late"
+                  : subType === "urgent"
+                  ? n.subType === "urgent" || n.subType === "late"
+                  : n.subType === "reminder" ||
+                    n.subType === "urgent" ||
+                    n.subType === "late")
             );
+            const existingNotif =
+              matchingOrderNotifs.find((n) => !n.isRead) || matchingOrderNotifs[0];
 
             const title = isLate
               ? "⚠️ تنبيه: تأخر موعد التسليم"
@@ -1772,9 +1803,6 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
             : new Date(note.reminderDate).getTime();
 
           if (!isNaN(reminderTime) && now >= reminderTime) {
-            if (isDateOnly && !duringDailyWindow) {
-              continue;
-            }
             const subType = "reminder" as const;
             const key = `note_${note.id}_${subType}`;
 
@@ -1859,8 +1887,8 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
         }
       }
 
-      // 3. Check Inventory Low Stock Alerts (strictly respects daily start hour/minute & lowStockAlerts / lowStockThreshold for BOTH internal & external)
-      if (cfg.lowStockAlerts && duringDailyWindow) {
+      // 3. Check Inventory Low Stock Alerts (first daily alert honors start hour/minute; ongoing repeats follow repeatIntervalHours)
+      if (cfg.lowStockAlerts) {
         for (const item of inventory) {
           if (item.isDisabled || item.isDeleted || item.isService) continue;
           if (isSnoozedInStorage(`inventory_${item.id}`)) continue;
@@ -1876,6 +1904,10 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
           if (availableCount <= minLevel) {
             const subType = "low_stock" as const;
             const key = `inventory_${item.id}_${subType}`;
+            const hasFiredBefore = Boolean(lastFiredMap[key] || externalFiredMap[key]);
+            if (!duringDailyWindow && !hasFiredBefore) {
+              continue;
+            }
 
             const existingNotif = allNotifications.find(
               (n) => n.targetId === item.id && n.subType === subType && !n.isDeleted
@@ -2452,6 +2484,11 @@ export const initNotificationScheduler = async () => {
     );
   }
 
+  // Always start unified internal + external scheduler on native platforms even if OS notification permission is not granted yet
+  if (typeof window !== "undefined") {
+    updateSchedulerFrequency();
+  }
+
   const hasPermission = await LocalNotifications.checkPermissions();
   if (hasPermission.display !== "granted") {
     const req = await LocalNotifications.requestPermissions();
@@ -2492,7 +2529,7 @@ export const initNotificationScheduler = async () => {
     ],
   });
 
-  // Start unified internal + external 30s scheduler across ALL platforms (Web, Electron, Android, iOS)
+  // Ensure scheduler runs immediately after action types registration
   if (typeof window !== "undefined") {
     updateSchedulerFrequency();
   }
@@ -2695,16 +2732,13 @@ export const syncAllScheduledNotifications = async (
           leadDate.setDate(leadDate.getDate() - daysOffset);
 
           const lastExt = externalFiredMap[`order_${order.id}`] || 0;
-          const anchoredNext = lastExt > 0 ? Math.max(now + 60000, lastExt + repeatMs) : now + repeatMs;
-          // Respect future lead date or daily notificationHour:notificationMinute without sliding past anchored repeats
-          const startTime =
-            leadDate.getTime() > now
-              ? leadDate.getTime()
-              : todayAtTarget > now
-              ? todayAtTarget
-              : anchoredNext;
-
           const isAlreadyLate = now > deliveryD.getTime();
+          const anchoredNext = lastExt > 0 ? Math.max(now + 60000, lastExt + repeatMs) : now + 10000;
+          // Fire promptly when already due & unfired; otherwise respect future lead date / repeat interval
+          const startTime =
+            !isAlreadyLate && leadDate.getTime() > now
+              ? leadDate.getTime()
+              : anchoredNext;
 
           for (let i = 0; i < MAX_REPEATS_PER_ITEM; i++) {
             const targetTime = new Date(startTime + i * repeatMs);
@@ -2732,7 +2766,6 @@ export const syncAllScheduledNotifications = async (
                     : `طلب العميل "${order.customerName}" — المتبقي ${daysOffset} أيام أو حان موعد التسليم.`,
                 id: idCounter++,
                 schedule: { at: targetTime },
-                ...(cfg.silent || Capacitor.getPlatform() === "ios" ? {} : { sound: "beep.wav" }),
                 silent: cfg.silent,
                 actionTypeId: "ORDER_ACTIONS",
                 extra: {
@@ -2763,13 +2796,8 @@ export const syncAllScheduledNotifications = async (
           if (isNaN(aTime.getTime())) return;
 
           const lastExt = externalFiredMap[`note_${note.id}_reminder`] || 0;
-          const anchoredNext = lastExt > 0 ? Math.max(now + 60000, lastExt + repeatMs) : now + repeatMs;
-          const startTime =
-            aTime.getTime() > now
-              ? aTime.getTime()
-              : isDateOnly && todayAtTarget > now
-              ? todayAtTarget
-              : anchoredNext;
+          const anchoredNext = lastExt > 0 ? Math.max(now + 60000, lastExt + repeatMs) : now + 10000;
+          const startTime = aTime.getTime() > now ? aTime.getTime() : anchoredNext;
 
           for (let i = 0; i < MAX_REPEATS_PER_ITEM; i++) {
             const targetTime = new Date(startTime + i * repeatMs);
@@ -2783,7 +2811,6 @@ export const syncAllScheduledNotifications = async (
                 body: `تذكير: حان وقت الملاحظة "${note.title || "بدون عنوان"}". يرجى الاطلاع واتخاذ الإجراء اللازم.`,
                 id: idCounter++,
                 schedule: { at: targetTime },
-                ...(cfg.silent || Capacitor.getPlatform() === "ios" ? {} : { sound: "beep.wav" }),
                 silent: cfg.silent,
                 actionTypeId: "NOTE_ACTIONS",
                 extra: {
@@ -2817,9 +2844,13 @@ export const syncAllScheduledNotifications = async (
 
           if (availableCount <= minLevel) {
             const lastExt = externalFiredMap[`inventory_${item.id}_low_stock`] || 0;
-            const anchoredNext = lastExt > 0 ? Math.max(now + 60000, lastExt + repeatMs) : now + repeatMs;
+            const anchoredNext = lastExt > 0 ? Math.max(now + 60000, lastExt + repeatMs) : now + 10000;
             const firstTimeMs =
-              todayAtTarget > now ? todayAtTarget : anchoredNext;
+              lastExt > 0
+                ? anchoredNext
+                : todayAtTarget > now
+                ? todayAtTarget
+                : anchoredNext;
 
             for (let i = 0; i < MAX_REPEATS_PER_ITEM; i++) {
               const targetTime = new Date(firstTimeMs + i * repeatMs);
@@ -2833,7 +2864,6 @@ export const syncAllScheduledNotifications = async (
                   body: `الكمية المتوفرة (${availableCount} قطع) أقل من أو تساوي المنسوب الحرج (${minLevel}).`,
                   id: idCounter++,
                   schedule: { at: targetTime },
-                  ...(cfg.silent || Capacitor.getPlatform() === "ios" ? {} : { sound: "beep.wav" }),
                   silent: cfg.silent,
                   actionTypeId: "INVENTORY_ACTIONS",
                   extra: {
@@ -2905,8 +2935,19 @@ export const syncAllScheduledNotifications = async (
             })),
           });
         } else if (isNative) {
+          const isIosNative = Capacitor.getPlatform() === "ios";
+          const nativeBatch = isIosNative
+            ? limitedSchedules.map((n) => ({
+                title: n.title,
+                body: n.body,
+                id: n.id,
+                schedule: n.schedule,
+                actionTypeId: n.actionTypeId,
+                extra: n.extra,
+              }))
+            : limitedSchedules;
           await LocalNotifications.schedule({
-            notifications: limitedSchedules,
+            notifications: nativeBatch,
           });
         } else if (isDesktopElectron) {
           const ipc = getIpcRenderer();

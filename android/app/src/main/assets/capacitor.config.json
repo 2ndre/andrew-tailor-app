@@ -31,9 +31,8 @@
 			"overlaysWebView": true
 		},
 		"LocalNotifications": {
-			"smallIcon": "ic_launcher",
-			"iconColor": "#f59e0b",
-			"sound": "beep.wav"
+			"smallIcon": "ic_stat_icon",
+			"iconColor": "#f59e0b"
 		},
 		"GoogleAuth": {
 			"scopes": [

@@ -394,8 +394,8 @@ const OrderCard: React.FC<OrderCardProps> = ({
         const cleanOrderId = (order.id || "").replace(/[^\x00-\x7F]/g, "") || "12345678";
         imgDataUrl = generateLinearBarcodeDataUrl(cleanOrderId, {
           barWidth: 2,
-          height: 46,
-          margin: 12,
+          height: 82,
+          margin: 10,
           displayValue: false,
         });
         htmlBody = `

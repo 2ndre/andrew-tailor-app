@@ -92,9 +92,9 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
   }, [settings?.barcodeElementWidthScale]);
 
   const linearHeightPx = useMemo(() => {
-    const mm = Number(settings?.barcodeElementHeightMm ?? 10);
-    if (Number.isNaN(mm)) return 46;
-    return Math.min(60, Math.max(38, Math.round(mm * 4.4)));
+    const mm = Number(settings?.barcodeElementHeightMm ?? 12);
+    if (Number.isNaN(mm)) return 88;
+    return Math.min(120, Math.max(76, Math.round(mm * 7.2)));
   }, [settings?.barcodeElementHeightMm]);
 
   const defaultPaper =
@@ -209,10 +209,8 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
         const linearUrl = generateLinearBarcodeDataUrl(effectiveLinearValue, {
           barWidth: 2,
           height: linearHeightPx,
-          margin: 12,
-          displayValue: true,
-          fontSize: 13,
-          textMargin: 2,
+          margin: 10,
+          displayValue: false,
         });
         if (active && linearUrl) setLinearBarcodeUrl(linearUrl);
       } catch (err) {
@@ -279,7 +277,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
         singleCardHtml = `
           <div class="label-card qr-layout custom-barcode-normal-card">
             <div class="data-side qr-info">
-              <div class="field-value">${safeEscapeHtml(name)}</div>
+              <div class="field-value">${safeEscapeHtml(name.trim())}</div>
               ${formattedAmount ? `<div class="amount-value">${formattedAmount}</div>` : ""}
               ${notesMarkup}
               ${logoMarkup}
@@ -295,18 +293,21 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
           linearImgUrl = generateLinearBarcodeDataUrl(effectiveLinearValue, {
             barWidth: 2,
             height: linearHeightPx,
-            margin: 12,
-            displayValue: true,
-            fontSize: 13,
-            textMargin: 2,
+            margin: 10,
+            displayValue: false,
           });
         }
+
+        const displayCodeText =
+          effectiveLinearValue.length <= 28
+            ? effectiveLinearValue
+            : `${effectiveLinearValue.slice(0, 26)}…`;
 
         singleCardHtml = `
           <div class="label-card custom-linear-layout">
             <div class="custom-linear-top">
               <div class="custom-linear-info-right">
-                <div class="field-value">${safeEscapeHtml(name)}</div>
+                <div class="field-value">${safeEscapeHtml(name.trim())}</div>
                 ${formattedAmount ? `<div class="amount-value">${formattedAmount}</div>` : ""}
               </div>
               ${
@@ -318,6 +319,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
             <div class="custom-linear-barcode-mid">
               <img src="${linearImgUrl}" class="linear-barcode-img" alt="Barcode" />
             </div>
+            <div class="code-text" dir="ltr">${safeEscapeHtml(displayCodeText)}</div>
             ${notesMarkup ? `<div class="custom-linear-notes-bottom">${notesMarkup}</div>` : ""}
           </div>
         `;
@@ -632,8 +634,10 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                 {barcodeType === "qr" ? (
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex-1 min-w-0 text-right space-y-1">
-                      <div className="text-sm font-black text-slate-950 break-words leading-snug">
-                        {name.trim() || (
+                      <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-pre-wrap">
+                        {name.trim() ? (
+                          name
+                        ) : (
                           <span className="text-slate-300 font-semibold">
                             اكتب اسم الصنف أو البيان
                           </span>
@@ -645,7 +649,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                         </div>
                       )}
                       {showNotes && notes.trim() && (
-                        <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight">
+                        <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-pre-wrap">
                           {notes}
                         </div>
                       )}
@@ -676,11 +680,13 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-2 text-right">
+                  <div className="flex flex-col gap-1.5 text-right">
                     <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-1.5">
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-black text-slate-950 break-words leading-snug">
-                          {name.trim() || (
+                        <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-pre-wrap">
+                          {name.trim() ? (
+                            name
+                          ) : (
                             <span className="text-slate-300 font-semibold">
                               اكتب اسم الصنف أو البيان
                             </span>
@@ -701,26 +707,34 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                       )}
                     </div>
 
-                    <div className="w-full flex items-center justify-center py-0.5 bg-white">
+                    <div className="w-full flex flex-col items-center justify-center py-0.5 bg-white">
                       {linearBarcodeUrl ? (
-                        <img
-                          src={linearBarcodeUrl}
-                          alt="Barcode Preview"
-                          className="max-h-12 w-auto max-w-[92%] object-contain"
-                          style={{
-                            imageRendering: "pixelated",
-                          }}
-                          referrerPolicy="no-referrer"
-                        />
+                        <>
+                          <img
+                            src={linearBarcodeUrl}
+                            alt="Barcode Preview"
+                            className="w-full h-14 sm:h-16 max-w-full object-contain"
+                            style={{
+                              imageRendering: "pixelated",
+                            }}
+                            referrerPolicy="no-referrer"
+                          />
+                          <div
+                            dir="ltr"
+                            className="text-[10px] font-mono font-bold text-slate-900 mt-0.5 truncate max-w-full"
+                          >
+                            {effectiveLinearValue}
+                          </div>
+                        </>
                       ) : (
-                        <div className="h-11 w-full bg-slate-100 rounded flex items-center justify-center">
+                        <div className="h-14 w-full bg-slate-100 rounded flex items-center justify-center">
                           <Barcode size={24} className="text-slate-400 animate-pulse" />
                         </div>
                       )}
                     </div>
 
                     {showNotes && notes.trim() && (
-                      <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight border-t border-slate-100 pt-1">
+                      <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-pre-wrap border-t border-slate-100 pt-1">
                         {notes}
                       </div>
                     )}

@@ -1779,8 +1779,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
           if (type === "linear") {
             const imgDataUrl = generateLinearBarcodeDataUrl(cleanCode, {
               barWidth: 2,
-              height: 50,
-              margin: 12,
+              height: 84,
+              margin: 10,
               displayValue: false,
             });
             return `

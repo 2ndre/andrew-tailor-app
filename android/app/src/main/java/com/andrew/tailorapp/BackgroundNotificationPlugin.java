@@ -118,6 +118,7 @@ public class BackgroundNotificationPlugin extends Plugin {
 
     private static Bridge staticBridge = null;
     private static BackgroundNotificationPlugin staticInstance = null;
+    private static volatile boolean isAppInForeground = false;
 
     @Override
     public void load() {
@@ -128,12 +129,29 @@ public class BackgroundNotificationPlugin extends Plugin {
     }
 
     @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        isAppInForeground = true;
+    }
+
+    @Override
+    protected void handleOnPause() {
+        isAppInForeground = false;
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        isAppInForeground = false;
         if (staticInstance == this) {
             staticInstance = null;
             staticBridge = null;
         }
         super.handleOnDestroy();
+    }
+
+    public static boolean isAppInForeground() {
+        return isAppInForeground && hasActiveBridge();
     }
 
     public static boolean hasActiveBridge() {
@@ -1043,16 +1061,35 @@ public class BackgroundNotificationPlugin extends Plugin {
             if (snapRaw == null || snapRaw.isEmpty()) return false;
 
             JSONObject snap = new JSONObject(snapRaw);
+            JSONObject topCfg = snap.optJSONObject("config");
+            if (topCfg != null && !topCfg.optBoolean("enabled", true)) {
+                return true;
+            }
             long now = System.currentTimeMillis();
             JSONObject snoozeMap = snap.optJSONObject("snoozeMap");
             if (snoozeMap != null) {
                 long until = snoozeMap.optLong(type + "_" + targetId, 0L);
                 if (until > now) return true;
             }
-            JSONObject readKeys = snap.optJSONObject("readKeys");
-            String alertKey = computeAlertKey(type, subType, targetId);
-            if (readKeys != null && readKeys.optBoolean(alertKey, false)) {
-                return true;
+            JSONObject readSubKeys = snap.optJSONObject("readSubKeys");
+            if ("order".equals(type) && readSubKeys != null && readSubKeys.length() > 0) {
+                String st = subType == null ? "" : subType;
+                if ("late".equals(st)) {
+                    if (readSubKeys.optBoolean("order_" + targetId + "_late", false)) return true;
+                } else if ("urgent".equals(st)) {
+                    if (readSubKeys.optBoolean("order_" + targetId + "_urgent", false)
+                        || readSubKeys.optBoolean("order_" + targetId + "_late", false)) return true;
+                } else {
+                    if (readSubKeys.optBoolean("order_" + targetId + "_reminder", false)
+                        || readSubKeys.optBoolean("order_" + targetId + "_urgent", false)
+                        || readSubKeys.optBoolean("order_" + targetId + "_late", false)) return true;
+                }
+            } else {
+                JSONObject readKeys = snap.optJSONObject("readKeys");
+                String alertKey = computeAlertKey(type, subType, targetId);
+                if (readKeys != null && readKeys.optBoolean(alertKey, false)) {
+                    return true;
+                }
             }
 
             if ("order".equals(type)) {
@@ -1283,7 +1320,7 @@ public class BackgroundNotificationPlugin extends Plugin {
     }
 
     public static synchronized void evaluateAndPublishDueSnapshotAlerts(Context context) {
-        if (context == null || hasActiveBridge()) return;
+        if (context == null || isAppInForeground()) return;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_SCHEDULED, Context.MODE_PRIVATE);
         long now = System.currentTimeMillis();
 
@@ -1349,9 +1386,9 @@ public class BackgroundNotificationPlugin extends Plugin {
             if (snapRaw == null || snapRaw.isEmpty()) return;
             JSONObject snap = new JSONObject(snapRaw);
             JSONObject cfg = snap.optJSONObject("config");
-            if (cfg == null) return;
+            if (cfg == null || !cfg.optBoolean("enabled", true)) return;
 
-            int targetHour = cfg.optInt("notificationHour", 10);
+            int targetHour = cfg.optInt("notificationHour", 9);
             int targetMinute = cfg.optInt("notificationMinute", 0);
             int daysOffset = Math.max(0, cfg.optInt("orderLeadDays", 3));
             boolean lowStockAlerts = cfg.optBoolean("lowStockAlerts", true);
@@ -1372,6 +1409,7 @@ public class BackgroundNotificationPlugin extends Plugin {
 
             JSONObject snoozeMap = snap.optJSONObject("snoozeMap");
             JSONObject readKeys = snap.optJSONObject("readKeys");
+            JSONObject readSubKeys = snap.optJSONObject("readSubKeys");
             JSONObject extMap = new JSONObject(prefs.getString(KEY_EXT_LAST_FIRED, "{}"));
             JSONObject storedMap = new JSONObject(prefs.getString(KEY_SCHEDULED_MAP, "{}"));
 
@@ -1404,7 +1442,6 @@ public class BackgroundNotificationPlugin extends Plugin {
                     }
                     if (snoozeMap != null && snoozeMap.optLong("order_" + oid, 0L) > now) continue;
                     String alertKey = computeAlertKey("order", "", oid);
-                    if (readKeys != null && readKeys.optBoolean(alertKey, false)) continue;
                     if (imminentKeys.contains(alertKey)) continue;
 
                     int[] specificFlag = new int[]{0};
@@ -1414,23 +1451,30 @@ public class BackgroundNotificationPlugin extends Plugin {
                     Calendar leadCal = Calendar.getInstance();
                     leadCal.setTimeInMillis(deliveryMs);
                     leadCal.add(Calendar.DAY_OF_MONTH, -daysOffset);
-                    if (now < leadCal.getTimeInMillis()) continue;
+                    boolean isLate = deliveryMs < now;
+                    boolean isUrgent = order.optBoolean("isUrgent", false);
+                    if (!isLate && now < leadCal.getTimeInMillis()) continue;
 
-                    Calendar delCal = Calendar.getInstance();
-                    delCal.setTimeInMillis(deliveryMs);
-                    boolean isTodayAppt = specificFlag[0] == 1
-                        && delCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
-                        && delCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR);
-
-                    if (!duringDailyWindow && !isTodayAppt) continue;
+                    String subType = isLate ? "late" : (isUrgent ? "urgent" : "reminder");
+                    if (readSubKeys != null && readSubKeys.length() > 0) {
+                        if ("late".equals(subType)) {
+                            if (readSubKeys.optBoolean("order_" + oid + "_late", false)) continue;
+                        } else if ("urgent".equals(subType)) {
+                            if (readSubKeys.optBoolean("order_" + oid + "_urgent", false)
+                                || readSubKeys.optBoolean("order_" + oid + "_late", false)) continue;
+                        } else {
+                            if (readSubKeys.optBoolean("order_" + oid + "_reminder", false)
+                                || readSubKeys.optBoolean("order_" + oid + "_urgent", false)
+                                || readSubKeys.optBoolean("order_" + oid + "_late", false)) continue;
+                        }
+                    } else if (readKeys != null && readKeys.optBoolean(alertKey, false)) {
+                        continue;
+                    }
 
                     long lastExt = extMap.optLong(alertKey, 0L);
                     if (lastExt > 0L && (now - lastExt) < repeatMs) continue;
 
-                    boolean isLate = deliveryMs < now;
-                    boolean isUrgent = order.optBoolean("isUrgent", false);
                     int diffDays = (int) Math.max(1L, (long) Math.ceil(Math.abs(deliveryMs - now) / 86400000.0));
-                    String subType = isLate ? "late" : (isUrgent ? "urgent" : "reminder");
                     String cust = order.optString("customerName", "");
                     String phone = order.optString("phone", "");
                     boolean isRepeat = lastExt > 0L;
@@ -1469,7 +1513,6 @@ public class BackgroundNotificationPlugin extends Plugin {
                         ? parseLocalYmdAtTimeMs(remRaw, targetHour, targetMinute)
                         : parseIsoDateTimeMs(remRaw);
                     if (remMs <= 0L || now < remMs) continue;
-                    if (isDateOnly && !duringDailyWindow) continue;
 
                     long lastExt = extMap.optLong(alertKey, 0L);
                     if (lastExt > 0L && (now - lastExt) < repeatMs) continue;
@@ -1489,8 +1532,8 @@ public class BackgroundNotificationPlugin extends Plugin {
                 }
             }
 
-            // 3. Inventory Low Stock
-            if (lowStockAlerts && duringDailyWindow) {
+            // 3. Inventory Low Stock (first daily alert honors start hour/minute; ongoing repeats follow repeatIntervalHours)
+            if (lowStockAlerts) {
                 JSONArray inv = snap.optJSONArray("inventory");
                 if (inv != null) {
                     for (int i = 0; i < inv.length(); i++) {
@@ -1508,6 +1551,7 @@ public class BackgroundNotificationPlugin extends Plugin {
                         if (avail > minLevel) continue;
 
                         long lastExt = extMap.optLong(alertKey, 0L);
+                        if (!duringDailyWindow && lastExt <= 0L) continue;
                         if (lastExt > 0L && (now - lastExt) < repeatMs) continue;
 
                         boolean isRepeat = lastExt > 0L;

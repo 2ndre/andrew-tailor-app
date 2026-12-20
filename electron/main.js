@@ -1923,6 +1923,209 @@ const restorePersistedScheduledNotifications = () => {
   }
 };
 
+const parseDesktopLocalYmdAtTime = (dateStr, hour, minute) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || "").trim());
+  if (!m) {
+    const d = new Date(dateStr);
+    if (!isNaN(d.getTime())) d.setHours(hour, minute, 0, 0);
+    return d.getTime();
+  }
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), hour, minute, 0, 0).getTime();
+};
+
+const evaluateDesktopAlertSnapshot = () => {
+  try {
+    // When the window is actively visible & focused, the renderer loop handles synchronized internal + external alerts
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible() &&
+      !mainWindow.isMinimized() &&
+      mainWindow.isFocused()
+    ) {
+      return;
+    }
+    const snapPath = getDesktopAlertSnapshotPath();
+    if (!fs.existsSync(snapPath)) return;
+    const snap = JSON.parse(fs.readFileSync(snapPath, "utf-8"));
+    const cfg = snap?.config;
+    if (!cfg || cfg.enabled === false) return;
+
+    const nowDate = new Date();
+    const now = nowDate.getTime();
+    const targetHour = Math.max(0, Math.min(23, Number(cfg.notificationHour ?? 9)));
+    const targetMinute = Math.max(0, Math.min(59, Number(cfg.notificationMinute ?? 0)));
+    const daysOffset = Math.max(0, Number(cfg.orderLeadDays ?? 1));
+    const repeatHours = Math.max(1, Math.min(48, Math.round(Number(cfg.repeatIntervalHours || 4))));
+    const repeatMs = repeatHours * 60 * 60 * 1000;
+    const lowStockAlerts = cfg.lowStockAlerts !== false;
+    const lowStockThreshold = Math.max(1, Number(cfg.lowStockThreshold ?? 5));
+    const silent = Boolean(cfg.silent);
+    const duringDailyWindow =
+      nowDate.getHours() > targetHour ||
+      (nowDate.getHours() === targetHour && nowDate.getMinutes() >= targetMinute);
+
+    const snoozeMap = snap.snoozeMap || {};
+    const readKeys = snap.readKeys || {};
+    const readSubKeys = snap.readSubKeys || {};
+    const hasReadSubKeys = Object.keys(readSubKeys).length > 0;
+    const isSnoozed = (k) => Number(snoozeMap[k] || 0) > now;
+    const firedState = loadFiredDesktopState();
+    const extLastFired = firedState.extLastFired || {};
+
+    // Skip keys that already have an imminent scheduled timer within 2 minutes
+    const imminentKeys = new Set();
+    for (const entry of scheduledNotifications.values()) {
+      const at = new Date(entry?.data?.schedule?.at).getTime();
+      if (!isNaN(at) && at > now && at - now <= 120000) {
+        imminentKeys.add(computeDesktopAlertKey(entry.data));
+      }
+    }
+
+    const fireSnapAlert = (notifObj, alertKey) => {
+      fireScheduledDesktopNotification(notifObj, { firedAt: now, skipChain: true });
+      extLastFired[alertKey] = now;
+    };
+
+    // 1. Orders
+    for (const order of snap.orders || []) {
+      if (!order || order.isDeleted || !order.id || !order.deliveryDate) continue;
+      if (order.status === "تم التسليم" || order.status === "مكتمل") continue;
+      if (isSnoozed(`order_${order.id}`)) continue;
+      const alertKey = `order_${order.id}`;
+      if (imminentKeys.has(alertKey)) continue;
+
+      let h = targetHour;
+      let min = targetMinute;
+      if (order.appointmentTime) {
+        const parts = String(order.appointmentTime).split(":").map(Number);
+        if (!isNaN(parts[0]) && !isNaN(parts[1])) {
+          h = parts[0];
+          min = parts[1];
+        }
+      }
+      const deliveryMs = parseDesktopLocalYmdAtTime(order.deliveryDate, h, min);
+      if (isNaN(deliveryMs)) continue;
+      const isLate = deliveryMs < now;
+      const leadMs = deliveryMs - daysOffset * 86400000;
+      if (!isLate && now < leadMs) continue;
+
+      const subType = isLate ? "late" : order.isUrgent ? "urgent" : "reminder";
+      if (hasReadSubKeys) {
+        if (subType === "late" && readSubKeys[`order_${order.id}_late`]) continue;
+        if (subType === "urgent" && (readSubKeys[`order_${order.id}_urgent`] || readSubKeys[`order_${order.id}_late`])) continue;
+        if (subType === "reminder" && (readSubKeys[`order_${order.id}_reminder`] || readSubKeys[`order_${order.id}_urgent`] || readSubKeys[`order_${order.id}_late`])) continue;
+      } else if (readKeys[alertKey]) {
+        continue;
+      }
+
+      const lastExt = Number(extLastFired[alertKey] || 0);
+      if (lastExt > 0 && now - lastExt < repeatMs) continue;
+
+      const diffDays = Math.max(1, Math.ceil(Math.abs(deliveryMs - now) / 86400000));
+      const isRep = lastExt > 0;
+      const title = isRep
+        ? isLate
+          ? "⚠️ تذكير متكرر: طلب متأخر عن التسليم"
+          : order.isUrgent
+          ? "🚨 تذكير متكرر: طلب مستعجل وهام"
+          : "📦 تذكير متكرر: اقتراب موعد التسليم"
+        : isLate
+        ? "⚠️ تنبيه: تأخر موعد التسليم"
+        : order.isUrgent
+        ? "🚨 طلب مستعجل وهام"
+        : "📦 اقتراب موعد التسليم";
+      const baseMsg = isLate
+        ? `تنبيه هام: تأخر تسليم طلب العميل "${order.customerName}" بمقدار ${diffDays} يوم عن الموعد المحدد.`
+        : `تذكير: طلب العميل "${order.customerName}" متبقي على موعد تسليمه ${diffDays} أيام فقط.`;
+      fireSnapAlert(
+        {
+          id: 300000 + Math.abs(order.id.length * 997 + now % 10000),
+          title,
+          body: isRep ? `${baseMsg} (تذكير كل ${repeatHours} س)` : baseMsg,
+          silent,
+          actions: [
+            { id: "complete_order", text: "✓ تسليم", type: "button" },
+            { id: "postpone_order", text: "↻ تأجيل يومين", type: "button" },
+          ],
+          extra: { type: "order", subType, targetId: order.id, id: order.id, phone: order.phone || "", customerName: order.customerName || "", repeatHours, silent },
+        },
+        alertKey
+      );
+    }
+
+    // 2. Notes
+    for (const note of snap.notes || []) {
+      if (!note || note.isDeleted || !note.id || !note.reminderDate) continue;
+      if (isSnoozed(`note_${note.id}`)) continue;
+      const alertKey = `note_${note.id}_reminder`;
+      if (readKeys[alertKey] || imminentKeys.has(alertKey)) continue;
+      const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(note.reminderDate).trim());
+      const remMs = isDateOnly
+        ? parseDesktopLocalYmdAtTime(note.reminderDate, targetHour, targetMinute)
+        : new Date(note.reminderDate).getTime();
+      if (isNaN(remMs) || now < remMs) continue;
+
+      const lastExt = Number(extLastFired[alertKey] || 0);
+      if (lastExt > 0 && now - lastExt < repeatMs) continue;
+      const isRep = lastExt > 0;
+      const ntTitle = note.title || "بدون عنوان";
+      fireSnapAlert(
+        {
+          id: 400000 + Math.abs(note.id.length * 991 + now % 10000),
+          title: isRep ? "🔔 تذكير متكرر بالملاحظة" : "🔔 تذكير هام بالملاحظة",
+          body: isRep
+            ? `تذكير متكرر (كل ${repeatHours} س): الملاحظة "${ntTitle}" بانتظار إنجازك.`
+            : `تذكير: حان وقت الملاحظة "${ntTitle}". يرجى الاطلاع واتخاذ الإجراء اللازم.`,
+          silent,
+          actions: [
+            { id: "done_note", text: "✓ إنجاز", type: "button" },
+            { id: "snooze_note", text: "⏱ تأجيل ساعة", type: "button" },
+          ],
+          extra: { type: "note", subType: "reminder", targetId: note.id, id: note.id, repeatHours, silent },
+        },
+        alertKey
+      );
+    }
+
+    // 3. Inventory Low Stock
+    if (lowStockAlerts) {
+      for (const item of snap.inventory || []) {
+        if (!item || item.isDeleted || item.isDisabled || item.isService || !item.id) continue;
+        if (isSnoozed(`inventory_${item.id}`)) continue;
+        const alertKey = `inventory_${item.id}_low_stock`;
+        if (readKeys[alertKey] || imminentKeys.has(alertKey)) continue;
+        const avail = Number(item.availableCount || 0);
+        const minLevel = item.minStockLevel !== undefined ? Number(item.minStockLevel) : lowStockThreshold;
+        if (avail > minLevel) continue;
+
+        const lastExt = Number(extLastFired[alertKey] || 0);
+        if (!duringDailyWindow && lastExt <= 0) continue;
+        if (lastExt > 0 && now - lastExt < repeatMs) continue;
+        const isRep = lastExt > 0;
+        fireSnapAlert(
+          {
+            id: 500000 + Math.abs(item.id.length * 983 + now % 10000),
+            title: isRep ? `📉 تذكير متكرر: انخفاض مخزون ${item.name}` : `📉 تنبيه: انخفاض مخزون ${item.name}`,
+            body: isRep
+              ? `تذكير متكرر (كل ${repeatHours} س): الكمية المتوفرة (${avail} قطع) لا تزال دون الحد الأدنى (${minLevel}).`
+              : `تنبيه هام: الكمية المتوفرة (${avail} قطع) أقل من أو تساوي المنسوب الحرج المحدد (${minLevel}).`,
+            silent,
+            actions: [
+              { id: "disable_item", text: "⊘ تعطيل الصنف", type: "button" },
+              { id: "snooze_inventory", text: "⏱ تذكير لاحقاً", type: "button" },
+            ],
+            extra: { type: "inventory", subType: "low_stock", targetId: item.id, id: item.id, repeatHours, silent },
+          },
+          alertKey
+        );
+      }
+    }
+  } catch (err) {
+    console.warn("Desktop snapshot evaluation notice:", err);
+  }
+};
+
 const sweepOverdueScheduledNotifications = () => {
   try {
     const now = Date.now();
@@ -1946,6 +2149,7 @@ const sweepOverdueScheduledNotifications = () => {
     if (changed) {
       savePersistedScheduledNotifications();
     }
+    evaluateDesktopAlertSnapshot();
   } catch (err) {
     console.warn("Overdue notification sweep notice:", err);
   }

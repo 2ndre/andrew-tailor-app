@@ -483,12 +483,12 @@ export const renderHtmlToImage = async (
         letter-spacing: normal !important;
         word-spacing: normal !important;
         font-variant-ligatures: normal !important;
-        text-rendering: optimizeLegibility !important;
+        text-rendering: auto !important;
         box-sizing: border-box !important;
       }
       html, body {
-        letter-spacing: 0px !important;
-        word-spacing: 0px !important;
+        letter-spacing: normal !important;
+        word-spacing: normal !important;
         margin: 0 !important;
         padding: 0 !important;
         height: auto !important;
@@ -497,6 +497,11 @@ export const renderHtmlToImage = async (
         overflow-y: visible !important;
         background: #ffffff !important;
         direction: rtl !important;
+      }
+      .field-value, .notes-value, .qr-name, .name-text {
+        white-space: pre-wrap !important;
+        letter-spacing: normal !important;
+        word-spacing: normal !important;
       }
       p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol,
       h1, h2, h3, h4, h5, h6, table, thead, tbody, tr,
@@ -1751,13 +1756,14 @@ const executePrintDocument = async (options: PrintOptions) => {
         letter-spacing: normal !important;
         word-spacing: normal !important;
         font-variant-ligatures: normal !important;
+        text-rendering: auto !important;
         box-sizing: border-box !important;
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
       }
       html, body {
-        letter-spacing: 0px !important;
-        word-spacing: 0px !important;
+        letter-spacing: normal !important;
+        word-spacing: normal !important;
         margin: 0 !important;
         padding: 0 !important;
         top: 0 !important;
@@ -1771,6 +1777,11 @@ const executePrintDocument = async (options: PrintOptions) => {
         background: #ffffff !important;
         color: #000000 !important;
         direction: rtl !important;
+      }
+      .field-value, .notes-value, .qr-name, .name-text {
+        white-space: pre-wrap !important;
+        letter-spacing: normal !important;
+        word-spacing: normal !important;
       }
       p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol,
       h1, h2, h3, h4, h5, h6, table, thead, tbody, tr,

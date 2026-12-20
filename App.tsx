@@ -4133,6 +4133,18 @@ const App: React.FC = () => {
     const index = newNotes.findIndex((n) => n.id === normalizedNote.id);
     if (index >= 0) newNotes[index] = normalizedNote;
     else newNotes = [normalizedNote, ...newNotes];
+    const prevNote = index >= 0 ? notes[index] : undefined;
+    const reminderChanged =
+      !normalizedNote.reminderDate ||
+      (prevNote && prevNote.reminderDate !== normalizedNote.reminderDate);
+    let nextNotifications = notifications;
+    if (reminderChanged) {
+      nextNotifications = notifications.map((n) =>
+        n.type === "note" && n.targetId === normalizedNote.id && !n.isDeleted
+          ? { ...n, isRead: true, isDeleted: true, lastModified: normalizedNote.lastModified }
+          : n
+      );
+    }
     handleDataChange(
       orders,
       newNotes,
@@ -4141,9 +4153,9 @@ const App: React.FC = () => {
       expenses,
       sales,
       customers,
-      notifications
+      nextNotifications
     );
-    if (!normalizedNote.reminderDate) {
+    if (reminderChanged) {
       void clearAlertCooldownsForTarget("note", normalizedNote.id).then(() =>
         syncAllScheduledNotifications()
       );
@@ -4700,6 +4712,22 @@ const App: React.FC = () => {
       ];
     }
 
+    const prevOrder = index >= 0 ? orders[index] : undefined;
+    const scheduleChanged =
+      prevOrder &&
+      (prevOrder.deliveryDate !== order.deliveryDate ||
+        prevOrder.appointmentTime !== order.appointmentTime ||
+        Boolean(prevOrder.isUrgent) !== Boolean(order.isUrgent) ||
+        prevOrder.status !== order.status);
+    let nextNotifications = notifications;
+    if (scheduleChanged) {
+      nextNotifications = notifications.map((n) =>
+        n.type === "order" && n.targetId === order.id && !n.isDeleted
+          ? { ...n, isRead: true, isDeleted: true, lastModified: nowIso }
+          : n
+      );
+    }
+
     handleDataChange(
       newOrders,
       notes,
@@ -4708,8 +4736,15 @@ const App: React.FC = () => {
       expenses,
       updatedSales,
       updatedCustomers,
-      notifications
+      nextNotifications
     );
+    if (scheduleChanged) {
+      void clearAlertCooldownsForTarget("order", order.id).then(() =>
+        syncAllScheduledNotifications()
+      );
+    } else {
+      void syncAllScheduledNotifications();
+    }
     setIsFormOpen(false);
     setEditingOrder(null);
     setOrderPrefillDraft(null);

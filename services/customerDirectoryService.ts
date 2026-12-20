@@ -447,10 +447,10 @@ export async function buildCustomerCardPrintHtml(
 
   const barcodeDataUrl = generateLinearBarcodeDataUrl(codeValue, {
     barWidth: 2,
-    height: 44,
-    margin: 12,
+    height: 78,
+    margin: 10,
     displayValue: true,
-    fontSize: 12,
+    fontSize: 15,
     textMargin: 2,
   });
 
@@ -459,7 +459,7 @@ export async function buildCustomerCardPrintHtml(
       <div style="font-size:9px;font-weight:800;border-bottom:1px dashed #000;padding-bottom:1px;margin-bottom:2px;line-height:1.2;overflow:visible !important;">
         ${safeAppName} · بطاقة عميل
       </div>
-      <div style="font-size:11px;font-weight:900;margin-bottom:1px;line-height:1.2;overflow:visible !important;">${escapeHtml(customer.name)}</div>
+      <div style="font-size:11px;font-weight:900;margin-bottom:1px;line-height:1.2;white-space:pre-wrap;letter-spacing:normal;word-spacing:normal;overflow:visible !important;">${escapeHtml(customer.name)}</div>
       ${
         customer.phone
           ? `<div style="font-size:9px;font-family:monospace;font-weight:700;margin-bottom:2px;line-height:1.2;overflow:visible !important;" dir="ltr">${escapeHtml(customer.phone)}</div>`
@@ -474,7 +474,7 @@ export async function buildCustomerCardPrintHtml(
       </div>
       ${
         barcodeDataUrl
-          ? `<div style="margin-top:2px;background:#fff;overflow:visible !important;"><img src="${barcodeDataUrl}" alt="Barcode" style="max-width:100%;height:9mm;object-fit:contain;image-rendering:pixelated;" /></div>`
+          ? `<div style="margin-top:2px;background:#fff;overflow:visible !important;"><img src="${barcodeDataUrl}" alt="Barcode" style="width:100%;max-width:100%;height:12mm;object-fit:contain;image-rendering:pixelated;" /></div>`
           : ""
       }
     </div>

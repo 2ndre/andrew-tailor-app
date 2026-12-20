@@ -51,15 +51,24 @@ export const generateLinearBarcodeDataUrl = (
 ): string => {
   const clean = (value || "").replace(/[^\x20-\x7E]/g, "").trim() || "000000";
   const canvas = document.createElement("canvas");
+  const baseHeight = options?.height ?? 78;
+  // Scale bar height proportionally for longer payloads so the bars stay tall and scannable on narrow labels
+  const lengthBoost = clean.length > 10 ? Math.min(60, Math.round((clean.length - 10) * 1.9)) : 0;
+  const effectiveHeight = Math.max(58, Math.min(148, baseHeight + lengthBoost));
+  const quietX = options?.margin ?? 10;
   const cfg = {
     format: "CODE128",
     width: options?.barWidth ?? 2,
-    height: options?.height ?? 52,
-    margin: options?.margin ?? 12,
+    height: effectiveHeight,
+    margin: 0,
+    marginLeft: quietX,
+    marginRight: quietX,
+    marginTop: 2,
+    marginBottom: options?.displayValue ? 3 : 2,
     displayValue: options?.displayValue ?? false,
     fontOptions: "bold",
     font: "monospace",
-    fontSize: options?.fontSize ?? 13,
+    fontSize: options?.fontSize ?? 16,
     textMargin: options?.textMargin ?? 3,
     background: "#ffffff",
     lineColor: "#000000",
@@ -336,17 +345,19 @@ export const getBarcodeDynamicCss = (
       font-weight: ${Math.max(800, fontWeight)} !important;
       color: #000000 !important;
       line-height: 1.3 !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
       padding: 0 !important;
       margin: 0 !important;
       text-align: right !important;
       direction: rtl !important;
       width: 100% !important;
       display: block !important;
-      white-space: normal !important;
+      white-space: pre-wrap !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
-      text-rendering: geometricPrecision !important;
+      text-rendering: auto !important;
     }
     .amount-value, .qr-price, .price-text {
       font-family: ${fontFamily} !important;
@@ -354,6 +365,8 @@ export const getBarcodeDynamicCss = (
       font-weight: 900 !important;
       color: #000000 !important;
       line-height: 1.28 !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
       padding: 0 !important;
       margin: 0 !important;
       text-align: right !important;
@@ -362,7 +375,7 @@ export const getBarcodeDynamicCss = (
       overflow: visible !important;
       text-overflow: clip !important;
       width: 100% !important;
-      text-rendering: geometricPrecision !important;
+      text-rendering: auto !important;
     }
     .notes-value {
       font-family: ${fontFamily} !important;
@@ -370,15 +383,18 @@ export const getBarcodeDynamicCss = (
       font-weight: 800 !important;
       color: #000000 !important;
       line-height: 1.28 !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
       padding: 0 !important;
       margin: 0 !important;
       text-align: right !important;
       direction: rtl !important;
-      white-space: normal !important;
+      white-space: pre-wrap !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
       width: 100% !important;
+      text-rendering: auto !important;
     }
 
     /* Fixed QR Code on the Left */
@@ -423,10 +439,12 @@ export const getBarcodeDynamicCss = (
     .linear-layout .field-value {
       text-align: center !important;
       font-size: ${dims.namePt}pt !important;
-      white-space: normal !important;
+      white-space: pre-wrap !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
     }
     .linear-layout .amount-value {
       text-align: center !important;
@@ -445,26 +463,26 @@ export const getBarcodeDynamicCss = (
       gap: 2mm !important;
     }
 
-    /* Dynamic Linear Barcode Wrap (preserves quiet zones & crisp bar ratios) */
+    /* Dynamic Linear Barcode Wrap (preserves quiet zones & tall crisp bar ratios) */
     .barcode-wrap {
       width: 100% !important;
       max-width: ${dims.barcodeWidthMm}mm !important;
       flex: 1 1 auto !important;
-      min-height: 5mm !important;
-      height: auto !important;
+      min-height: 8mm !important;
+      height: ${dims.barcodeHeightMm}mm !important;
       max-height: ${dims.barcodeHeightMm}mm !important;
       display: flex !important;
       align-items: center !important;
       justify-content: center !important;
       overflow: visible !important;
       background: #ffffff !important;
-      padding-bottom: 3px !important;
+      padding-bottom: 1px !important;
       margin: 0 auto !important;
     }
     .barcode-wrap img, .linear-barcode-img {
-      width: auto !important;
-      max-width: ${Math.min(98, Math.round(78 + (elemWidthScale - 0.7) * 25))}% !important;
-      height: auto !important;
+      width: ${Math.min(100, Math.round(92 + (elemWidthScale - 0.7) * 10))}% !important;
+      max-width: 100% !important;
+      height: ${dims.barcodeHeightMm}mm !important;
       max-height: ${dims.barcodeHeightMm}mm !important;
       aspect-ratio: auto !important;
       object-fit: contain !important;
@@ -525,10 +543,13 @@ export const getBarcodeDynamicCss = (
       text-align: right !important;
       direction: rtl !important;
       width: 100% !important;
-      white-space: normal !important;
+      white-space: pre-wrap !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
+      text-rendering: auto !important;
     }
     .custom-linear-info-right .amount-value {
       font-family: ${fontFamily} !important;
@@ -541,6 +562,8 @@ export const getBarcodeDynamicCss = (
       overflow: visible !important;
       text-overflow: clip !important;
       width: 100% !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
     }
     .custom-linear-logo-left {
       flex: 0 0 ${dims.logoSizeMm}mm !important;
@@ -565,23 +588,23 @@ export const getBarcodeDynamicCss = (
       width: 100% !important;
       max-width: ${dims.barcodeWidthMm}mm !important;
       flex: 1 1 auto !important;
-      min-height: 5mm !important;
-      height: auto !important;
-      max-height: ${Math.max(5.5, dims.barcodeHeightMm * 0.85).toFixed(2)}mm !important;
+      min-height: 8mm !important;
+      height: ${dims.barcodeHeightMm}mm !important;
+      max-height: ${dims.barcodeHeightMm}mm !important;
       display: flex !important;
       flex-direction: column !important;
       align-items: center !important;
       justify-content: center !important;
       overflow: visible !important;
       background: #ffffff !important;
-      padding-bottom: 2px !important;
+      padding-bottom: 1px !important;
       margin: 0 auto !important;
     }
     .custom-linear-barcode-mid img, .custom-linear-barcode-mid .linear-barcode-img {
-      width: auto !important;
-      max-width: ${Math.min(96, Math.round(78 + (elemWidthScale - 0.7) * 22))}% !important;
-      height: auto !important;
-      max-height: ${Math.max(5.5, dims.barcodeHeightMm * 0.85).toFixed(2)}mm !important;
+      width: ${Math.min(100, Math.round(92 + (elemWidthScale - 0.7) * 10))}% !important;
+      max-width: 100% !important;
+      height: ${dims.barcodeHeightMm}mm !important;
+      max-height: ${dims.barcodeHeightMm}mm !important;
       object-fit: contain !important;
       aspect-ratio: auto !important;
       image-rendering: -webkit-optimize-contrast !important;
@@ -606,11 +629,14 @@ export const getBarcodeDynamicCss = (
       color: #000000 !important;
       text-align: center !important;
       direction: rtl !important;
-      white-space: normal !important;
+      white-space: pre-wrap !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
       width: 100% !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
+      text-rendering: auto !important;
     }
 
     .logo-wrap {

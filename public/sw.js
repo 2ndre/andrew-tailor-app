@@ -1,4 +1,4 @@
-const CACHE_NAME = "andrew-app-v42-offline";
+const CACHE_NAME = "andrew-app-v39-offline";
 const EXTERNAL_CACHE_NAME = "andrew-ext-assets-v3";
 const OTA_CACHE_NAME = "andrew-ota-live-v1";
 const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";
@@ -2238,6 +2238,7 @@ async function checkAndDispatchSwNotifications(_triggerSource) {
     ]);
 
     const cfg = {
+      enabled: savedCfg?.enabled !== false && savedCfg?.enableNotifications !== false,
       orderLeadDays: Math.max(0, Number(savedCfg?.orderLeadDays ?? 1)),
       notificationHour: Math.max(0, Math.min(23, Number(savedCfg?.notificationHour ?? 9))),
       notificationMinute: Math.max(0, Math.min(59, Number(savedCfg?.notificationMinute ?? 0))),
@@ -2246,6 +2247,9 @@ async function checkAndDispatchSwNotifications(_triggerSource) {
       lowStockThreshold: Math.max(1, Number(savedCfg?.lowStockThreshold ?? 5)),
       silent: savedCfg?.enableSounds === false || savedCfg?.enableNotificationSounds === false || Boolean(savedCfg?.silent),
     };
+    if (!cfg.enabled) {
+      return;
+    }
 
     const snoozeMap = snoozeMapRaw && typeof snoozeMapRaw === "object" ? snoozeMapRaw : {};
     const lastFiredMap = lastFiredRaw && typeof lastFiredRaw === "object" ? { ...lastFiredRaw } : {};
@@ -2295,35 +2299,36 @@ async function checkAndDispatchSwNotifications(_triggerSource) {
         if (isSwSnoozed(`order_${order.id}`)) continue;
 
         let deliveryD = parseSwLocalDateAtTime(order.deliveryDate, cfg.notificationHour, cfg.notificationMinute);
-        let hasSpecificTime = false;
         if (order.appointmentTime) {
           const parts = String(order.appointmentTime).split(":").map(Number);
           if (!isNaN(parts[0]) && !isNaN(parts[1])) {
             deliveryD = parseSwLocalDateAtTime(order.deliveryDate, parts[0], parts[1]);
-            hasSpecificTime = true;
           }
         }
         if (isNaN(deliveryD.getTime())) continue;
 
+        const isLate = deliveryD.getTime() - now < 0;
         const leadDate = new Date(deliveryD.getTime());
         leadDate.setDate(leadDate.getDate() - cfg.orderLeadDays);
-        if (now < leadDate.getTime()) continue;
-
-        const isLate = deliveryD.getTime() - now < 0;
-        const isTodayAppt = hasSpecificTime && deliveryD.toDateString() === nowDate.toDateString();
-        if (!duringDailyWindow && !isTodayAppt) continue;
+        if (!isLate && now < leadDate.getTime()) continue;
 
         const diffDays = Math.max(1, Math.ceil(Math.abs(deliveryD.getTime() - now) / 86400000));
         const subType = isLate ? "late" : order.isUrgent ? "urgent" : "reminder";
         const key = `order_${order.id}`;
 
-        const existingNotif = notifications.find(
+        const matchingOrderNotifs = notifications.filter(
           (n) =>
             n &&
             !n.isDeleted &&
             n.targetId === order.id &&
-            (n.subType === subType || n.subType === "urgent" || n.subType === "reminder" || n.subType === "late")
+            (n.type === "order" || n.subType === "urgent" || n.subType === "reminder" || n.subType === "late") &&
+            (subType === "late"
+              ? n.subType === "late"
+              : subType === "urgent"
+              ? n.subType === "urgent" || n.subType === "late"
+              : n.subType === "reminder" || n.subType === "urgent" || n.subType === "late")
         );
+        const existingNotif = matchingOrderNotifs.find((n) => !n.isRead) || matchingOrderNotifs[0];
 
         const title = isLate
           ? "⚠️ تنبيه: تأخر موعد التسليم"
@@ -2401,7 +2406,6 @@ async function checkAndDispatchSwNotifications(_triggerSource) {
           ? parseSwLocalDateAtTime(note.reminderDate, cfg.notificationHour, cfg.notificationMinute).getTime()
           : new Date(note.reminderDate).getTime();
         if (isNaN(rMs) || now < rMs) continue;
-        if (isDateOnly && !duringDailyWindow) continue;
 
         const key = `note_${note.id}_reminder`;
         const existingNotif = notifications.find(
@@ -2460,8 +2464,8 @@ async function checkAndDispatchSwNotifications(_triggerSource) {
         }
       }
 
-      // 3. Inventory Low Stock (obeys lowStockAlerts, lowStockThreshold, daily start time, repeatIntervalHours)
-      if (cfg.lowStockAlerts && duringDailyWindow) {
+      // 3. Inventory Low Stock (first daily alert honors start hour/minute; ongoing repeats follow repeatIntervalHours)
+      if (cfg.lowStockAlerts) {
         for (const item of inventory) {
           if (!item || item.isDeleted || item.isDisabled || item.isService) continue;
           if (isSwSnoozed(`inventory_${item.id}`)) continue;
@@ -2474,6 +2478,8 @@ async function checkAndDispatchSwNotifications(_triggerSource) {
           if (availableCount > minLevel) continue;
 
           const key = `inventory_${item.id}_low_stock`;
+          const hasFiredBefore = Boolean(lastFiredMap[key] || extFiredMap[key]);
+          if (!duringDailyWindow && !hasFiredBefore) continue;
           const existingNotif = notifications.find(
             (n) => n && !n.isDeleted && n.targetId === item.id && n.subType === "low_stock"
           );

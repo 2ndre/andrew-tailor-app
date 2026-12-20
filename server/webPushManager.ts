@@ -3,6 +3,7 @@ import path from "path";
 import * as webpush from "web-push";
 
 export interface PushDeviceSettings {
+  enabled?: boolean;
   orderLeadDays: number;
   notificationHour: number;
   notificationMinute: number;
@@ -45,6 +46,7 @@ export interface AlertsSnapshotPayload {
   notes: CompactNoteAlertItem[];
   inventory: CompactInventoryAlertItem[];
   readTargetIds?: string[];
+  readSubKeys?: Record<string, boolean>;
   snoozeMap?: Record<string, number>;
   externalLastFired?: Record<string, number>;
 }
@@ -182,6 +184,7 @@ function schedulePersistStore(): void {
 
 function normalizeSettings(raw?: Partial<PushDeviceSettings>): PushDeviceSettings {
   return {
+    enabled: raw?.enabled !== false,
     orderLeadDays: Math.max(0, Math.min(30, Number(raw?.orderLeadDays ?? 1))),
     notificationHour: Math.max(0, Math.min(23, Number(raw?.notificationHour ?? 9))),
     notificationMinute: Math.max(0, Math.min(59, Number(raw?.notificationMinute ?? 0))),
@@ -198,6 +201,7 @@ function normalizeSnapshot(raw?: Partial<AlertsSnapshotPayload>): AlertsSnapshot
     notes: Array.isArray(raw?.notes) ? raw!.notes.slice(0, 300) : [],
     inventory: Array.isArray(raw?.inventory) ? raw!.inventory.slice(0, 400) : [],
     readTargetIds: Array.isArray(raw?.readTargetIds) ? raw!.readTargetIds.map(String) : [],
+    readSubKeys: raw?.readSubKeys && typeof raw.readSubKeys === "object" ? raw.readSubKeys : {},
     snoozeMap: raw?.snoozeMap && typeof raw.snoozeMap === "object" ? raw.snoozeMap : {},
     externalLastFired:
       raw?.externalLastFired && typeof raw.externalLastFired === "object"
@@ -551,7 +555,7 @@ export async function evaluateAllDevicePushSchedules(): Promise<void> {
     for (const device of Array.from(devicesMap.values())) {
       const cfg = device.settings;
       const snap = device.alertsSnapshot;
-      if (!snap) continue;
+      if (!snap || cfg.enabled === false) continue;
 
       const localNow = getDeviceLocalParts(
         now,
@@ -563,6 +567,16 @@ export async function evaluateAllDevicePushSchedules(): Promise<void> {
         (localNow.hour === cfg.notificationHour && localNow.minute >= cfg.notificationMinute);
       const repeatIntervalMs = Math.max(1, cfg.repeatIntervalHours) * 60 * 60 * 1000;
       const readSet = new Set(snap.readTargetIds || []);
+      const readSubKeys = snap.readSubKeys || {};
+      const hasReadSubKeys = Object.keys(readSubKeys).length > 0;
+      const isOrderReadForSubType = (oid: string, st: "late" | "urgent" | "reminder") => {
+        if (hasReadSubKeys) {
+          if (st === "late") return Boolean(readSubKeys[`order_${oid}_late`]);
+          if (st === "urgent") return Boolean(readSubKeys[`order_${oid}_urgent`] || readSubKeys[`order_${oid}_late`]);
+          return Boolean(readSubKeys[`order_${oid}_reminder`] || readSubKeys[`order_${oid}_urgent`] || readSubKeys[`order_${oid}_late`]);
+        }
+        return readSet.has(oid);
+      };
       const snoozeMap = snap.snoozeMap || {};
       const isSnoozed = (k: string) => typeof snoozeMap[k] === "number" && snoozeMap[k] > now;
 
@@ -579,17 +593,15 @@ export async function evaluateAllDevicePushSchedules(): Promise<void> {
         ) {
           continue;
         }
-        if (readSet.has(order.id) || isSnoozed(`order_${order.id}`)) continue;
+        if (isSnoozed(`order_${order.id}`)) continue;
 
         let targetHour = cfg.notificationHour;
         let targetMinute = cfg.notificationMinute;
-        let hasSpecificTime = false;
         if (order.appointmentTime) {
           const parts = String(order.appointmentTime).split(":").map(Number);
           if (!isNaN(parts[0]) && !isNaN(parts[1])) {
             targetHour = parts[0];
             targetMinute = parts[1];
-            hasSpecificTime = true;
           }
         }
         const deliveryMs = parseAlertLocalDateAtTime(
@@ -601,28 +613,22 @@ export async function evaluateAllDevicePushSchedules(): Promise<void> {
         );
         if (isNaN(deliveryMs)) continue;
 
+        const isLate = deliveryMs - now < 0;
         const leadMs = deliveryMs - cfg.orderLeadDays * 86400000;
-        if (now < leadMs) continue;
+        // Urgent/late orders always qualify once due; upcoming orders already encode notificationHour:notificationMinute inside leadMs
+        if (!isLate && !order.isUrgent && now < leadMs) continue;
+        if (isLate || order.isUrgent) {
+          if (now < leadMs && !isLate) continue;
+        }
 
-        const deliveryLocal = getDeviceLocalParts(
-          deliveryMs,
-          device.timeZone,
-          device.timezoneOffsetMinutes
-        );
-        const isTodayAppt =
-          hasSpecificTime &&
-          deliveryLocal.year === localNow.year &&
-          deliveryLocal.month === localNow.month &&
-          deliveryLocal.day === localNow.day;
-        if (!duringDailyWindow && !isTodayAppt) continue;
+        const subType = isLate ? "late" : order.isUrgent ? "urgent" : "reminder";
+        if (isOrderReadForSubType(order.id, subType)) continue;
 
         const key = `order_${order.id}`;
         const lastExt = device.lastFired[key] || 0;
         if (lastExt && now - lastExt < repeatIntervalMs) continue;
 
-        const isLate = deliveryMs - now < 0;
         const diffDays = Math.max(1, Math.ceil(Math.abs(deliveryMs - now) / 86400000));
-        const subType = isLate ? "late" : order.isUrgent ? "urgent" : "reminder";
         const isRep = Boolean(lastExt);
         const baseTitle = isLate
           ? "⚠️ تنبيه: تأخر موعد التسليم"
@@ -681,7 +687,6 @@ export async function evaluateAllDevicePushSchedules(): Promise<void> {
             )
           : new Date(note.reminderDate).getTime();
         if (isNaN(rMs) || now < rMs) continue;
-        if (isDateOnly && !duringDailyWindow) continue;
 
         const key = `note_${note.id}_reminder`;
         const lastExt = device.lastFired[key] || 0;
@@ -715,8 +720,8 @@ export async function evaluateAllDevicePushSchedules(): Promise<void> {
         });
       }
 
-      // 3. Inventory Low Stock
-      if (cfg.lowStockAlerts && duringDailyWindow) {
+      // 3. Inventory Low Stock (first alert honors daily start hour/minute; active repeats continue on repeatIntervalHours)
+      if (cfg.lowStockAlerts) {
         for (const item of snap.inventory || []) {
           if (!item || item.isDeleted || item.isDisabled || item.isService) continue;
           if (readSet.has(item.id) || isSnoozed(`inventory_${item.id}`)) continue;
@@ -724,6 +729,7 @@ export async function evaluateAllDevicePushSchedules(): Promise<void> {
 
           const key = `inventory_${item.id}_low_stock`;
           const lastExt = device.lastFired[key] || 0;
+          if (!duringDailyWindow && !lastExt) continue;
           if (lastExt && now - lastExt < repeatIntervalMs) continue;
 
           const isRep = Boolean(lastExt);

@@ -2559,9 +2559,13 @@ const buildBarcodeOverlayCanvas = async (
         lineColor: "#000000",
         background: "#ffffff",
         width: 2,
-        height: 62,
+        height: 88,
         displayValue: false,
-        margin: 12,
+        margin: 0,
+        marginLeft: 10,
+        marginRight: 10,
+        marginTop: 2,
+        marginBottom: 2,
       });
       return c;
     }

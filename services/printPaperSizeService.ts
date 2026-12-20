@@ -471,20 +471,20 @@ export const resolveLabelDimensions = (
   const codePt = Number(Math.max(6.0, Math.min(10.5, 7.2 * scale * fontScale)).toFixed(1));
   const metaPt = Number(Math.max(6.2, Math.min(10.0, 7.2 * scale * fontScale)).toFixed(1));
 
-  // Reserve vertical space for item name (up to 2 lines), price, code text, and 5px (~1.35mm) bottom barcode cushion
+  // Reserve vertical space for item name, price, and code text while keeping linear barcode tall and scannable
   const ptToMm = 0.352778;
-  const reservedTextMm = (namePt * 1.28 * 2 + pricePt * 1.28 + codePt * 1.2) * ptToMm + 2.6;
-  const remainingBarSpaceMm = Math.max(4.5, innerH - reservedTextMm);
+  const reservedTextMm = (namePt * 1.28 * 1.45 + pricePt * 1.25 + codePt * 1.15) * ptToMm + 1.6;
+  const remainingBarSpaceMm = Math.max(8.0, innerH - reservedTextMm);
 
   const requestedBarHeightMm =
     typeof effectiveSettings?.barcodeElementHeightMm === "number"
       ? effectiveSettings.barcodeElementHeightMm
-      : 10;
-  const maxSafeBarHeightMm = Math.max(4.5, Math.min(innerH * 0.4, remainingBarSpaceMm));
+      : 12;
+  const maxSafeBarHeightMm = Math.max(8.0, Math.min(innerH * 0.56, remainingBarSpaceMm));
   const barcodeHeightMm = Number(
-    Math.max(4.5, Math.min(maxSafeBarHeightMm, requestedBarHeightMm * Math.min(1.25, hRatio))).toFixed(2)
+    Math.max(8.0, Math.min(maxSafeBarHeightMm, Math.max(10, requestedBarHeightMm) * Math.min(1.3, hRatio))).toFixed(2)
   );
-  const barcodeWidthMm = Number(Math.max(12, innerW * 0.94).toFixed(2));
+  const barcodeWidthMm = Number(Math.max(14, innerW * 0.98).toFixed(2));
 
   const qrScale =
     effectiveSettings?.barcodeQrSize === "compact"
@@ -606,13 +606,15 @@ export const fitBarcodeCardsInDocument = (
             el.style.setProperty("font-size", `${Math.max(5.2, Number((dims.codePt * step).toFixed(1)))}pt`, "important");
             el.style.setProperty("line-height", "1.12", "important");
           });
-          const nextBarH = Math.max(3.8, Number((dims.barcodeHeightMm * step).toFixed(2)));
+          const nextBarH = Math.max(6.2, Number((dims.barcodeHeightMm * Math.min(1, step + 0.08)).toFixed(2)));
           wrapEls.forEach((el) => {
-            el.style.setProperty("min-height", `${Math.min(4.2, nextBarH)}mm`, "important");
+            el.style.setProperty("min-height", `${Math.min(6.5, nextBarH)}mm`, "important");
+            el.style.setProperty("height", `${nextBarH}mm`, "important");
             el.style.setProperty("max-height", `${nextBarH}mm`, "important");
-            el.style.setProperty("padding-bottom", "5px", "important");
+            el.style.setProperty("padding-bottom", "2px", "important");
           });
           barImgEls.forEach((el) => {
+            el.style.setProperty("height", `${nextBarH}mm`, "important");
             el.style.setProperty("max-height", `${nextBarH}mm`, "important");
           });
           const nextQr = Math.max(7.5, Number((dims.qrSizeMm * Math.min(1, step + 0.08)).toFixed(2)));
@@ -798,19 +800,19 @@ export const getPaperAdaptiveStyles = (
       }
     ` : ""}
 
-    /* Dynamic Linear Barcode Sizing (flex-adapts inside label bounds without clipping text) */
+    /* Dynamic Linear Barcode Sizing (preserves tall scannable bars without clipping text) */
     .barcode-wrap,
     .custom-linear-barcode-mid {
       width: ${dims.barcodeWidthMm}mm !important;
       max-width: 100% !important;
       flex: 1 1 auto !important;
-      min-height: 4.5mm !important;
-      height: auto !important;
+      min-height: 8mm !important;
+      height: ${dims.barcodeHeightMm}mm !important;
       max-height: ${dims.barcodeHeightMm}mm !important;
       display: flex !important;
       align-items: center !important;
       justify-content: center !important;
-      padding-bottom: 5px !important;
+      padding-bottom: 1px !important;
       margin: 0 auto !important;
       overflow: visible !important;
     }
@@ -819,9 +821,9 @@ export const getPaperAdaptiveStyles = (
     .custom-linear-barcode-mid img,
     .linear-barcode-img,
     svg.barcode-svg {
-      width: auto !important;
-      max-width: ${Math.min(98, Math.round(78 + (elemWidthScale - 0.7) * 25))}% !important;
-      height: auto !important;
+      width: ${Math.min(100, Math.round(92 + (elemWidthScale - 0.7) * 10))}% !important;
+      max-width: 100% !important;
+      height: ${dims.barcodeHeightMm}mm !important;
       max-height: ${dims.barcodeHeightMm}mm !important;
       aspect-ratio: auto !important;
       object-fit: contain !important;
@@ -858,24 +860,31 @@ export const getPaperAdaptiveStyles = (
       object-fit: contain !important;
     }
 
-    /* Typography scaled to label box (solid black + crisp Arabic line-height) */
+    /* Typography scaled to label box (solid black + crisp Arabic spacing & line-height) */
     .label-card .field-value {
       font-size: ${dims.namePt}pt !important;
       font-weight: 800 !important;
       color: #000000 !important;
       line-height: 1.3 !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
+      white-space: pre-wrap !important;
       max-height: none !important;
       overflow: visible !important;
       text-overflow: clip !important;
+      text-rendering: auto !important;
     }
     .label-card .amount-value {
       font-size: ${dims.pricePt}pt !important;
       font-weight: 900 !important;
       color: #000000 !important;
       line-height: 1.28 !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
       white-space: nowrap !important;
       overflow: visible !important;
       text-overflow: clip !important;
+      text-rendering: auto !important;
     }
     .label-card .notes-value,
     .label-card .linear-meta {
@@ -883,8 +892,12 @@ export const getPaperAdaptiveStyles = (
       font-weight: 800 !important;
       color: #000000 !important;
       line-height: 1.28 !important;
+      letter-spacing: normal !important;
+      word-spacing: normal !important;
+      white-space: pre-wrap !important;
       overflow: visible !important;
       text-overflow: clip !important;
+      text-rendering: auto !important;
     }
     .label-card .code-text {
       font-size: ${dims.codePt}pt !important;

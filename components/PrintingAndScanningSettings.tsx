@@ -256,14 +256,14 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
         : baseLinearCode;
       const barImg1 = generateLinearBarcodeDataUrl(code1, {
         barWidth: 2,
-        height: 48,
-        margin: 12,
+        height: 82,
+        margin: 10,
         displayValue: false,
       });
       const barImg2 = generateLinearBarcodeDataUrl(code2, {
         barWidth: 2,
-        height: 48,
-        margin: 12,
+        height: 82,
+        margin: 10,
         displayValue: false,
       });
 

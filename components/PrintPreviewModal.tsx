@@ -1507,23 +1507,28 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     letter-spacing: normal !important;
                     word-spacing: normal !important;
                     font-variant-ligatures: normal !important;
-                    text-rendering: optimizeLegibility !important;
+                    text-rendering: auto !important;
                     -webkit-font-smoothing: auto !important;
                 }
                 html, body {
-                    letter-spacing: 0px !important;
-                    word-spacing: 0px !important;
+                    letter-spacing: normal !important;
+                    word-spacing: normal !important;
                     direction: rtl !important;
                 }
                 p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol, h1, h2, h3, h4, h5, h6 {
                     letter-spacing: normal !important;
                     word-spacing: normal !important;
                     font-variant-ligatures: normal !important;
-                    text-rendering: optimizeLegibility !important;
+                    text-rendering: auto !important;
                     overflow: visible !important;
                     overflow-x: visible !important;
                     overflow-y: visible !important;
                     text-overflow: clip !important;
+                }
+                .field-value, .notes-value, .qr-name, .name-text {
+                    white-space: pre-wrap !important;
+                    letter-spacing: normal !important;
+                    word-spacing: normal !important;
                 }
                 ${!isBarcodeDoc ? `
                 .container, .print-page, .label-layout, .label-wrapper, .label-card, .label-container, .qr-container {
@@ -1903,7 +1908,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     overflow: visible !important;
                 }
                 .barcode-wrap, .custom-linear-barcode-mid {
-                    padding-bottom: 5px !important;
+                    padding-bottom: 1px !important;
                 }
                 `}
 

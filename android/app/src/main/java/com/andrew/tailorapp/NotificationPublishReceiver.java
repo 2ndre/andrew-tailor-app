@@ -83,8 +83,8 @@ public class NotificationPublishReceiver extends BroadcastReceiver {
                     storedMap.remove(String.valueOf(id));
                     prefs.edit().putString(BackgroundNotificationPlugin.KEY_SCHEDULED_MAP, storedMap.toString()).commit();
 
-                    // Ensure continuous repeat alarms if app remains closed
-                    if (!BackgroundNotificationPlugin.hasActiveBridge()) {
+                    // Ensure continuous repeat alarms whenever app is not actively in foreground (closed or sleeping)
+                    if (!BackgroundNotificationPlugin.isAppInForeground()) {
                         BackgroundNotificationPlugin.scheduleNextRepeatIfClosed(context, item, now);
                     }
                 } catch (Exception ignored) {}

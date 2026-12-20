@@ -33,9 +33,8 @@ const config: CapacitorConfig = {
       overlaysWebView: true,
     },
     LocalNotifications: {
-      smallIcon: "ic_launcher",
+      smallIcon: "ic_stat_icon",
       iconColor: "#f59e0b",
-      sound: "beep.wav",
     },
     GoogleAuth: {
       scopes: [

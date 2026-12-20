@@ -659,7 +659,15 @@ const NotificationSettingsTab: React.FC<NotificationSettingsTabProps> = ({
                       const val = Number((e.target as HTMLInputElement).value);
                       commitPatch({ orderLeadDays: val, urgentThreshold: val }, true);
                     }}
+                    onMouseUp={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      commitPatch({ orderLeadDays: val, urgentThreshold: val }, true);
+                    }}
                     onTouchEnd={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      commitPatch({ orderLeadDays: val, urgentThreshold: val }, true);
+                    }}
+                    onKeyUp={(e) => {
                       const val = Number((e.target as HTMLInputElement).value);
                       commitPatch({ orderLeadDays: val, urgentThreshold: val }, true);
                     }}
@@ -744,7 +752,19 @@ const NotificationSettingsTab: React.FC<NotificationSettingsTabProps> = ({
                         true
                       )
                     }
+                    onMouseUp={(e) =>
+                      commitPatch(
+                        { notificationHour: Number((e.target as HTMLInputElement).value) },
+                        true
+                      )
+                    }
                     onTouchEnd={(e) =>
+                      commitPatch(
+                        { notificationHour: Number((e.target as HTMLInputElement).value) },
+                        true
+                      )
+                    }
+                    onKeyUp={(e) =>
                       commitPatch(
                         { notificationHour: Number((e.target as HTMLInputElement).value) },
                         true
@@ -804,7 +824,13 @@ const NotificationSettingsTab: React.FC<NotificationSettingsTabProps> = ({
                     onPointerUp={(e) =>
                       handleUpdateRepeatInterval(Number((e.target as HTMLInputElement).value), true)
                     }
+                    onMouseUp={(e) =>
+                      handleUpdateRepeatInterval(Number((e.target as HTMLInputElement).value), true)
+                    }
                     onTouchEnd={(e) =>
+                      handleUpdateRepeatInterval(Number((e.target as HTMLInputElement).value), true)
+                    }
+                    onKeyUp={(e) =>
                       handleUpdateRepeatInterval(Number((e.target as HTMLInputElement).value), true)
                     }
                     className="range-transparent-track relative z-10 w-full h-7 bg-transparent appearance-none cursor-pointer"

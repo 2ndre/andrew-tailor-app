@@ -384,7 +384,7 @@ export const buildPosThermalReceiptHtml = async (
     const shortId = (sale.id || "").replace(/[^\w-]/g, "").slice(-10) || "INV";
     invoiceBarcodeUrl = generateLinearBarcodeDataUrl(shortId, {
       barWidth: 2,
-      height: 42,
+      height: 72,
       margin: 10,
       displayValue: false,
     });

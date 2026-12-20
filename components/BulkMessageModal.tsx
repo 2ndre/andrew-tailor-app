@@ -1219,10 +1219,10 @@ const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
     const barcodeDataUrl = targetItem
       ? generateLinearBarcodeDataUrl(codeValue, {
           barWidth: 2,
-          height: 40,
-          margin: 12,
+          height: 76,
+          margin: 10,
           displayValue: true,
-          fontSize: 11,
+          fontSize: 15,
           textMargin: 2,
         })
       : "";
@@ -1232,11 +1232,11 @@ const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
         <div style="font-size:9px;font-weight:800;border-bottom:1px dashed #000;padding-bottom:1px;margin-bottom:2px;line-height:1.2;overflow:visible !important;">
           ${escapePrintHtml(titleApp)} • بطاقة تواصل QR
         </div>
-        ${targetItem ? `<div style="font-size:11px;font-weight:900;margin-bottom:1px;line-height:1.2;overflow:visible !important;">${escapePrintHtml(targetItem.name)}</div>` : ""}
+        ${targetItem ? `<div style="font-size:11px;font-weight:900;margin-bottom:1px;line-height:1.2;white-space:pre-wrap;letter-spacing:normal;word-spacing:normal;overflow:visible !important;">${escapePrintHtml(targetItem.name)}</div>` : ""}
         <div style="display:flex;align-items:center;justify-content:center;gap:4px;overflow:visible !important;">
           ${qrDataUrl ? `<img src="${qrDataUrl}" style="width:14mm;height:14mm;object-fit:contain;image-rendering:pixelated;" />` : ""}
         </div>
-        ${barcodeDataUrl ? `<div style="margin-top:2px;background:#fff;overflow:visible !important;"><img src="${barcodeDataUrl}" style="max-width:100%;height:9mm;object-fit:contain;image-rendering:pixelated;" /></div>` : ""}
+        ${barcodeDataUrl ? `<div style="margin-top:2px;background:#fff;overflow:visible !important;"><img src="${barcodeDataUrl}" style="width:100%;max-width:100%;height:12mm;object-fit:contain;image-rendering:pixelated;" /></div>` : ""}
       </div>
     `;
 
