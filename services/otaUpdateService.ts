@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.6";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.7";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
