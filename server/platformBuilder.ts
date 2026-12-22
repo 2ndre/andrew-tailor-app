@@ -3083,18 +3083,18 @@ export async function checkGithubOtaUpdates(options: {
 
   if (!remoteMeta && (otaReleaseAsset || otaArtifact)) {
     const assetSize = otaReleaseAsset?.sizeInBytes || otaArtifact?.sizeInBytes || 0;
-    const assetTs = (publishedAt || new Date().toISOString()).replace(/[-:T.Z]/g, "").slice(0, 14);
+    const assetKey = otaReleaseAsset?.id || otaArtifact?.id || assetSize;
     const derivedVer = latestVersion || readPackageVersion(process.cwd());
     remoteMeta = {
       schemaVersion: 1,
       appVersion: derivedVer,
-      buildId: `${derivedVer}+gh.${assetTs}.${otaReleaseAsset?.id || otaArtifact?.id || assetSize}`,
+      buildId: `${derivedVer}+gh.${assetKey}`,
       publishedAt: publishedAt || new Date().toISOString(),
       releaseNotes: releaseNotes || "تحديث مباشر من GitHub Releases",
       filesCount: 0,
       rawBytes: assetSize,
       packageSizeBytes: assetSize,
-      checksum: `gh-${otaReleaseAsset?.id || otaArtifact?.id || assetSize}`,
+      checksum: `gh-${assetKey}`,
       includesWasm: false,
       targetPlatforms: ["web", "windows", "android", "ios"],
     };

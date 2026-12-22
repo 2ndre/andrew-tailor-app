@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.6";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.5";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -945,6 +945,7 @@ async function postSwMessageWithAck(message: Record<string, unknown>, timeoutMs 
 interface AcknowledgedOtaStore {
   buildIds: string[];
   checksums: string[];
+  packageFileIds: string[];
   latestPublishedAtMs: number;
   latestAppVersion: string;
 }
@@ -953,23 +954,37 @@ function getAcknowledgedUpdates(): AcknowledgedOtaStore {
   try {
     const raw = localStorage.getItem(LS_ACKNOWLEDGED_UPDATE_KEY);
     if (!raw) {
-      return { buildIds: [], checksums: [], latestPublishedAtMs: 0, latestAppVersion: "" };
+      return {
+        buildIds: [],
+        checksums: [],
+        packageFileIds: [],
+        latestPublishedAtMs: 0,
+        latestAppVersion: "",
+      };
     }
     const parsed = JSON.parse(raw);
     return {
       buildIds: Array.isArray(parsed?.buildIds) ? parsed.buildIds.slice(-20) : [],
       checksums: Array.isArray(parsed?.checksums) ? parsed.checksums.slice(-20) : [],
+      packageFileIds: Array.isArray(parsed?.packageFileIds) ? parsed.packageFileIds.slice(-20) : [],
       latestPublishedAtMs: Number(parsed?.latestPublishedAtMs || 0),
       latestAppVersion: typeof parsed?.latestAppVersion === "string" ? parsed.latestAppVersion : "",
     };
   } catch {
-    return { buildIds: [], checksums: [], latestPublishedAtMs: 0, latestAppVersion: "" };
+    return {
+      buildIds: [],
+      checksums: [],
+      packageFileIds: [],
+      latestPublishedAtMs: 0,
+      latestAppVersion: "",
+    };
   }
 }
 
 function recordAcknowledgedUpdate(info: {
   buildIds?: Array<string | undefined | null>;
   checksum?: string | null;
+  packageFileId?: string | null;
   publishedAt?: string | null;
   appVersion?: string | null;
 }): void {
@@ -981,6 +996,8 @@ function recordAcknowledgedUpdate(info: {
     }
     const checksumSet = new Set(prev.checksums);
     if (info.checksum) checksumSet.add(info.checksum);
+    const pkgIdSet = new Set(prev.packageFileIds);
+    if (info.packageFileId) pkgIdSet.add(info.packageFileId);
 
     const pubMs = info.publishedAt ? Date.parse(info.publishedAt) : 0;
     const latestPublishedAtMs =
@@ -1000,6 +1017,7 @@ function recordAcknowledgedUpdate(info: {
       JSON.stringify({
         buildIds: Array.from(buildIdSet).slice(-20),
         checksums: Array.from(checksumSet).slice(-20),
+        packageFileIds: Array.from(pkgIdSet).slice(-20),
         latestPublishedAtMs,
         latestAppVersion,
       })
@@ -1049,6 +1067,7 @@ export async function reconcileStaleOtaRecord(): Promise<InstalledOtaRecord | nu
   recordAcknowledgedUpdate({
     buildIds: [stored.buildId, stored.remoteMetaBuildId],
     checksum: stored.checksum,
+    packageFileId: stored.packageFileId,
     publishedAt: stored.publishedAt,
     appVersion: stored.appVersion,
   });
@@ -1889,6 +1908,7 @@ export async function applyOtaPackageBytes(options: {
     recordAcknowledgedUpdate({
       buildIds: [buildId, remoteMeta?.buildId],
       checksum: record.checksum,
+      packageFileId,
       publishedAt,
       appVersion,
     });
@@ -1973,6 +1993,7 @@ export async function applyOtaPackageBytes(options: {
     recordAcknowledgedUpdate({
       buildIds: [buildId, remoteMeta?.buildId],
       checksum: record.checksum,
+      packageFileId,
       publishedAt,
       appVersion,
     });
@@ -3558,15 +3579,22 @@ export async function checkGithubForAppUpdate(options?: {
     if (semverDiff < 0) {
       isAlreadyInstalled = true;
     } else if (
+      remoteAssetPkgId &&
+      installedOta?.packageFileId === remoteAssetPkgId &&
+      (!installedOta.appVersion || installedOta.appVersion === remoteVer)
+    ) {
+      isAlreadyInstalled = true;
+    } else if (
+      remoteAssetPkgId &&
+      ack.packageFileIds.includes(remoteAssetPkgId)
+    ) {
+      isAlreadyInstalled = true;
+    } else if (
       installedOta &&
       remoteMeta &&
       (installedOta.buildId === remoteMeta.buildId ||
         (installedOta.checksum && remoteMeta.checksum && installedOta.checksum === remoteMeta.checksum) ||
-        (installedOta.remoteMetaBuildId && installedOta.remoteMetaBuildId === remoteMeta.buildId) ||
-        (remoteAssetPkgId &&
-          installedOta.packageFileId === remoteAssetPkgId &&
-          remoteMeta.checksum?.startsWith("gh-") &&
-          installedOta.appVersion === remoteVer))
+        (installedOta.remoteMetaBuildId && installedOta.remoteMetaBuildId === remoteMeta.buildId))
     ) {
       isAlreadyInstalled = true;
     } else if (
@@ -3594,11 +3622,19 @@ export async function checkGithubForAppUpdate(options?: {
       ? "newer_remote"
       : "up_to_date";
 
+  const finalMessage =
+    reason === "newer_remote"
+      ? `يتوفر تحديث جديد من GitHub (${payload.tagName || `v${remoteVer}`}).`
+      : reason === "no_remote_package"
+        ? payload.message || "لا توجد حزمة تحديث سحابية جاهزة على GitHub بعد."
+        : `تطبيقك محدّث بالكامل بأحدث إصدار منشور على GitHub (${payload.tagName || `v${remoteVer}`}).`;
+
   return {
     ...payload,
     hasUpdate,
     reason,
     installedOta,
+    message: finalMessage,
   } as GithubOtaCheckResult;
 }
 

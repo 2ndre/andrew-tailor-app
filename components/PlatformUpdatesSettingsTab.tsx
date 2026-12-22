@@ -621,13 +621,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     }
   };
 
-  const handleInstallGithubUpdate = async () => {
-    const repoSlug = githubUpdateResult?.repoSlug || effectiveRepoSlug;
-    if (!repoSlug) {
-      promptConfigureCloudToken();
-      return;
-    }
-
+  const executeInstallGithubUpdate = async (repoSlug: string) => {
     setInstallingGithubUpdate(true);
     setUpdateCheckError("");
     setProgressPct(8);
@@ -654,7 +648,15 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       });
       await loadEnvironmentAndStatus();
       setGithubUpdateResult((prev) =>
-        prev ? { ...prev, hasUpdate: false, reason: "up_to_date", installedOta: result.record } : prev
+        prev
+          ? {
+              ...prev,
+              hasUpdate: false,
+              reason: "up_to_date",
+              installedOta: result.record,
+              message: `تطبيقك محدّث بالكامل بأحدث إصدار منشور على GitHub (${prev.tagName || `v${result.record.appVersion}`}).`,
+            }
+          : prev
       );
 
       showDialog({
@@ -675,6 +677,36 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       setProgressPct(0);
       setProgressText("");
     }
+  };
+
+  const handleInstallGithubUpdate = async () => {
+    const repoSlug = githubUpdateResult?.repoSlug || effectiveRepoSlug;
+    if (!repoSlug) {
+      promptConfigureCloudToken();
+      return;
+    }
+
+    if (githubUpdateResult && !githubUpdateResult.hasUpdate) {
+      const releaseLabel =
+        githubUpdateResult.tagName || `v${githubUpdateResult.latestVersion || effectiveCurrentVersion}`;
+      const pubDate = githubUpdateResult.publishedAt
+        ? formatDateShort(githubUpdateResult.publishedAt)
+        : "غير محدد";
+      showDialog({
+        title: "تأكيد إعادة تثبيت نفس الإصدار",
+        message: `التطبيق محدّث بالفعل. إعادة التثبيت ستنزّل آخر حزمة منشورة على GitHub (${releaseLabel} بتاريخ ${pubDate}) وقد تستبدل أي تعديلات أحدث لم تُرفع بعد إلى GitHub. لرفع تعديلاتك الجديدة أولاً، اضغط «تحويل وبناء» أو «مزامنة الكود إلى GitHub».`,
+        variant: "info",
+        confirmText: "إعادة التثبيت على أي حال",
+        cancelText: "إلغاء",
+        onConfirm: async () => {
+          hideDialog();
+          await executeInstallGithubUpdate(repoSlug);
+        },
+      });
+      return;
+    }
+
+    await executeInstallGithubUpdate(repoSlug);
   };
 
   const handleRevertFactory = () => {
@@ -1614,9 +1646,20 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     </span>
                   </div>
                   {(githubUpdateResult.releaseNotes || githubUpdateResult.publishedAt) && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                      {githubUpdateResult.releaseNotes || "حزمة إصدار سحابية"}
-                      {githubUpdateResult.publishedAt ? ` · ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
+                      {githubUpdateResult.hasUpdate ? (
+                        <>
+                          {githubUpdateResult.releaseNotes || "حزمة إصدار سحابية"}
+                          {githubUpdateResult.publishedAt ? ` · ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}
+                        </>
+                      ) : (
+                        <>
+                          آخر إصدار منشور على GitHub
+                          {githubUpdateResult.publishedAt ? ` بتاريخ ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}.
+                          {" "}
+                          التعديلات الجديدة في الكود لا تظهر هنا إلا بعد رفعها وبناء إصدار جديد على GitHub.
+                        </>
+                      )}
                     </p>
                   )}
                 </div>
@@ -1636,7 +1679,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     <span>
                       {githubUpdateResult.hasUpdate
                         ? `تثبيت التحديث الآن (v${githubUpdateResult.latestVersion || effectiveCurrentVersion})`
-                        : "إعادة تثبيت نسخة GitHub"}
+                        : "إعادة تثبيت نفس الإصدار"}
                     </span>
                   </button>
                 )}
