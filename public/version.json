@@ -1,12 +1,12 @@
 {
-  "version": "3.2.5",
-  "buildCode": 30205,
-  "swCacheVersion": 40,
-  "updatedAt": "2026-12-22T05:58:02.133Z",
+  "version": "3.2.6",
+  "buildCode": 30206,
+  "swCacheVersion": 41,
+  "updatedAt": "2026-12-22T05:58:32.068Z",
   "platforms": {
-    "web": "3.2.5",
-    "electron": "3.2.5",
-    "android": "3.2.5 (30205)",
-    "ios": "3.2.5 (30205)"
+    "web": "3.2.6",
+    "electron": "3.2.6",
+    "android": "3.2.6 (30206)",
+    "ios": "3.2.6 (30206)"
   }
 }
