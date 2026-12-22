@@ -767,6 +767,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     const handleAuthSuccess = async () => {
       setIsConnected(true);
+      setShowManual(false);
       onCloudStatusChange?.(true);
       try {
         const info = await googleDrive.getUserInfo();
@@ -1417,12 +1418,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
           return;
         }
         if (status === "interactive") {
-          setShowManual(true);
-          setTimeout(() => {
-            document
-              .getElementById("manual-connection-wizard")
-              ?.scrollIntoView({ behavior: "smooth", block: "center" });
-          }, 120);
           return;
         }
         if (status === "connected" || googleDrive.hasToken()) {
@@ -1446,7 +1441,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
         try {
           await googleDrive.handleAuthClick(
             formData.googleDriveConnectedUser?.email || undefined,
-            { forceConsent: true }
+            { forceConsent: false }
           );
           if (googleDrive.hasToken()) {
             setIsConnected(true);

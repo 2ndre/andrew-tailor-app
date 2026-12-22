@@ -446,43 +446,45 @@ export const resolveLabelDimensions = (
   const defaultPadX = Math.max(0.8, Math.min(3, isNaN(parsedSideMargin) ? 1.2 : parsedSideMargin));
   const padXmm = Math.max(0.8, Math.min(4, defaultPadX * Math.min(1.4, wRatio)));
 
+  // Do NOT reuse tsplBarcodeGap (physical gap BETWEEN stickers) as top padding INSIDE the label,
+  // otherwise text & barcode are pushed down toward the bottom edge and code-text gets clipped.
   const rawTopPad =
     typeof marginTopOverride === "number"
       ? marginTopOverride
-      : typeof effectiveSettings?.tsplBarcodeGap === "number"
-      ? effectiveSettings.tsplBarcodeGap
-      : 1.0;
-  const padTopMm = Math.max(0.4, Math.min(Math.max(1.8, cardH * 0.12), rawTopPad));
+      : typeof effectiveSettings?.barcodeTopMarginMm === "number"
+      ? effectiveSettings.barcodeTopMarginMm
+      : 0.7;
+  const padTopMm = Math.max(0.4, Math.min(Math.max(1.6, cardH * 0.1), rawTopPad));
 
   const rawBottomPad =
     typeof marginBottomOverride === "number"
       ? marginBottomOverride
       : typeof effectiveSettings?.barcodeBottomMarginMm === "number"
       ? effectiveSettings.barcodeBottomMarginMm
-      : 1.35;
-  const padBottomMm = Math.max(1.32, Math.min(Math.max(2.2, cardH * 0.14), rawBottomPad));
+      : 0.85;
+  const padBottomMm = Math.max(0.6, Math.min(Math.max(2.0, cardH * 0.12), rawBottomPad));
 
   const innerW = Math.max(12, cardW - padXmm * 2);
   const innerH = Math.max(10, cardH - padTopMm - padBottomMm);
 
-  const namePt = Number(Math.max(7.2, Math.min(13.8, 9.4 * scale * fontScale)).toFixed(1));
-  const pricePt = Number(Math.max(7.6, Math.min(15.5, 10.6 * scale * fontScale)).toFixed(1));
-  const notesPt = Number(Math.max(6.2, Math.min(10.8, 7.8 * scale * fontScale)).toFixed(1));
-  const codePt = Number(Math.max(6.0, Math.min(10.5, 7.2 * scale * fontScale)).toFixed(1));
-  const metaPt = Number(Math.max(6.2, Math.min(10.0, 7.2 * scale * fontScale)).toFixed(1));
+  const namePt = Number(Math.max(7.0, Math.min(13.2, 8.8 * scale * fontScale)).toFixed(1));
+  const pricePt = Number(Math.max(7.2, Math.min(14.5, 9.6 * scale * fontScale)).toFixed(1));
+  const notesPt = Number(Math.max(6.0, Math.min(10.5, 7.4 * scale * fontScale)).toFixed(1));
+  const codePt = Number(Math.max(5.8, Math.min(10.0, 7.0 * scale * fontScale)).toFixed(1));
+  const metaPt = Number(Math.max(6.0, Math.min(9.8, 7.0 * scale * fontScale)).toFixed(1));
 
-  // Reserve vertical space for item name, price, and code text while keeping linear barcode tall and scannable
+  // Reserve vertical space for item name, price, and code text so linear barcode never pushes code-text off the sticker
   const ptToMm = 0.352778;
-  const reservedTextMm = (namePt * 1.28 * 1.45 + pricePt * 1.25 + codePt * 1.15) * ptToMm + 1.6;
-  const remainingBarSpaceMm = Math.max(8.0, innerH - reservedTextMm);
+  const reservedTextMm = (namePt * 1.28 * 1.35 + pricePt * 1.25 + codePt * 1.2) * ptToMm + 1.8;
+  const remainingBarSpaceMm = Math.max(6.0, innerH - reservedTextMm);
 
   const requestedBarHeightMm =
     typeof effectiveSettings?.barcodeElementHeightMm === "number"
       ? effectiveSettings.barcodeElementHeightMm
-      : 12;
-  const maxSafeBarHeightMm = Math.max(8.0, Math.min(innerH * 0.56, remainingBarSpaceMm));
+      : 10.5;
+  const maxSafeBarHeightMm = Math.max(6.0, Math.min(innerH * 0.52, remainingBarSpaceMm));
   const barcodeHeightMm = Number(
-    Math.max(8.0, Math.min(maxSafeBarHeightMm, Math.max(10, requestedBarHeightMm) * Math.min(1.3, hRatio))).toFixed(2)
+    Math.max(6.0, Math.min(maxSafeBarHeightMm, Math.max(7.5, requestedBarHeightMm) * Math.min(1.25, hRatio))).toFixed(2)
   );
   const barcodeWidthMm = Number(Math.max(14, innerW * 0.98).toFixed(2));
 
@@ -606,12 +608,12 @@ export const fitBarcodeCardsInDocument = (
             el.style.setProperty("font-size", `${Math.max(5.2, Number((dims.codePt * step).toFixed(1)))}pt`, "important");
             el.style.setProperty("line-height", "1.12", "important");
           });
-          const nextBarH = Math.max(6.2, Number((dims.barcodeHeightMm * Math.min(1, step + 0.08)).toFixed(2)));
+          const nextBarH = Math.max(5.0, Number((dims.barcodeHeightMm * Math.min(1, step + 0.04)).toFixed(2)));
           wrapEls.forEach((el) => {
-            el.style.setProperty("min-height", `${Math.min(6.5, nextBarH)}mm`, "important");
+            el.style.setProperty("min-height", `${Math.min(5.0, nextBarH)}mm`, "important");
             el.style.setProperty("height", `${nextBarH}mm`, "important");
             el.style.setProperty("max-height", `${nextBarH}mm`, "important");
-            el.style.setProperty("padding-bottom", "2px", "important");
+            el.style.setProperty("padding-bottom", "0px", "important");
           });
           barImgEls.forEach((el) => {
             el.style.setProperty("height", `${nextBarH}mm`, "important");
@@ -625,8 +627,8 @@ export const fitBarcodeCardsInDocument = (
             el.style.setProperty("max-height", `${nextQr}mm`, "important");
           });
           card.style.setProperty("gap", "0.2mm", "important");
-          card.style.setProperty("padding-top", `${Math.max(0.4, Number((dims.padTopMm * step).toFixed(2)))}mm`, "important");
-          card.style.setProperty("padding-bottom", `${Math.max(1.32, Number((dims.padBottomMm * step).toFixed(2)))}mm`, "important");
+          card.style.setProperty("padding-top", `${Math.max(0.3, Number((dims.padTopMm * step).toFixed(2)))}mm`, "important");
+          card.style.setProperty("padding-bottom", `${Math.max(0.5, Number((dims.padBottomMm * step).toFixed(2)))}mm`, "important");
 
           naturalH = Math.max(card.scrollHeight || 0, Math.ceil(card.getBoundingClientRect().height || 0));
           if (naturalH <= targetCardPx) break;

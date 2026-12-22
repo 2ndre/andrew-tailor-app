@@ -825,15 +825,18 @@ const CustomersModal: React.FC<CustomersModalProps> = ({
   const handlePrintCustomerCard = async (customer: MergedCustomer) => {
     playClick(settings);
     hapticImpactLight();
+    const customerBarcodeFormat = getSavedPaperSize("customer_barcode", "barcode", "50x30");
     const html = await buildCustomerCardPrintHtml(
       customer,
-      settings.appName || "أندرو"
+      settings.appName || "أندرو",
+      settings,
+      customerBarcodeFormat
     );
     setPrintTitle(`بطاقة عميل - ${customer.name}`);
     setPrintContent(html);
     setPrintCategory("barcode");
     setPrintWindowContext("customer_barcode");
-    setPrintFormat(getSavedPaperSize("customer_barcode", "barcode", "50x30"));
+    setPrintFormat(customerBarcodeFormat);
     setShowPrintPreview(true);
   };
 

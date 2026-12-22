@@ -2850,6 +2850,9 @@ const App: React.FC = () => {
 
     const handleGoogleAuthSuccess = async () => {
       setIsDriveConnected(true);
+      setTimeout(() => {
+        setIsAndroidAuthOpen(false);
+      }, 1050);
       const freshState = useAppStore.getState();
       let updatedSettings = freshState.settings;
       try {
@@ -6516,10 +6519,14 @@ const App: React.FC = () => {
     if (Capacitor.isNativePlatform()) {
       CapacitorApp.addListener("appUrlOpen", (data) => {
         try {
-          if (data.url && (data.url.includes("access_token=") || data.url.includes("code="))) {
-            void googleDrive.handleManualUrlToken(data.url).then((ok) => {
-              if (ok) setIsDriveConnected(true);
-            }).catch(() => {});
+          if (
+            data.url &&
+            (data.url.includes("access_token=") ||
+              data.url.includes("code=") ||
+              data.url.includes("oauth2redirect")) &&
+            !data.url.includes("shortcut=")
+          ) {
+            return;
           }
           const parsed = new URL(data.url);
           const sc = parsed.searchParams.get("shortcut");

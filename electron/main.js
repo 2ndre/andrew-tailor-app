@@ -1265,7 +1265,7 @@ ipcMain.handle("print-html", async (_event, options = {}) => {
         @page { size: ${pageW}mm ${pageH}mm; margin: 0mm !important; }
         * { box-sizing: border-box !important; margin: 0; padding: 0; }
         html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; width: ${pageW}mm !important; height: auto !important; overflow: visible !important; }
-        .label-page { width: ${pageW}mm !important; height: ${pageH}mm !important; display: flex !important; align-items: center !important; justify-content: center !important; page-break-inside: avoid !important; break-inside: avoid !important; }
+        .label-page { width: ${pageW}mm !important; height: ${pageH}mm !important; overflow: hidden !important; display: flex !important; align-items: center !important; justify-content: center !important; page-break-inside: avoid !important; break-inside: avoid !important; }
         .label-page img { width: 100% !important; height: 100% !important; max-width: 100% !important; max-height: 100% !important; object-fit: contain !important; display: block !important; image-rendering: -webkit-optimize-contrast !important; image-rendering: crisp-edges !important; }
       </style></head><body>${pagesHtml}</body></html>`;
       await loadPrintHtmlViaTempFile(multiImgHtml);

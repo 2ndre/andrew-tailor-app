@@ -1,7 +1,7 @@
 import * as QRCode from "qrcode";
-import { Customer, GalleryItem, Order, OrderStatus, SalesRecord } from "../types";
+import { AppSettings, Customer, GalleryItem, Order, OrderStatus, SalesRecord } from "../types";
 import { normalizeScannedBarcode } from "./barcodeHardwareService";
-import { generateLinearBarcodeDataUrl } from "./printStylesHelper";
+import { generateLinearBarcodeDataUrl, getBarcodeDynamicCss, getPrintFontsLink } from "./printStylesHelper";
 
 export interface CustomerHistoryEntry {
   type: "order" | "sale";
@@ -427,7 +427,9 @@ export function matchGalleryPhotosForCustomer(
 
 export async function buildCustomerCardPrintHtml(
   customer: MergedCustomer,
-  appName: string
+  appName: string,
+  settings?: Partial<AppSettings>,
+  paperFormat: string = "50x30"
 ): Promise<string> {
   const safeAppName = escapeHtml(appName?.trim() || "أندرو");
   const codeValue =
@@ -439,46 +441,41 @@ export async function buildCustomerCardPrintHtml(
   let qrDataUrl = "";
   try {
     qrDataUrl = await QRCode.toDataURL(qrPayload, {
-      width: 220,
-      margin: 1,
+      width: 240,
+      margin: 0,
       errorCorrectionLevel: "M",
+      color: { dark: "#000000", light: "#ffffff" },
     });
   } catch {}
 
-  const barcodeDataUrl = generateLinearBarcodeDataUrl(codeValue, {
-    barWidth: 2,
-    height: 78,
-    margin: 10,
-    displayValue: true,
-    fontSize: 15,
-    textMargin: 2,
+  const barcodeCss = getBarcodeDynamicCss(settings, paperFormat, {
+    customW: String(settings?.barcodeRollWidth || 50),
+    customH: String(settings?.barcodeRollHeight || 30),
+    isMultiLabel: false,
   });
+  const fontsLink = getPrintFontsLink();
 
-  return `
-    <div class="label-card" dir="rtl" style="font-family:'Cairo',sans-serif;text-align:center;padding:1.5mm 2mm;border:1px solid #000;border-radius:4px;background:#fff;color:#000;box-sizing:border-box;overflow:visible !important;height:auto !important;">
-      <div style="font-size:9px;font-weight:800;border-bottom:1px dashed #000;padding-bottom:1px;margin-bottom:2px;line-height:1.2;overflow:visible !important;">
-        ${safeAppName} · بطاقة عميل
-      </div>
-      <div style="font-size:11px;font-weight:900;margin-bottom:1px;line-height:1.2;white-space:pre-wrap;letter-spacing:normal;word-spacing:normal;overflow:visible !important;">${escapeHtml(customer.name)}</div>
-      ${
-        customer.phone
-          ? `<div style="font-size:9px;font-family:monospace;font-weight:700;margin-bottom:2px;line-height:1.2;overflow:visible !important;" dir="ltr">${escapeHtml(customer.phone)}</div>`
-          : ""
-      }
-      <div style="display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;overflow:visible !important;">
+  const cardMarkup = `
+    <div class="label-card qr-layout" dir="rtl">
+      <div class="data-side qr-info">
+        <div class="notes-value">${safeAppName} · بطاقة عميل</div>
+        <div class="field-value">${escapeHtml(customer.name)}</div>
         ${
-          qrDataUrl
-            ? `<img src="${qrDataUrl}" alt="QR" style="width:14mm;height:14mm;object-fit:contain;image-rendering:pixelated;" />`
+          customer.phone
+            ? `<div class="notes-value" dir="ltr" style="font-family:monospace;">${escapeHtml(customer.phone)}</div>`
             : ""
         }
+        <div class="code-text" dir="ltr" style="text-align:right !important;">${escapeHtml(codeValue)}</div>
       </div>
       ${
-        barcodeDataUrl
-          ? `<div style="margin-top:2px;background:#fff;overflow:visible !important;"><img src="${barcodeDataUrl}" alt="Barcode" style="width:100%;max-width:100%;height:12mm;object-fit:contain;image-rendering:pixelated;" /></div>`
+        qrDataUrl
+          ? `<div class="barcode-side qr-img-box"><img src="${qrDataUrl}" class="qr-img" alt="QR" /></div>`
           : ""
       }
     </div>
   `;
+
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">${fontsLink}<style>${barcodeCss}</style></head><body>${cardMarkup}</body></html>`;
 }
 
 export function buildCustomerStatementPrintHtml(

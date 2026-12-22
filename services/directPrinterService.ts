@@ -2163,6 +2163,7 @@ export const convertDataUrlToEscPosBuffer = async (
     driverType?: "escpos" | "tspl" | "cpcl" | "star";
     ditheringMode?: string;
     graphicsMode?: "gs_v_0" | "esc_asterisk" | "bit_image";
+    exactFeed?: boolean;
   } = {}
 ): Promise<Uint8Array> => {
   return new Promise((resolve, reject) => {
@@ -2274,7 +2275,7 @@ export const convertDataUrlToEscPosBuffer = async (
                 }
                 buffer.push(slice);
               }
-              buffer.push(0x1b, 0x4a, 0x10); // ESC J 16
+              buffer.push(0x1b, 0x4a, 0x08); // ESC J 8 (exact 8-dot slice advance)
             }
           }
         } else {
@@ -2308,7 +2309,7 @@ export const convertDataUrlToEscPosBuffer = async (
         }
 
         let marginMm = typeof options.feedMarginMm === "number" ? options.feedMarginMm : 3;
-        if (options.trimHeaderFooter) {
+        if (options.trimHeaderFooter && !options.exactFeed) {
           marginMm = Math.min(marginMm, 2);
         }
         if (marginMm > 0) {

@@ -39,7 +39,7 @@ jobs:
         run: |
           if [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
             echo "Building Signed Release APK..."
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/andrew-release.keystore
+            printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d ' \r\n\t' | base64 -d > /tmp/andrew-release.keystore
             export ANDROID_KEYSTORE_PATH=/tmp/andrew-release.keystore
             cd android
             ./gradlew assembleRelease --no-daemon

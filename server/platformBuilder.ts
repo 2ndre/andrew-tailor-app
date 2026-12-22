@@ -2371,7 +2371,7 @@ export async function getCloudBuildStatus(options: {
   const [runsRes, artifactsRes, releasesRes, repoRes, permsRes] = await Promise.all([
     ghApiRequest<{ workflow_runs?: any[] }>(
       token,
-      `/repos/${cleanSlug}/actions/runs?per_page=8`
+      `/repos/${cleanSlug}/actions/runs?per_page=10`
     ),
     ghApiRequest<{ artifacts?: any[] }>(
       token,
@@ -2452,7 +2452,7 @@ export async function getCloudBuildStatus(options: {
   const rawRuns = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data.workflow_runs : [];
   let activeJobFetches = 0;
   const runs: CloudBuildRunInfo[] = await Promise.all(
-    rawRuns.slice(0, 6).map(async (run) => {
+    rawRuns.slice(0, 10).map(async (run) => {
       let steps: CloudBuildStepInfo[] | undefined = undefined;
       const isRunActive =
         run.status === "in_progress" || run.status === "queued" || run.status === "waiting";
@@ -3212,7 +3212,7 @@ function extractErrorLinesFromLog(cleanLog: string): string[] {
   const lines = cleanLog.split(/\r?\n/);
   const matchedIndices: number[] = [];
   const errPattern =
-    /(##\[error\]|FAILURE:|Execution failed for task|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|spawn .* ENOENT)/i;
+    /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT)/i;
 
   for (let i = 0; i < lines.length; i++) {
     if (errPattern.test(lines[i])) {

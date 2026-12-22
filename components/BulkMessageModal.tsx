@@ -38,7 +38,7 @@ import {
   Square,
 } from "lucide-react";
 import * as QRCode from "qrcode";
-import { generateLinearBarcodeDataUrl } from "../services/printStylesHelper";
+import { generateLinearBarcodeDataUrl, getBarcodeDynamicCss, getPrintFontsLink } from "../services/printStylesHelper";
 import { Order, SalesRecord, Employee, Customer } from "../types";
 import { Clipboard } from "@capacitor/clipboard";
 import { Capacitor } from "@capacitor/core";
@@ -1227,18 +1227,27 @@ const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
         })
       : "";
 
-    const html = `
-      <div class="label-card" dir="rtl" style="font-family:'Cairo',sans-serif;text-align:center;padding:1.5mm 2mm;border:1px solid #000;border-radius:4px;background:#fff;color:#000;box-sizing:border-box;overflow:visible !important;height:auto !important;">
-        <div style="font-size:9px;font-weight:800;border-bottom:1px dashed #000;padding-bottom:1px;margin-bottom:2px;line-height:1.2;overflow:visible !important;">
-          ${escapePrintHtml(titleApp)} • بطاقة تواصل QR
+    const barcodePaperFormat = isValidPaperSize(settings.defaultBarcodePaperSize)
+      ? settings.defaultBarcodePaperSize
+      : "50x30";
+    const barcodeCss = getBarcodeDynamicCss(settings, barcodePaperFormat, {
+      customW: String(settings.barcodeRollWidth || 50),
+      customH: String(settings.barcodeRollHeight || 30),
+      isMultiLabel: false,
+    });
+    const fontsLink = getPrintFontsLink();
+
+    const cardMarkup = `
+      <div class="label-card qr-layout" dir="rtl">
+        <div class="data-side qr-info">
+          <div class="notes-value">${escapePrintHtml(titleApp)} · بطاقة تواصل QR</div>
+          ${targetItem ? `<div class="field-value">${escapePrintHtml(targetItem.name)}</div>` : ""}
+          ${codeValue ? `<div class="code-text" dir="ltr" style="text-align:right !important;">${escapePrintHtml(codeValue)}</div>` : ""}
         </div>
-        ${targetItem ? `<div style="font-size:11px;font-weight:900;margin-bottom:1px;line-height:1.2;white-space:pre-wrap;letter-spacing:normal;word-spacing:normal;overflow:visible !important;">${escapePrintHtml(targetItem.name)}</div>` : ""}
-        <div style="display:flex;align-items:center;justify-content:center;gap:4px;overflow:visible !important;">
-          ${qrDataUrl ? `<img src="${qrDataUrl}" style="width:14mm;height:14mm;object-fit:contain;image-rendering:pixelated;" />` : ""}
-        </div>
-        ${barcodeDataUrl ? `<div style="margin-top:2px;background:#fff;overflow:visible !important;"><img src="${barcodeDataUrl}" style="width:100%;max-width:100%;height:12mm;object-fit:contain;image-rendering:pixelated;" /></div>` : ""}
+        ${qrDataUrl ? `<div class="barcode-side qr-img-box"><img src="${qrDataUrl}" class="qr-img" alt="QR" /></div>` : ""}
       </div>
     `;
+    const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">${fontsLink}<style>${barcodeCss}</style></head><body>${cardMarkup}</body></html>`;
 
     setPrintTitle(
       targetItem ? `ملصق QR - ${targetItem.name}` : "بطاقة تواصل QR للحملة",
@@ -1246,11 +1255,7 @@ const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
     setPrintContent(html);
     setPrintCategory("barcode");
     setPrintWindowContext("bulk_campaign_barcode");
-    setPrintFormat(
-      isValidPaperSize(settings.defaultBarcodePaperSize)
-        ? settings.defaultBarcodePaperSize
-        : "50x30",
-    );
+    setPrintFormat(barcodePaperFormat);
     setShowPrintPreview(true);
   };
 

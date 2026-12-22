@@ -34,6 +34,8 @@ import {
   Check,
   Upload,
   Trash2,
+  Archive,
+  Activity,
 } from "lucide-react";
 import { AppSettings, formatDigits } from "../types";
 import { useAppStore } from "../store/useAppStore";
@@ -104,6 +106,8 @@ const PLATFORM_LABELS: Record<RuntimePlatformKind, string> = {
   ios: "آيفون (iOS)",
 };
 
+type RunFilterKind = "all" | "active" | "failed" | "success";
+
 const formatBytes = (bytes?: number | null, digitStyle: "western" | "eastern" = "western"): string => {
   if (!bytes || bytes <= 0) return formatDigits("0 KB", digitStyle);
   if (bytes < 1024 * 1024) {
@@ -124,6 +128,42 @@ const formatDateShort = (iso?: string | null): string => {
   } catch {
     return iso;
   }
+};
+
+const formatElapsedShort = (
+  isoStart?: string | null,
+  nowMs: number = Date.now(),
+  digitStyle: "western" | "eastern" = "western"
+): string => {
+  if (!isoStart) return "";
+  const startMs = Date.parse(isoStart);
+  if (Number.isNaN(startMs)) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  const mm = String(mins).padStart(2, "0");
+  const ss = String(secs).padStart(2, "0");
+  return formatDigits(`${mm}:${ss}`, digitStyle);
+};
+
+const isRunActiveState = (run?: CloudBuildRunInfo | null): boolean =>
+  Boolean(run && (run.status === "queued" || run.status === "in_progress" || run.status === "waiting"));
+
+const isRunSuccessState = (run?: CloudBuildRunInfo | null): boolean =>
+  Boolean(run && run.status === "completed" && run.conclusion === "success");
+
+const isRunFailedState = (run?: CloudBuildRunInfo | null): boolean =>
+  Boolean(run && run.status === "completed" && run.conclusion !== "success" && run.conclusion !== "cancelled");
+
+const matchRunPlatform = (
+  run: CloudBuildRunInfo,
+  platform: "android" | "windows" | "ios"
+): boolean => {
+  const wf = `${run.workflowPath || ""} ${run.name || ""}`.toLowerCase();
+  if (wf.includes("build-all")) return true;
+  if (platform === "android") return wf.includes("android") || wf.includes("apk");
+  if (platform === "windows") return wf.includes("windows") || wf.includes("exe");
+  return wf.includes("ios") || wf.includes("ipa");
 };
 
 export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProps> = ({
@@ -196,11 +236,24 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [diagErrorMap, setDiagErrorMap] = useState<Record<number, string>>({});
   const [copiedLogRunId, setCopiedLogRunId] = useState<number | null>(null);
 
+  // Upgraded Run History, Live Clock & Copy States
+  const [runFilter, setRunFilter] = useState<RunFilterKind>("all");
+  const [showAllRuns, setShowAllRuns] = useState<boolean>(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [copiedBannerMsg, setCopiedBannerMsg] = useState<boolean>(false);
+  const [copiedUpdateErr, setCopiedUpdateErr] = useState<boolean>(false);
+
   const tokenInputRef = useRef<HTMLInputElement | null>(null);
   const advancedRef = useRef<HTMLDivElement | null>(null);
   const keystoreRef = useRef<HTMLDivElement | null>(null);
   const buildBannerRef = useRef<HTMLDivElement | null>(null);
+  const historyRef = useRef<HTMLDivElement | null>(null);
   const githubAutoVerifiedRef = useRef<boolean>(false);
+  const pollingInFlightRef = useRef<boolean>(false);
+  const verifySeqRef = useRef<number>(0);
+  const tokenDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runProgressHighWaterRef = useRef<Record<number, number>>({});
 
   const effectiveCurrentVersion =
     installedOta?.appVersion || versionSnapshot?.version || getEffectiveAppVersion();
@@ -270,10 +323,23 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       const token = formData.githubWorkflowToken?.trim() || "";
       const repoSlug = effectiveRepoSlug;
       if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) return;
+      if (silent && pollingInFlightRef.current) return;
+      pollingInFlightRef.current = true;
       if (!silent) setCloudStatusLoading(true);
       try {
         const res = await fetchCloudBuildStatus({ token, repoSlug });
         setCloudStatus(res);
+        setLastCloudSyncAt(new Date().toISOString());
+        // Prune high-water progress cache for finished runs so future retries start fresh
+        const activeIds = new Set(
+          (res.runs || []).filter((r) => isRunActiveState(r)).map((r) => r.id)
+        );
+        for (const key of Object.keys(runProgressHighWaterRef.current)) {
+          const num = Number(key);
+          if (!activeIds.has(num)) {
+            delete runProgressHighWaterRef.current[num];
+          }
+        }
       } catch (err: any) {
         if (!silent) {
           setBuildBanner({
@@ -282,6 +348,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           });
         }
       } finally {
+        pollingInFlightRef.current = false;
         if (!silent) setCloudStatusLoading(false);
       }
     },
@@ -295,11 +362,22 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   }, [hasCloudRepo, refreshCloudBuildStatus]);
 
   useEffect(() => {
-    if (!envInfo?.hasServerCloudToken || githubAutoVerifiedRef.current) return;
+    return () => {
+      if (tokenDebounceRef.current) {
+        clearTimeout(tokenDebounceRef.current);
+      }
+    };
+  }, []);
+
+  // Auto-verify EITHER a user-saved personal token OR a server-configured cloud token on load
+  useEffect(() => {
+    if (envLoading || githubAutoVerifiedRef.current) return;
+    const personalToken = formData.githubWorkflowToken?.trim() || "";
+    if (!personalToken && !envInfo?.hasServerCloudToken) return;
     githubAutoVerifiedRef.current = true;
-    const candidateRepo = formData.githubRepoSlug?.trim() || envInfo.serverDefaultRepoSlug || "";
+    const candidateRepo = formData.githubRepoSlug?.trim() || envInfo?.serverDefaultRepoSlug || "";
     void verifyCloudBuildCredentials({
-      token: formData.githubWorkflowToken?.trim() || "",
+      token: personalToken,
       repoSlug: candidateRepo,
     })
       .then((verified) => {
@@ -308,7 +386,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           updatePreference({ githubRepoSlug: verified.repoSlug });
         }
         return checkGithubForAppUpdate({
-          token: formData.githubWorkflowToken?.trim() || "",
+          token: personalToken,
           repoSlug: verified.repoSlug,
         }).catch(() => null);
       })
@@ -317,6 +395,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       })
       .catch(() => {});
   }, [
+    envLoading,
     envInfo?.hasServerCloudToken,
     envInfo?.serverDefaultRepoSlug,
     formData.githubWorkflowToken,
@@ -324,24 +403,54 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     updatePreference,
   ]);
 
-  // Auto-poll GitHub Cloud Runners while any build is queued or running
-  const hasActiveCloudRun = useMemo(
+  const activeCloudRunsCount = useMemo(
+    () => (cloudStatus?.runs || []).filter((r) => isRunActiveState(r)).length,
+    [cloudStatus]
+  );
+  const hasActiveCloudRun = activeCloudRunsCount > 0;
+  const hasQueuedCloudRun = useMemo(
     () =>
       Boolean(
-        cloudStatus?.runs?.some(
-          (r) => r.status === "queued" || r.status === "in_progress" || r.status === "waiting"
-        )
+        cloudStatus?.runs?.some((r) => r.status === "queued" || r.status === "waiting")
       ),
     [cloudStatus]
   );
 
+  // Adaptive polling while any build is queued/running (faster when queued)
   useEffect(() => {
     if (!hasActiveCloudRun || !hasCloudRepo) return;
+    const intervalMs = hasQueuedCloudRun ? 7000 : 11000;
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void refreshCloudBuildStatus(true);
-    }, 12000);
+    }, intervalMs);
     return () => clearInterval(interval);
-  }, [hasActiveCloudRun, hasCloudRepo, refreshCloudBuildStatus]);
+  }, [hasActiveCloudRun, hasQueuedCloudRun, hasCloudRepo, refreshCloudBuildStatus]);
+
+  // Live 1-second timer tick only when at least one build is running
+  useEffect(() => {
+    if (!hasActiveCloudRun) return;
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hasActiveCloudRun]);
+
+  // Refresh immediately when user returns to the app from GitHub browser tab
+  useEffect(() => {
+    if (!hasCloudRepo) return;
+    const onVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void refreshCloudBuildStatus(true);
+      }
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [hasCloudRepo, refreshCloudBuildStatus]);
 
   const latestArtifactByPlatform = useMemo(() => {
     const map: Partial<Record<CloudBuildArtifactInfo["platformKind"], CloudBuildArtifactInfo>> = {};
@@ -366,46 +475,96 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const activeRunByPlatform = useMemo(() => {
     const map: Partial<Record<"android" | "windows" | "ios", CloudBuildRunInfo>> = {};
     for (const run of cloudStatus?.runs || []) {
-      const isRunning =
-        run.status === "queued" || run.status === "in_progress" || run.status === "waiting";
-      if (!isRunning) continue;
-      const wf = (run.workflowPath || run.name || "").toLowerCase();
-      if (wf.includes("build-all")) {
-        if (!map.android) map.android = run;
-        if (!map.windows) map.windows = run;
-        if (!map.ios) map.ios = run;
-      } else if (wf.includes("android") && !map.android) {
-        map.android = run;
-      } else if (wf.includes("windows") && !map.windows) {
-        map.windows = run;
-      } else if (wf.includes("ios") && !map.ios) {
-        map.ios = run;
+      if (!isRunActiveState(run)) continue;
+      for (const plat of ["android", "windows", "ios"] as const) {
+        if (!map[plat] && matchRunPlatform(run, plat)) {
+          map[plat] = run;
+        }
       }
     }
     return map;
   }, [cloudStatus]);
 
+  const latestRunByPlatform = useMemo(() => {
+    const map: Partial<Record<"android" | "windows" | "ios", CloudBuildRunInfo>> = {};
+    for (const run of cloudStatus?.runs || []) {
+      for (const plat of ["android", "windows", "ios"] as const) {
+        if (!map[plat] && matchRunPlatform(run, plat)) {
+          map[plat] = run;
+        }
+      }
+    }
+    return map;
+  }, [cloudStatus]);
+
+  const runFilterCounts = useMemo(() => {
+    const runs = cloudStatus?.runs || [];
+    return {
+      all: runs.length,
+      active: runs.filter((r) => isRunActiveState(r)).length,
+      failed: runs.filter((r) => isRunFailedState(r)).length,
+      success: runs.filter((r) => isRunSuccessState(r)).length,
+    };
+  }, [cloudStatus]);
+
+  const filteredRuns = useMemo(() => {
+    const runs = cloudStatus?.runs || [];
+    if (runFilter === "active") return runs.filter((r) => isRunActiveState(r));
+    if (runFilter === "failed") return runs.filter((r) => isRunFailedState(r));
+    if (runFilter === "success") return runs.filter((r) => isRunSuccessState(r));
+    return runs;
+  }, [cloudStatus, runFilter]);
+
+  // Monotonic cloud run progress so the bar NEVER drops backward to 8%
   const computeCloudRunProgress = (run: CloudBuildRunInfo) => {
-    const steps = run.steps || [];
+    const steps = (run.steps || []).filter((s) => Boolean(s?.name));
     const totalSteps = steps.length;
     const completedSteps = steps.filter((s) => s.status === "completed").length;
     const inProgressStep = steps.find((s) => s.status === "in_progress");
+    const createdMs = Date.parse(run.createdAt || run.updatedAt || "");
+    const elapsedSec = !Number.isNaN(createdMs)
+      ? Math.max(0, Math.floor((nowMs - createdMs) / 1000))
+      : 0;
+
+    let rawPercent: number;
+    if (run.status === "completed") {
+      rawPercent = 100;
+    } else if (totalSteps > 0) {
+      const ratio = (completedSteps + (inProgressStep ? 0.5 : 0.15)) / totalSteps;
+      rawPercent = Math.min(96, Math.max(12, Math.round(ratio * 100)));
+    } else if (run.status === "queued" || run.status === "waiting") {
+      // Smoothly creep 8% -> 18% while queued so UI feels alive
+      rawPercent = Math.min(18, 8 + Math.floor(elapsedSec / 6));
+    } else {
+      // Runner is in_progress before GitHub expands individual steps (18% -> 34%)
+      rawPercent = Math.min(34, 18 + Math.floor(elapsedSec / 8));
+    }
+
+    const prevBest = runProgressHighWaterRef.current[run.id] || 0;
     const percent =
-      run.status === "completed"
-        ? 100
-        : totalSteps > 0
-          ? Math.min(96, Math.max(8, Math.round(((completedSteps + (inProgressStep ? 0.5 : 0)) / totalSteps) * 100)))
-          : run.status === "queued" || run.status === "waiting"
-            ? 8
-            : 25;
+      run.status === "completed" ? 100 : Math.max(prevBest, rawPercent);
+    if (run.status !== "completed") {
+      runProgressHighWaterRef.current[run.id] = percent;
+    }
+
+    const stepIndexLabel =
+      totalSteps > 0 && inProgressStep
+        ? ` (${formatDigits(Math.min(completedSteps + 1, totalSteps), digitStyle)}/${formatDigits(totalSteps, digitStyle)})`
+        : "";
     const stepLabel = inProgressStep?.name
-      ? `الخطوة: ${inProgressStep.name}`
-      : run.status === "queued"
-        ? "في طابور خادم البناء..."
+      ? `الخطوة${stepIndexLabel}: ${inProgressStep.name}`
+      : run.status === "queued" || run.status === "waiting"
+        ? "في طابور خادم البناء (بانتظار بدء المعالج)..."
         : run.status === "completed"
-          ? "اكتمل البناء"
-          : "جاري التنفيذ...";
-    return { percent, completedSteps, totalSteps, stepLabel };
+          ? run.conclusion === "success"
+            ? "اكتمل البناء بنجاح"
+            : run.conclusion === "cancelled"
+              ? "تم إيقاف البناء"
+              : "تعذر إكمال البناء"
+          : "جاري تهيئة بيئة البناء وتثبيت الحزم...";
+
+    const elapsedLabel = formatElapsedShort(run.createdAt || run.updatedAt, nowMs, digitStyle);
+    return { percent, completedSteps, totalSteps, stepLabel, elapsedLabel };
   };
 
   const scrollElementIntoView = (el: HTMLElement | null) => {
@@ -637,6 +796,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       return;
     }
 
+    const seq = ++verifySeqRef.current;
     setVerifyingToken(true);
     setBuildBanner(null);
     try {
@@ -644,6 +804,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         token,
         repoSlug: repoOverride !== undefined ? repoOverride : formData.githubRepoSlug || "",
       });
+      if (seq !== verifySeqRef.current) return;
       setCloudVerified(verified);
       if (verified.repoSlug && verified.repoSlug !== formData.githubRepoSlug) {
         updatePreference({ githubRepoSlug: verified.repoSlug });
@@ -657,20 +818,27 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           fetchCloudBuildStatus({ token, repoSlug: verified.repoSlug }).catch(() => null),
           checkGithubForAppUpdate({ token, repoSlug: verified.repoSlug }).catch(() => null),
         ]);
-        if (status) setCloudStatus(status);
+        if (seq !== verifySeqRef.current) return;
+        if (status) {
+          setCloudStatus(status);
+          setLastCloudSyncAt(new Date().toISOString());
+        }
         if (ghUpdate) setGithubUpdateResult(ghUpdate);
       } else {
         setCloudStatus(null);
         setGithubUpdateResult(null);
       }
     } catch (err: any) {
+      if (seq !== verifySeqRef.current) return;
       setCloudVerified(null);
       setBuildBanner({
         ok: false,
         text: err?.message || "تعذر التحقق من رمز GitHub.",
       });
     } finally {
-      setVerifyingToken(false);
+      if (seq === verifySeqRef.current) {
+        setVerifyingToken(false);
+      }
     }
   };
 
@@ -680,20 +848,29 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
   const handleTokenInputChange = (rawVal: string) => {
     const trimmed = rawVal.trim();
+    verifySeqRef.current++;
+    if (tokenDebounceRef.current) {
+      clearTimeout(tokenDebounceRef.current);
+      tokenDebounceRef.current = null;
+    }
     setCloudVerified(null);
     setCloudStatus(null);
     setGithubUpdateResult(null);
+    const currentSlug = formData.githubRepoSlug?.trim() || "";
     const shouldClearStaleSlug = Boolean(
-      formData.githubRepoSlug?.trim() &&
-        (formData.githubRepoSlug.trim().toLowerCase().startsWith("2ndrw/") ||
-          formData.githubRepoSlug.trim() === envInfo?.serverDefaultRepoSlug)
+      currentSlug &&
+        (currentSlug === envInfo?.serverDefaultRepoSlug ||
+          currentSlug === cloudVerified?.repoSlug)
     );
     updatePreference({
       githubWorkflowToken: rawVal,
       ...(shouldClearStaleSlug ? { githubRepoSlug: "" } : {}),
     });
     if (/^(ghp_|github_pat_|gho_)[A-Za-z0-9_]{16,}$/.test(trimmed)) {
-      void verifyTokenExplicitly(trimmed, shouldClearStaleSlug ? "" : formData.githubRepoSlug || "");
+      const nextRepo = shouldClearStaleSlug ? "" : currentSlug;
+      tokenDebounceRef.current = setTimeout(() => {
+        void verifyTokenExplicitly(trimmed, nextRepo);
+      }, 450);
     }
   };
 
@@ -774,12 +951,14 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleRetryCloudRun = async (run: CloudBuildRunInfo) => {
-    const wf = (run.workflowPath || run.name || "").toLowerCase();
-    if (wf.includes("android") && !wf.includes("all")) {
+    const wf = `${run.workflowPath || ""} ${run.name || ""}`.toLowerCase();
+    if (wf.includes("build-all")) {
+      await handleCloudBuildTarget("all");
+    } else if (wf.includes("android") || wf.includes("apk")) {
       await handleCloudBuildTarget("android");
-    } else if (wf.includes("windows")) {
+    } else if (wf.includes("windows") || wf.includes("exe")) {
       await handleCloudBuildTarget("windows");
-    } else if (wf.includes("ios")) {
+    } else if (wf.includes("ios") || wf.includes("ipa")) {
       await handleCloudBuildTarget("ios");
     } else {
       await handleCloudBuildTarget("all");
@@ -832,22 +1011,25 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       emitAppUpdateProgress({
         active: true,
         mode: "build",
-        stage: "done",
+        stage: "building",
         title: res.versionSnapshot
-          ? `انطلق البناء السحابي (v${res.versionSnapshot.version})`
+          ? `تم إطلاق البناء السحابي (v${res.versionSnapshot.version})`
           : "تم إطلاق البناء السحابي",
-        message: "جاري التجميع على خادم GitHub...",
+        message: "انتقلت المهمة إلى خادم GitHub — تابع الخطوات المباشرة على بطاقة المنصة.",
         percent: 100,
         targetVersion: res.versionSnapshot?.version || effectiveCurrentVersion,
         stepIndex: 4,
         totalSteps: 4,
       });
-      setTimeout(() => clearAppUpdateProgress(), 1800);
+      setTimeout(() => clearAppUpdateProgress(), 1600);
       setTimeout(() => scrollElementIntoView(buildBannerRef.current), 100);
 
       await loadEnvironmentAndStatus();
       const status = await fetchCloudBuildStatus({ token, repoSlug: res.repoSlug }).catch(() => null);
-      if (status) setCloudStatus(status);
+      if (status) {
+        setCloudStatus(status);
+        setLastCloudSyncAt(new Date().toISOString());
+      }
     } catch (err: any) {
       const msg = err?.message || "تعذر تشغيل بيئة البناء السحابية.";
       setBuildBanner({ ok: false, text: msg });
@@ -1071,12 +1253,26 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const handleSelectKeystoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 512 * 1024) {
+      setKsBanner({
+        ok: false,
+        text: "حجم ملف التوقيع كبير جداً (الحد الأقصى 512 KB).",
+      });
+      e.target.value = "";
+      return;
+    }
+    setKsBanner(null);
     setKsImportFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
       const resStr = typeof reader.result === "string" ? reader.result : "";
       const b64 = resStr.includes(",") ? resStr.split(",")[1] || "" : resStr;
       setKsImportB64(b64);
+    };
+    reader.onerror = () => {
+      setKsImportB64("");
+      setKsImportFileName("");
+      setKsBanner({ ok: false, text: "تعذر قراءة ملف التوقيع المختار." });
     };
     reader.readAsDataURL(file);
   };
@@ -1133,8 +1329,198 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
   const canInstallGithubOta = Boolean(githubUpdateResult?.otaReleaseAsset || githubUpdateResult?.otaArtifact);
 
+  const cloudPlatformCards: Array<{
+    id: "android" | "windows" | "ios";
+    title: string;
+    desc: string;
+    idleHint: string;
+    buildLabel: string;
+    downloadLabel: string;
+    localDownloadTarget?: DownloadPackageTargetId;
+    localFileLabel?: string | null;
+    primaryBtnClass: string;
+    downloadBtnClass: string;
+    progressBoxClass: string;
+    progressTextClass: string;
+    progressTrackClass: string;
+    progressBarClass: string;
+    icon: React.ReactNode;
+    isTriggering: boolean;
+  }> = [
+    {
+      id: "android",
+      title: "تطبيق أندرويد (APK)",
+      desc: "بناء ملف التثبيت المباشر لهواتف الأندرويد عبر GitHub وتنزيله فور الجاهزية.",
+      idleHint: "يستغرق البناء السحابي ٤ إلى ٦ دقائق ثم يظهر زر التنزيل مباشرة",
+      buildLabel: "تحويل وبناء APK",
+      downloadLabel: "تنزيل APK",
+      localDownloadTarget: envInfo?.artifacts.androidApkPath ? "android_apk" : undefined,
+      localFileLabel: envInfo?.artifacts.androidApkPath
+        ? `ملف APK محلي جاهز · ${formatBytes(envInfo.artifacts.androidApkSize, digitStyle)}`
+        : null,
+      primaryBtnClass: "bg-emerald-600 hover:bg-emerald-700 text-white",
+      downloadBtnClass:
+        "bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700",
+      progressBoxClass:
+        "bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60",
+      progressTextClass: "text-emerald-800 dark:text-emerald-200",
+      progressTrackClass: "bg-emerald-200/70 dark:bg-emerald-900",
+      progressBarClass: "bg-emerald-600",
+      icon: <Smartphone size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />,
+      isTriggering: runningTarget === "android_apk" || cloudTriggeringTarget === "android",
+    },
+    {
+      id: "windows",
+      title: "برنامج كمبيوتر (Windows EXE)",
+      desc: "بناء ملف التثبيت الكامل والنسخة المحمولة لأجهزة ويندوز عبر GitHub مباشرة.",
+      idleHint: "يستغرق البناء السحابي ٤ إلى ٦ دقائق ثم يظهر زر التنزيل مباشرة",
+      buildLabel: "تحويل وبناء EXE",
+      downloadLabel: "تنزيل EXE",
+      localDownloadTarget: envInfo?.artifacts.windowsExeName ? "windows_exe" : undefined,
+      localFileLabel: envInfo?.artifacts.windowsExeName
+        ? `ملف EXE محلي جاهز: ${envInfo.artifacts.windowsExeName}`
+        : null,
+      primaryBtnClass: "bg-indigo-600 hover:bg-indigo-700 text-white",
+      downloadBtnClass:
+        "bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700",
+      progressBoxClass:
+        "bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60",
+      progressTextClass: "text-indigo-800 dark:text-indigo-200",
+      progressTrackClass: "bg-indigo-200/70 dark:bg-indigo-900",
+      progressBarClass: "bg-indigo-600",
+      icon: <Monitor size={18} className="text-indigo-600 dark:text-indigo-400 shrink-0" />,
+      isTriggering: runningTarget === "windows_exe" || cloudTriggeringTarget === "windows",
+    },
+    {
+      id: "ios",
+      title: "تطبيق آيفون (iOS IPA)",
+      desc: "بناء حزمة IPA جاهزة للتثبيت على هواتف الآيفون عبر AltStore أو Sideloadly بدون حاسوب ماك.",
+      idleHint: "يستغرق البناء على خوادم macOS من ٥ إلى ٨ دقائق",
+      buildLabel: "تحويل وبناء IPA",
+      downloadLabel: "تنزيل IPA",
+      primaryBtnClass:
+        "bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white",
+      downloadBtnClass:
+        "bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600",
+      progressBoxClass:
+        "bg-slate-200/70 dark:bg-slate-800 border border-slate-300 dark:border-slate-700",
+      progressTextClass: "text-slate-800 dark:text-slate-200",
+      progressTrackClass: "bg-slate-300 dark:bg-slate-700",
+      progressBarClass: "bg-amber-600",
+      icon: <Apple size={18} className="text-slate-800 dark:text-slate-200 shrink-0" />,
+      isTriggering: runningTarget === "ios_sync" || cloudTriggeringTarget === "ios",
+    },
+  ];
+
+  const handleJumpToFailureDiagnostics = (run: CloudBuildRunInfo) => {
+    setRunFilter("all");
+    setShowAllRuns(true);
+    if (openDiagRunId !== run.id) {
+      void handleInspectCloudRun(run);
+    }
+    setTimeout(() => scrollElementIntoView(historyRef.current), 100);
+  };
+
+  const visibleRuns = showAllRuns ? filteredRuns : filteredRuns.slice(0, 5);
+  const availableArtifacts = (cloudStatus?.artifacts || []).filter((a) => !a.expired);
+
   return (
-    <div className="space-y-6 animate-fade-in max-w-4xl mx-auto pb-8">
+    <div className="space-y-5 animate-fade-in max-w-4xl mx-auto pb-8">
+      {/* Quick Status Overview Strip */}
+      <div className="grid grid-cols-2 md:grid-cols-4 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200 dark:divide-slate-700 overflow-hidden">
+        <div className="p-3.5 space-y-0.5 border-l md:border-l-0 border-slate-200 dark:border-slate-700">
+          <div className="text-[10px] font-bold text-slate-400">الإصدار والبيئة</div>
+          <div className="text-xs md:text-sm font-black text-slate-900 dark:text-white tabular-nums" dir="ltr">
+            v{formatDigits(effectiveCurrentVersion, digitStyle)}
+          </div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+            {PLATFORM_LABELS[runtimePlatform]}
+            {isOtaActive ? " · OTA نشط" : ""}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowAdvanced(true);
+            setTimeout(() => scrollElementIntoView(advancedRef.current), 120);
+          }}
+          className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition"
+        >
+          <div className="text-[10px] font-bold text-slate-400">اتصال GitHub السحابي</div>
+          <div
+            className={`text-xs font-black truncate ${
+              !hasCloudCredentials
+                ? "text-amber-600 dark:text-amber-400"
+                : isGithubAccountFlagged
+                  ? "text-red-600 dark:text-red-400"
+                  : "text-emerald-600 dark:text-emerald-400"
+            }`}
+          >
+            {!hasCloudCredentials
+              ? "غير مرتبط"
+              : isGithubAccountFlagged
+                ? "الحساب مقيّد"
+                : "متصل وجاهز"}
+          </div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
+            {effectiveRepoSlug || "اضغط للإعداد"}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowAdvanced(true);
+            setTimeout(() => scrollElementIntoView(keystoreRef.current), 120);
+          }}
+          className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition border-l md:border-l-0 border-slate-200 dark:border-slate-700"
+        >
+          <div className="text-[10px] font-bold text-slate-400">توقيع أندرويد (Keystore)</div>
+          <div
+            className={`text-xs font-black truncate ${
+              keystoreStatus?.configured && keystoreStatus?.syncedToRepo
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-amber-600 dark:text-amber-400"
+            }`}
+          >
+            {keystoreStatus?.configured
+              ? keystoreStatus.syncedToRepo
+                ? "رسمي دائم ✓"
+                : "بانتظار المزامنة"
+              : "وضع تجريبي"}
+          </div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+            {keystoreStatus?.configured ? keystoreStatus.alias : "اضغط للإعداد"}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (historyRef.current) scrollElementIntoView(historyRef.current);
+          }}
+          className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition"
+        >
+          <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+            <Activity size={11} className={hasActiveCloudRun ? "text-amber-500 animate-pulse" : "text-slate-400"} />
+            <span>حالة مهام البناء</span>
+          </div>
+          <div className="text-xs font-black text-slate-900 dark:text-white tabular-nums">
+            {hasActiveCloudRun
+              ? `${formatDigits(activeCloudRunsCount, digitStyle)} مهمة قيد التنفيذ`
+              : runFilterCounts.all > 0
+                ? `${formatDigits(runFilterCounts.all, digitStyle)} عملية مسجلة`
+                : "لا توجد مهام نشطة"}
+          </div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+            {lastCloudSyncAt
+              ? `آخر تحديث: ${formatDateShort(lastCloudSyncAt)}`
+              : "اضغط على منصة للبدء"}
+          </div>
+        </button>
+      </div>
+
       {/* Section 1: Live App Updates strictly from GitHub */}
       <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 md:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-700">
@@ -1191,9 +1577,24 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         {(githubUpdateResult || updateCheckError) && (
           <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden bg-slate-50/70 dark:bg-slate-900/40 divide-y divide-slate-200 dark:divide-slate-700">
             {updateCheckError && (
-              <div className="p-3.5 flex items-center gap-2 text-xs font-bold text-red-700 dark:text-red-300 bg-red-50/70 dark:bg-red-950/30">
-                <AlertTriangle size={16} className="shrink-0" />
-                <span>{updateCheckError}</span>
+              <div className="p-3.5 flex items-center justify-between gap-2 text-xs font-bold text-red-700 dark:text-red-300 bg-red-50/70 dark:bg-red-950/30">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle size={16} className="shrink-0" />
+                  <span className="break-words">{updateCheckError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(updateCheckError).then(() => {
+                      setCopiedUpdateErr(true);
+                      setTimeout(() => setCopiedUpdateErr(false), 1800);
+                    });
+                  }}
+                  className="px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-800 border border-red-200 dark:border-red-800 text-[10px] font-bold flex items-center gap-1 shrink-0"
+                >
+                  {copiedUpdateErr ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                  <span>{copiedUpdateErr ? "نُسخ" : "نسخ"}</span>
+                </button>
               </div>
             )}
 
@@ -1208,7 +1609,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     )}
                     <span>
                       {githubUpdateResult.hasUpdate
-                        ? `يتوفر تحديث جديد من GitHub (${githubUpdateResult.tagName || `v${githubUpdateResult.latestVersion || APP_BUNDLE_VERSION}`})`
+                        ? `يتوفر تحديث جديد من GitHub (v${formatDigits(effectiveCurrentVersion, digitStyle)} ← ${githubUpdateResult.tagName || `v${formatDigits(githubUpdateResult.latestVersion || APP_BUNDLE_VERSION, digitStyle)}`})`
                         : githubUpdateResult.message}
                     </span>
                   </div>
@@ -1354,28 +1755,52 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </button>
         </div>
 
-        {/* Status Feedback Banner */}
+        {/* Status Feedback Banner + Inline Build Logs */}
         {buildBanner && (
-          <div
-            ref={buildBannerRef}
-            className={`p-3.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-3 ${
-              buildBanner.ok
-                ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200"
-                : "bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
-            }`}
-          >
-            <span>{buildBanner.text}</span>
-            {buildLogs && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAdvanced(true);
-                  setShowBuildLogs((v) => !v);
-                }}
-                className="underline whitespace-nowrap shrink-0"
+          <div ref={buildBannerRef} className="space-y-2.5">
+            <div
+              className={`p-3.5 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-3 ${
+                buildBanner.ok
+                  ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200"
+                  : "bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
+              }`}
+            >
+              <span className="min-w-0 flex-1 leading-relaxed">{buildBanner.text}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {!buildBanner.ok && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(buildBanner.text).then(() => {
+                        setCopiedBannerMsg(true);
+                        setTimeout(() => setCopiedBannerMsg(false), 1800);
+                      });
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-[10px] font-bold flex items-center gap-1"
+                  >
+                    {copiedBannerMsg ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                    <span>{copiedBannerMsg ? "نُسخ" : "نسخ"}</span>
+                  </button>
+                )}
+                {buildLogs && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBuildLogs((v) => !v)}
+                    className="underline whitespace-nowrap shrink-0 text-[11px]"
+                  >
+                    {showBuildLogs ? "إخفاء السجل" : "عرض السجل"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showBuildLogs && buildLogs && (
+              <div
+                className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-950 text-slate-200 p-3.5 text-[11px] font-mono max-h-60 overflow-y-auto whitespace-pre-wrap"
+                dir="ltr"
               >
-                {showBuildLogs ? "إخفاء السجل" : "عرض السجل"}
-              </button>
+                {buildLogs}
+              </div>
             )}
           </div>
         )}
@@ -1487,327 +1912,202 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
         {/* 4 Essential Platform Cards (APK + EXE + IPA + Instant PWA Install) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Android APK */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-                  <Smartphone size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>تطبيق أندرويد (APK)</span>
+          {cloudPlatformCards.map((card) => {
+            const releaseAsset = latestReleaseAssetByPlatform[card.id];
+            const artifact = latestArtifactByPlatform[card.id];
+            const activeRun = activeRunByPlatform[card.id];
+            const latestRun = latestRunByPlatform[card.id];
+            const showFailedHint = !activeRun && isRunFailedState(latestRun);
+            const showSuccessHint = !activeRun && isRunSuccessState(latestRun);
+            const readyText = releaseAsset
+              ? `ملف مباشر جاهز · ${formatBytes(releaseAsset.sizeInBytes, digitStyle)} · ${formatDateShort(releaseAsset.createdAt)}`
+              : artifact
+                ? `حزمة سحابية جاهزة · ${formatBytes(artifact.sizeInBytes, digitStyle)} · ${formatDateShort(artifact.createdAt)}`
+                : card.localFileLabel
+                  ? card.localFileLabel
+                  : card.idleHint;
+
+            return (
+              <div
+                key={card.id}
+                className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                      {card.icon}
+                      <span>{card.title}</span>
+                    </div>
+                    {card.id === "android" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAdvanced(true);
+                          setTimeout(() => scrollElementIntoView(keystoreRef.current), 120);
+                        }}
+                        className={`text-[10px] font-bold flex items-center gap-1 hover:underline ${
+                          keystoreStatus?.configured && keystoreStatus?.syncedToRepo
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-amber-600 dark:text-amber-400"
+                        }`}
+                      >
+                        <ShieldCheck size={12} />
+                        <span>
+                          {keystoreStatus?.configured
+                            ? keystoreStatus.syncedToRepo
+                              ? "توقيع رسمي دائم ✓"
+                              : "مفتاح جاهز (بانتظار المزامنة)"
+                            : "وضع تجريبي · إعداد التوقيع"}
+                        </span>
+                      </button>
+                    )}
+                    {card.id !== "android" && showSuccessHint && (
+                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                        <CheckCircle2 size={12} />
+                        <span>آخر بناء ناجح</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {card.desc}
+                  </p>
+
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {readyText}
+                  </div>
+
+                  {showFailedHint && latestRun && (
+                    <div className="mt-1.5 p-2 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/60 flex items-center justify-between gap-2 text-[11px] font-bold text-red-700 dark:text-red-300">
+                      <span className="flex items-center gap-1 min-w-0 truncate">
+                        <XCircle size={13} className="shrink-0" />
+                        <span className="truncate">فشل آخر بناء ({formatDateShort(latestRun.updatedAt)})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleJumpToFailureDiagnostics(latestRun)}
+                        className="underline whitespace-nowrap shrink-0 text-[10px]"
+                      >
+                        قراءة السبب
+                      </button>
+                    </div>
+                  )}
+
+                  {activeRun && (() => {
+                    const p = computeCloudRunProgress(activeRun);
+                    return (
+                      <div className={`mt-2 space-y-1.5 p-2.5 rounded-lg ${card.progressBoxClass}`}>
+                        <div className={`flex items-center justify-between gap-2 text-[11px] font-bold tabular-nums ${card.progressTextClass}`}>
+                          <span className="truncate">{p.stepLabel}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {p.elapsedLabel && (
+                              <span className="text-[10px] opacity-80 flex items-center gap-0.5">
+                                <Clock size={10} />
+                                {p.elapsedLabel}
+                              </span>
+                            )}
+                            <span>{formatDigits(p.percent, digitStyle)}%</span>
+                          </div>
+                        </div>
+                        <div className={`w-full h-1.5 rounded-full overflow-hidden ${card.progressTrackClass}`}>
+                          <div
+                            className={`h-full transition-all duration-500 ${card.progressBarClass}`}
+                            style={{ width: `${Math.max(4, p.percent)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAdvanced(true);
-                    setTimeout(() => scrollElementIntoView(keystoreRef.current), 120);
-                  }}
-                  className={`text-[10px] font-bold flex items-center gap-1 hover:underline ${
-                    keystoreStatus?.configured && keystoreStatus?.syncedToRepo
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-amber-600 dark:text-amber-400"
-                  }`}
-                >
-                  <ShieldCheck size={12} />
-                  <span>
-                    {keystoreStatus?.configured
-                      ? keystoreStatus.syncedToRepo
-                        ? "توقيع رسمي دائم ✓"
-                        : "مفتاح جاهز (بانتظار المزامنة)"
-                      : "وضع تجريبي · إعداد التوقيع"}
-                  </span>
-                </button>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(runningTarget) || cloudTriggeringTarget === card.id}
+                    onClick={() => void handlePlatformSmartBuild(card.id)}
+                    className={`min-h-[44px] flex-1 px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap ${card.primaryBtnClass}`}
+                  >
+                    {card.isTriggering ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={15} />
+                    )}
+                    <span>{card.buildLabel}</span>
+                  </button>
+
+                  {activeRun && (
+                    <button
+                      type="button"
+                      disabled={cancellingRunId === activeRun.id}
+                      onClick={() => void handleCancelCloudRun(activeRun.id)}
+                      title="إيقاف البناء الحالي"
+                      className="min-h-[44px] px-3 py-2 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {cancellingRunId === activeRun.id ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <StopCircle size={14} />
+                      )}
+                      <span>إيقاف</span>
+                    </button>
+                  )}
+
+                  {releaseAsset ? (
+                    <button
+                      type="button"
+                      disabled={downloadingReleaseAssetId === releaseAsset.id}
+                      onClick={() => void handleDownloadCloudReleaseAsset(releaseAsset)}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60 ${card.downloadBtnClass}`}
+                    >
+                      {downloadingReleaseAssetId === releaseAsset.id ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : (
+                        <Download size={15} />
+                      )}
+                      <span>{card.downloadLabel}</span>
+                    </button>
+                  ) : artifact ? (
+                    <button
+                      type="button"
+                      disabled={downloadingArtifactId === artifact.id}
+                      onClick={() => void handleDownloadCloudArtifact(artifact)}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60 ${card.downloadBtnClass}`}
+                    >
+                      {downloadingArtifactId === artifact.id ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : (
+                        <Download size={15} />
+                      )}
+                      <span>{card.downloadLabel}</span>
+                    </button>
+                  ) : card.localDownloadTarget ? (
+                    <button
+                      type="button"
+                      disabled={downloadingLocalTarget === card.localDownloadTarget}
+                      onClick={() => void handleLocalPackageDownload(card.localDownloadTarget!)}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60 ${card.downloadBtnClass}`}
+                    >
+                      {downloadingLocalTarget === card.localDownloadTarget ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : (
+                        <Download size={15} />
+                      )}
+                      <span>{card.downloadLabel}</span>
+                    </button>
+                  ) : hasCloudRepo && effectiveRepoSlug ? (
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(`https://github.com/${effectiveRepoSlug}/releases`)}
+                      className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ExternalLink size={14} />
+                      <span>التنزيلات</span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                بناء ملف التثبيت المباشر لهواتف الأندرويد عبر GitHub وتنزيله فور الجاهزية.
-              </p>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                {latestReleaseAssetByPlatform.android
-                  ? `ملف APK مباشر جاهز · ${formatBytes(latestReleaseAssetByPlatform.android.sizeInBytes, digitStyle)}`
-                  : latestArtifactByPlatform.android
-                    ? `ملف APK سحابي جاهز · ${formatBytes(latestArtifactByPlatform.android.sizeInBytes, digitStyle)}`
-                    : envInfo?.artifacts.androidApkPath
-                      ? `ملف APK محلي جاهز · ${formatBytes(envInfo.artifacts.androidApkSize, digitStyle)}`
-                      : "يستغرق البناء السحابي ٤ إلى ٦ دقائق ثم يظهر زر التنزيل مباشرة"}
-              </div>
-              {activeRunByPlatform.android && (() => {
-                const p = computeCloudRunProgress(activeRunByPlatform.android);
-                return (
-                  <div className="mt-2 space-y-1.5 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-200 tabular-nums">
-                      <span className="truncate">{p.stepLabel}</span>
-                      <span>{formatDigits(p.percent, digitStyle)}%</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-emerald-200/70 dark:bg-emerald-900 rounded-full overflow-hidden">
-                      <div className="h-full bg-emerald-600 transition-all duration-300" style={{ width: `${p.percent}%` }} />
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={Boolean(runningTarget) || cloudTriggeringTarget === "android"}
-                onClick={() => void handlePlatformSmartBuild("android")}
-                className="min-h-[44px] flex-1 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-              >
-                {runningTarget === "android_apk" || cloudTriggeringTarget === "android" ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <RefreshCw size={15} />
-                )}
-                <span>تحويل وبناء APK</span>
-              </button>
-
-              {latestReleaseAssetByPlatform.android ? (
-                <button
-                  type="button"
-                  disabled={downloadingReleaseAssetId === latestReleaseAssetByPlatform.android.id}
-                  onClick={() => void handleDownloadCloudReleaseAsset(latestReleaseAssetByPlatform.android!)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingReleaseAssetId === latestReleaseAssetByPlatform.android.id ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل APK</span>
-                </button>
-              ) : latestArtifactByPlatform.android ? (
-                <button
-                  type="button"
-                  disabled={downloadingArtifactId === latestArtifactByPlatform.android.id}
-                  onClick={() => void handleDownloadCloudArtifact(latestArtifactByPlatform.android!)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingArtifactId === latestArtifactByPlatform.android.id ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل APK</span>
-                </button>
-              ) : envInfo?.artifacts.androidApkPath ? (
-                <button
-                  type="button"
-                  disabled={downloadingLocalTarget === "android_apk"}
-                  onClick={() => void handleLocalPackageDownload("android_apk")}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingLocalTarget === "android_apk" ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل APK</span>
-                </button>
-              ) : hasCloudRepo && effectiveRepoSlug ? (
-                <button
-                  type="button"
-                  onClick={() => void openExternalUrl(`https://github.com/${effectiveRepoSlug}/releases`)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <ExternalLink size={14} />
-                  <span>التنزيلات</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {/* Windows EXE */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-                <Monitor size={18} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                <span>برنامج كمبيوتر (Windows EXE)</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                بناء ملف التثبيت الكامل والنسخة المحمولة لأجهزة ويندوز عبر GitHub مباشرة.
-              </p>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                {latestReleaseAssetByPlatform.windows
-                  ? `ملف EXE مباشر جاهز · ${formatBytes(latestReleaseAssetByPlatform.windows.sizeInBytes, digitStyle)}`
-                  : latestArtifactByPlatform.windows
-                    ? `ملف EXE سحابي جاهز · ${formatBytes(latestArtifactByPlatform.windows.sizeInBytes, digitStyle)}`
-                    : envInfo?.artifacts.windowsExeName
-                      ? `ملف EXE محلي جاهز: ${envInfo.artifacts.windowsExeName}`
-                      : "يستغرق البناء السحابي ٤ إلى ٦ دقائق ثم يظهر زر التنزيل مباشرة"}
-              </div>
-              {activeRunByPlatform.windows && (() => {
-                const p = computeCloudRunProgress(activeRunByPlatform.windows);
-                return (
-                  <div className="mt-2 space-y-1.5 p-2.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 tabular-nums">
-                      <span className="truncate">{p.stepLabel}</span>
-                      <span>{formatDigits(p.percent, digitStyle)}%</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-indigo-200/70 dark:bg-indigo-900 rounded-full overflow-hidden">
-                      <div className="h-full bg-indigo-600 transition-all duration-300" style={{ width: `${p.percent}%` }} />
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={Boolean(runningTarget) || cloudTriggeringTarget === "windows"}
-                onClick={() => void handlePlatformSmartBuild("windows")}
-                className="min-h-[44px] flex-1 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-              >
-                {runningTarget === "windows_exe" || cloudTriggeringTarget === "windows" ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <RefreshCw size={15} />
-                )}
-                <span>تحويل وبناء EXE</span>
-              </button>
-
-              {latestReleaseAssetByPlatform.windows ? (
-                <button
-                  type="button"
-                  disabled={downloadingReleaseAssetId === latestReleaseAssetByPlatform.windows.id}
-                  onClick={() => void handleDownloadCloudReleaseAsset(latestReleaseAssetByPlatform.windows!)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingReleaseAssetId === latestReleaseAssetByPlatform.windows.id ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل EXE</span>
-                </button>
-              ) : latestArtifactByPlatform.windows ? (
-                <button
-                  type="button"
-                  disabled={downloadingArtifactId === latestArtifactByPlatform.windows.id}
-                  onClick={() => void handleDownloadCloudArtifact(latestArtifactByPlatform.windows!)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingArtifactId === latestArtifactByPlatform.windows.id ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل EXE</span>
-                </button>
-              ) : envInfo?.artifacts.windowsExeName ? (
-                <button
-                  type="button"
-                  disabled={downloadingLocalTarget === "windows_exe"}
-                  onClick={() => void handleLocalPackageDownload("windows_exe")}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingLocalTarget === "windows_exe" ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل EXE</span>
-                </button>
-              ) : hasCloudRepo && effectiveRepoSlug ? (
-                <button
-                  type="button"
-                  onClick={() => void openExternalUrl(`https://github.com/${effectiveRepoSlug}/releases`)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <ExternalLink size={14} />
-                  <span>التنزيلات</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {/* iPhone iOS IPA */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-                <Apple size={18} className="text-slate-800 dark:text-slate-200 shrink-0" />
-                <span>تطبيق آيفون (iOS IPA)</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                بناء حزمة IPA جاهزة للتثبيت على هواتف الآيفون عبر AltStore أو Sideloadly بدون حاسوب ماك.
-              </p>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                {latestReleaseAssetByPlatform.ios
-                  ? `ملف IPA مباشر جاهز · ${formatBytes(latestReleaseAssetByPlatform.ios.sizeInBytes, digitStyle)}`
-                  : latestArtifactByPlatform.ios
-                    ? `ملف IPA سحابي جاهز · ${formatBytes(latestArtifactByPlatform.ios.sizeInBytes, digitStyle)}`
-                    : "يستغرق البناء على خوادم macOS من ٥ إلى ٨ دقائق"}
-              </div>
-              {activeRunByPlatform.ios && (() => {
-                const p = computeCloudRunProgress(activeRunByPlatform.ios);
-                return (
-                  <div className="mt-2 space-y-1.5 p-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 border border-slate-300 dark:border-slate-700">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-800 dark:text-slate-200 tabular-nums">
-                      <span className="truncate">{p.stepLabel}</span>
-                      <span>{formatDigits(p.percent, digitStyle)}%</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full overflow-hidden">
-                      <div className="h-full bg-amber-600 transition-all duration-300" style={{ width: `${p.percent}%` }} />
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={Boolean(runningTarget) || cloudTriggeringTarget === "ios"}
-                onClick={() => void handlePlatformSmartBuild("ios")}
-                className="min-h-[44px] flex-1 px-3 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-              >
-                {runningTarget === "ios_sync" || cloudTriggeringTarget === "ios" ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <RefreshCw size={15} />
-                )}
-                <span>تحويل وبناء IPA</span>
-              </button>
-
-              {latestReleaseAssetByPlatform.ios ? (
-                <button
-                  type="button"
-                  disabled={downloadingReleaseAssetId === latestReleaseAssetByPlatform.ios.id}
-                  onClick={() => void handleDownloadCloudReleaseAsset(latestReleaseAssetByPlatform.ios!)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingReleaseAssetId === latestReleaseAssetByPlatform.ios.id ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل IPA</span>
-                </button>
-              ) : latestArtifactByPlatform.ios ? (
-                <button
-                  type="button"
-                  disabled={downloadingArtifactId === latestArtifactByPlatform.ios.id}
-                  onClick={() => void handleDownloadCloudArtifact(latestArtifactByPlatform.ios!)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  {downloadingArtifactId === latestArtifactByPlatform.ios.id ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <Download size={15} />
-                  )}
-                  <span>تنزيل IPA</span>
-                </button>
-              ) : hasCloudRepo && effectiveRepoSlug ? (
-                <button
-                  type="button"
-                  onClick={() => void openExternalUrl(`https://github.com/${effectiveRepoSlug}/releases`)}
-                  className="min-h-[44px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <ExternalLink size={14} />
-                  <span>التنزيلات</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
+            );
+          })}
 
           {/* Instant App Install on Current Device (PWA) */}
           <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between gap-4">
@@ -1844,7 +2144,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
         {/* Live Cloud Build Runs & Direct Downloads */}
         {hasCloudRepo && cloudStatus && (
-          <div className="border-t border-slate-200 dark:border-slate-700 pt-4 space-y-4">
+          <div ref={historyRef} className="border-t border-slate-200 dark:border-slate-700 pt-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
                 <PackageCheck size={17} className="text-amber-600 dark:text-amber-400 shrink-0" />
@@ -1856,6 +2156,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                   <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1">
                     <Loader2 size={12} className="animate-spin" />
                     <span>تحديث تلقائي مباشر</span>
+                  </span>
+                )}
+                {lastCloudSyncAt && !hasActiveCloudRun && (
+                  <span className="text-[10px] font-normal text-slate-400 tabular-nums">
+                    آخر تحديث: {formatDateShort(lastCloudSyncAt)}
                   </span>
                 )}
                 <button
@@ -1940,23 +2245,93 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
               </div>
             )}
 
-            {/* Recent Workflow Runs with Live Cancel & Retry */}
-            {cloudStatus.runs.length > 0 ? (
+            {/* Downloadable Workflow Artifacts (ZIP fallback builds) */}
+            {availableArtifacts.length > 0 && (
               <div className="space-y-2">
-                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  سجل مهام البناء السحابي:
+                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                  <Archive size={13} className="text-sky-600 dark:text-sky-400" />
+                  <span>حزم البناء الاحتياطية (Artifacts ZIP):</span>
                 </div>
-                <div className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden bg-slate-50/40 dark:bg-slate-900/40">
-                  {cloudStatus.runs.slice(0, 4).map((run) => {
-                    const isRunning =
-                      run.status === "queued" || run.status === "in_progress" || run.status === "waiting";
-                    const isSuccess = run.status === "completed" && run.conclusion === "success";
-                    const isFailed = run.status === "completed" && !isSuccess && run.conclusion !== "cancelled";
-                    const progress = computeCloudRunProgress(run);
-                    return (
-                      <div key={run.id} className="p-3 space-y-2">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {availableArtifacts.slice(0, 4).map((art) => (
+                    <div
+                      key={`art-${art.id}`}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                          {art.name}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {formatBytes(art.sizeInBytes, digitStyle)} · {formatDateShort(art.createdAt)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={downloadingArtifactId === art.id}
+                        onClick={() => void handleDownloadCloudArtifact(art)}
+                        className="min-h-[34px] px-2.5 py-1 bg-white dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/30 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 disabled:opacity-60"
+                      >
+                        {downloadingArtifactId === art.id ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Download size={12} />
+                        )}
+                        <span>تنزيل</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Recent Workflow Runs with Filter Tabs, Live Cancel & Retry */}
+            {cloudStatus.runs.length > 0 ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    سجل مهام البناء السحابي:
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold">
+                    {(
+                      [
+                        { id: "all", label: "الكل", count: runFilterCounts.all },
+                        { id: "active", label: "النشطة", count: runFilterCounts.active },
+                        { id: "failed", label: "الفاشلة", count: runFilterCounts.failed },
+                        { id: "success", label: "المكتملة", count: runFilterCounts.success },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setRunFilter(tab.id)}
+                        className={`px-2 py-1 rounded-lg border transition tabular-nums ${
+                          runFilter === tab.id
+                            ? "bg-amber-600 text-white border-amber-600"
+                            : "bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-400"
+                        }`}
+                      >
+                        {tab.label} ({formatDigits(tab.count, digitStyle)})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {visibleRuns.length === 0 ? (
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                    لا توجد مهام مطابقة لهذا التصنيف.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden bg-slate-50/40 dark:bg-slate-900/40">
+                    {visibleRuns.map((run) => {
+                      const isRunning = isRunActiveState(run);
+                      const isSuccess = isRunSuccessState(run);
+                      const isFailed = isRunFailedState(run);
+                      const progress = computeCloudRunProgress(run);
+                      return (
+                        <div key={run.id} className="p-3 space-y-2">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
                             {isRunning ? (
                               <Loader2 size={16} className="animate-spin text-amber-600 shrink-0" />
                             ) : isSuccess ? (
@@ -1970,7 +2345,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                                 {isRunning
-                                  ? `${progress.stepLabel} (${formatDigits(progress.percent, digitStyle)}%)`
+                                  ? `${progress.stepLabel} (${formatDigits(progress.percent, digitStyle)}%)${progress.elapsedLabel ? ` · منذ ${progress.elapsedLabel}` : ""}`
                                   : isSuccess
                                     ? "اكتمل البناء بنجاح"
                                     : run.conclusion === "cancelled"
@@ -2145,10 +2520,31 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                             })() : null}
                           </div>
                         )}
-                      </div>
-                    );
-                  })}
-                </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {filteredRuns.length > 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllRuns((v) => !v)}
+                    className="w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center justify-center gap-1 transition"
+                  >
+                    {showAllRuns ? (
+                      <>
+                        <ChevronUp size={14} />
+                        <span>عرض أحدث ٥ مهام فقط</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown size={14} />
+                        <span>عرض جميع المهام ({formatDigits(filteredRuns.length, digitStyle)})</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             ) : (
               !isGithubAccountFlagged &&
@@ -2490,7 +2886,17 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
                 <button
                   type="button"
-                  onClick={() => setShowKsImportForm((v) => !v)}
+                  onClick={() =>
+                    setShowKsImportForm((v) => {
+                      const next = !v;
+                      if (!next) {
+                        setKsImportPass("");
+                        setKsImportB64("");
+                        setKsImportFileName("");
+                      }
+                      return next;
+                    })
+                  }
                   className="min-h-[40px] px-3.5 py-2 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Upload size={13} />
@@ -2638,14 +3044,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                 <span>ترقية رقم الإصدار تلقائياً مع كل تحديث أو بناء جديد</span>
               </label>
 
-              {showBuildLogs && buildLogs && (
-                <div
-                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-950 text-slate-200 p-3.5 text-[11px] font-mono max-h-56 overflow-y-auto whitespace-pre-wrap"
-                  dir="ltr"
-                >
-                  {buildLogs}
-                </div>
-              )}
+              {/* Inline build logs moved next to status banner above for instant visibility */}
             </div>
           </div>
         )}

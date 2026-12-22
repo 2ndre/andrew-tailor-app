@@ -1750,14 +1750,18 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
         currentSettings?.defaultBarcodePaperSize ||
         currentSettings?.customBarcodePaperSize ||
         "50x30";
-      const customW =
-        winBarcodeConfig.customW ||
-        localStorage.getItem("andrew_custom_w_win_inventory_barcode") ||
-        String(currentSettings?.barcodeRollWidth || 50);
-      const customH =
-        winBarcodeConfig.customH ||
-        localStorage.getItem("andrew_custom_h_win_inventory_barcode") ||
-        String(currentSettings?.barcodeRollHeight || 30);
+      const customW = String(
+        currentSettings?.barcodeRollWidth ||
+          winBarcodeConfig.customW ||
+          localStorage.getItem("andrew_custom_w_win_inventory_barcode") ||
+          50
+      );
+      const customH = String(
+        currentSettings?.barcodeRollHeight ||
+          winBarcodeConfig.customH ||
+          localStorage.getItem("andrew_custom_h_win_inventory_barcode") ||
+          30
+      );
 
       const commonStyles = getBarcodeDynamicCss(currentSettings, defaultBarcodeFormat, {
         customW,

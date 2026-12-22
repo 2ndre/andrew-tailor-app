@@ -313,6 +313,15 @@ interface BackgroundNotificationsPlugin {
     eventName: string,
     listenerFunc: (data: any) => void
   ): Promise<{ remove: () => Promise<void> }>;
+  getNativeGoogleDriveToken?(options?: {
+    forceRefresh?: boolean;
+    oldToken?: string;
+  }): Promise<{
+    token?: string;
+    scope?: string;
+    needsRecovery?: boolean;
+    error?: string;
+  }>;
 }
 
 export interface IosNativeBridgePlugin {

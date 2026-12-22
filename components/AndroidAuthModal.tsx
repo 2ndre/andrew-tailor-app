@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Cloud,
   CheckCircle2,
@@ -52,41 +52,76 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
   const [errorMsg, setErrorMsg] = useState("");
   const [clipboardDetected, setClipboardDetected] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const verifyingRef = useRef(false);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showSuccessAndAutoClose = (delayMs = 850) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setErrorMsg("");
+    setIsVerifying(false);
+    setStep(3);
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
+      onClose();
+    }, delayMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, []);
 
   // Generate OAuth URL based on parameters
   useEffect(() => {
-    if (isOpen) {
-      setErrorMsg("");
-      setIsVerifying(false);
-      setPastedCodeOrUrl("");
-      setCopiedFeedback(false);
-      setStep(1);
+    if (!isOpen) return;
+    let cancelled = false;
+    closingRef.current = false;
+    verifyingRef.current = false;
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
 
-      // Check if already authenticated or can restore silently
-      googleDrive.restoreSession().then(async (restored) => {
-        if (restored && googleDrive.hasToken()) {
-          try {
-            const info = await googleDrive.getUserInfo();
-            onSuccess(info);
-            onClose();
-          } catch {
-            onSuccess();
-            onClose();
-          }
-          return;
-        }
-      }).catch(() => {});
+    setErrorMsg("");
+    setIsVerifying(false);
+    setPastedCodeOrUrl("");
+    setClipboardDetected(false);
+    setCopiedFeedback(false);
+    setStep(1);
 
-      if (googleDrive.hasToken()) {
-        googleDrive.getUserInfo().then((info) => {
+    // Check if already authenticated or can restore silently
+    googleDrive.restoreSession().then(async (restored) => {
+      if (cancelled) return;
+      if (restored && googleDrive.hasToken()) {
+        try {
+          const info = await googleDrive.getUserInfo();
+          if (cancelled) return;
           onSuccess(info);
-          onClose();
-        }).catch(() => {
+        } catch {
+          if (cancelled) return;
           onSuccess();
-          onClose();
-        });
-        return;
+        }
+        onClose();
       }
+    }).catch(() => {});
+
+    if (googleDrive.hasToken()) {
+      googleDrive.getUserInfo().then((info) => {
+        if (cancelled) return;
+        onSuccess(info);
+        onClose();
+      }).catch(() => {
+        if (cancelled) return;
+        onSuccess();
+        onClose();
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
 
       // Map Android or default IDs to Web Client ID for browser authorization flow
       let effectiveClientId = clientId || "1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com";
@@ -120,19 +155,31 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
           );
         });
 
-      // Auto check clipboard immediately
-      checkClipboardForAuthCode();
-    }
+    // Auto check clipboard immediately
+    checkClipboardForAuthCode();
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, clientId, clientSecret, redirectUri]);
 
-  // Listen for app resume or window focus to auto-read clipboard
+  // Listen for successful OAuth deep link / global auth success and close modal automatically
   useEffect(() => {
     if (!isOpen) return;
 
+    const handleGlobalAuthSuccess = () => {
+      showSuccessAndAutoClose(750);
+    };
+
     const handleResume = () => {
+      if (googleDrive.hasToken()) {
+        showSuccessAndAutoClose(650);
+        return;
+      }
       checkClipboardForAuthCode(true);
     };
 
+    window.addEventListener("google-auth-success", handleGlobalAuthSuccess);
     window.addEventListener("focus", handleResume);
 
     let appStateHandle: any = null;
@@ -145,6 +192,7 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
     }
 
     return () => {
+      window.removeEventListener("google-auth-success", handleGlobalAuthSuccess);
       window.removeEventListener("focus", handleResume);
       if (appStateHandle && typeof appStateHandle.then === "function") {
         appStateHandle.then((h: any) => h.remove?.());
@@ -153,6 +201,10 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
   }, [isOpen]);
 
   const checkClipboardForAuthCode = async (autoSubmitIfFound = false) => {
+    if (closingRef.current || googleDrive.hasToken()) {
+      if (googleDrive.hasToken()) showSuccessAndAutoClose(650);
+      return;
+    }
     try {
       let text = "";
       if (Capacitor.isNativePlatform()) {
@@ -174,8 +226,8 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
         setClipboardDetected(true);
         setStep(2);
 
-        if (autoSubmitIfFound && !isVerifying) {
-          handleVerify(text);
+        if (autoSubmitIfFound && !verifyingRef.current && !closingRef.current) {
+          void handleVerify(text);
         }
       }
     } catch {
@@ -222,12 +274,14 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
   };
 
   const handleVerify = async (textToVerify?: string) => {
+    if (verifyingRef.current || closingRef.current) return;
     const input = (textToVerify || pastedCodeOrUrl).trim();
     if (!input) {
       setErrorMsg("يرجى لصق الرابط أو رمز التحقق أولاً");
       return;
     }
 
+    verifyingRef.current = true;
     setIsVerifying(true);
     setErrorMsg("");
 
@@ -235,12 +289,19 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
       const success = await googleDrive.handleManualUrlToken(input);
       if (success) {
         const userInfo = await googleDrive.getUserInfo().catch(() => null);
-        setStep(3);
-        setTimeout(() => {
-          onSuccess(userInfo);
-          onClose();
-        }, 1200);
+        if (!closingRef.current) {
+          closingRef.current = true;
+          setStep(3);
+          closeTimerRef.current = setTimeout(() => {
+            onSuccess(userInfo);
+            onClose();
+          }, 900);
+        }
       } else {
+        if (googleDrive.hasToken()) {
+          showSuccessAndAutoClose(750);
+          return;
+        }
         const reason = googleDrive.getLastAuthError();
         setErrorMsg(
           reason
@@ -251,6 +312,7 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
     } catch (e: any) {
       setErrorMsg(formatArabicError(e, "حدث خطأ أثناء الاتصال بجوجل"));
     } finally {
+      verifyingRef.current = false;
       setIsVerifying(false);
     }
   };

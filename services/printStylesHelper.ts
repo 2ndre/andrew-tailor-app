@@ -288,7 +288,7 @@ export const getBarcodeDynamicCss = (
       padding-top: ${dims.padTopMm}mm !important;
       padding-left: ${dims.padXmm}mm !important;
       padding-right: ${dims.padXmm}mm !important;
-      padding-bottom: max(5px, ${dims.padBottomMm}mm) !important;
+      padding-bottom: ${dims.padBottomMm}mm !important;
       margin: 0 !important;
       background: #ffffff !important;
       border: ${borderStyle} !important;
@@ -422,8 +422,8 @@ export const getBarcodeDynamicCss = (
     .label-card.linear-layout, .linear-layout {
       flex-direction: column !important;
       align-items: center !important;
-      justify-content: space-between !important;
-      gap: 0.4mm !important;
+      justify-content: center !important;
+      gap: 0.45mm !important;
     }
     .linear-text-top {
       width: 100% !important;
@@ -467,8 +467,8 @@ export const getBarcodeDynamicCss = (
     .barcode-wrap {
       width: 100% !important;
       max-width: ${dims.barcodeWidthMm}mm !important;
-      flex: 1 1 auto !important;
-      min-height: 8mm !important;
+      flex: 0 1 auto !important;
+      min-height: 5mm !important;
       height: ${dims.barcodeHeightMm}mm !important;
       max-height: ${dims.barcodeHeightMm}mm !important;
       display: flex !important;
@@ -476,7 +476,7 @@ export const getBarcodeDynamicCss = (
       justify-content: center !important;
       overflow: visible !important;
       background: #ffffff !important;
-      padding-bottom: 1px !important;
+      padding-bottom: 0px !important;
       margin: 0 auto !important;
     }
     .barcode-wrap img, .linear-barcode-img {

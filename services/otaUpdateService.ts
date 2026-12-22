@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.4";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.5";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -2479,7 +2479,7 @@ async function fetchCloudBuildStatusDirect(
 
   const [runsRes, artifactsRes, releasesRes, repoRes, permsRes] = await Promise.all([
     githubDirectJsonRequest<{ workflow_runs?: any[] }>(
-      `https://api.github.com/repos/${cleanSlug}/actions/runs?per_page=8`,
+      `https://api.github.com/repos/${cleanSlug}/actions/runs?per_page=10`,
       headers,
       15000
     ),
@@ -2568,16 +2568,44 @@ async function fetchCloudBuildStatusDirect(
   }
 
   const rawRuns = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data!.workflow_runs : [];
-  const runs: CloudBuildRunInfo[] = rawRuns.slice(0, 6).map((run: any) => ({
-    id: Number(run.id),
-    name: String(run.name || run.display_title || "Cloud Build"),
-    workflowPath: String(run.path || ""),
-    status: String(run.status || "queued"),
-    conclusion: run.conclusion ? String(run.conclusion) : null,
-    createdAt: String(run.created_at || ""),
-    updatedAt: String(run.updated_at || ""),
-    htmlUrl: String(run.html_url || actionsUrl),
-  }));
+  let activeJobFetches = 0;
+  const runs: CloudBuildRunInfo[] = await Promise.all(
+    rawRuns.slice(0, 10).map(async (run: any) => {
+      let steps: CloudBuildStepInfo[] | undefined = undefined;
+      const isRunActive =
+        run.status === "in_progress" || run.status === "queued" || run.status === "waiting";
+      if (isRunActive && activeJobFetches < 3) {
+        activeJobFetches++;
+        const jobsRes = await githubDirectJsonRequest<{ jobs?: Array<{ steps?: any[] }> }>(
+          `https://api.github.com/repos/${cleanSlug}/actions/runs/${Number(run.id)}/jobs`,
+          headers,
+          12000
+        ).catch(() => null);
+        const firstJobs = Array.isArray(jobsRes?.data?.jobs) ? jobsRes!.data!.jobs : [];
+        if (firstJobs.length > 0) {
+          steps = firstJobs.flatMap((j) =>
+            (Array.isArray(j.steps) ? j.steps : []).map((s: any) => ({
+              name: String(s.name || ""),
+              status: String(s.status || ""),
+              conclusion: s.conclusion ? String(s.conclusion) : null,
+              number: Number(s.number || 0),
+            }))
+          );
+        }
+      }
+      return {
+        id: Number(run.id),
+        name: String(run.name || run.display_title || "Cloud Build"),
+        workflowPath: String(run.path || ""),
+        status: String(run.status || "queued"),
+        conclusion: run.conclusion ? String(run.conclusion) : null,
+        createdAt: String(run.created_at || ""),
+        updatedAt: String(run.updated_at || ""),
+        htmlUrl: String(run.html_url || actionsUrl),
+        steps,
+      };
+    })
+  );
 
   const rawArtifacts = Array.isArray(artifactsRes.data?.artifacts) ? artifactsRes.data!.artifacts : [];
   const artifacts: CloudBuildArtifactInfo[] = rawArtifacts
@@ -3091,6 +3119,113 @@ export async function fetchCloudBuildRunDiagnostics(options: {
     jobs[0] ||
     null;
 
+  let cleanLog = "";
+  if (failedJob?.id && cleanToken) {
+    try {
+      const logUrl = `https://api.github.com/repos/${cleanSlug}/actions/jobs/${failedJob.id}/logs`;
+      const logRes = await fetch(logUrl, {
+        method: "GET",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${cleanToken}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        redirect: "follow",
+      });
+      if (logRes.ok) {
+        const rawText = await logRes.text();
+        const bounded = rawText.length > 250_000 ? rawText.slice(-250_000) : rawText;
+        cleanLog = bounded
+          // eslint-disable-next-line no-control-regex
+          .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+          .split(/\r?\n/)
+          .map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s?/, ""))
+          .join("\n");
+      }
+    } catch {
+      // Fall back to step summary if browser CORS or network blocks log redirect
+    }
+  }
+
+  let errorLines: string[] = [];
+  let logTail = "";
+  if (cleanLog) {
+    const lines = cleanLog.split(/\r?\n/);
+    const errPattern =
+      /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT)/i;
+    const matchedIndices: number[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (errPattern.test(lines[i])) matchedIndices.push(i);
+    }
+    if (matchedIndices.length > 0) {
+      const picked = new Set<number>();
+      for (const idx of matchedIndices.slice(-12)) {
+        const start = Math.max(0, idx - 1);
+        const end = Math.min(lines.length - 1, idx + 3);
+        for (let j = start; j <= end; j++) {
+          if (lines[j].trim()) picked.add(j);
+        }
+      }
+      errorLines = Array.from(picked)
+        .sort((a, b) => a - b)
+        .map((i) => lines[i])
+        .slice(-45);
+    } else {
+      errorLines = lines.filter((l) => l.trim().length > 0).slice(-25);
+    }
+    logTail = lines.slice(-75).join("\n").trim();
+  } else if (failedJob) {
+    errorLines = failedJob.steps
+      .filter((s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped")
+      .map((s) => `[FAILED STEP #${s.number}] ${s.name} -> ${s.conclusion}`);
+  }
+
+  const lower = `${failedJob?.name || ""}\n${failedJob?.failedStepName || ""}\n${cleanLog}`.toLowerCase();
+  let diagnosisTitleAr = failedJob?.failedStepName
+    ? `توقف البناء عند خطوة: ${failedJob.failedStepName}`
+    : "ملخص خطوات البناء السحابي";
+  let diagnosisAr =
+    jobs.length === 0
+      ? "لم تبدأ أي مهمة بناء بعد — يحدث ذلك غالباً إذا كان حساب GitHub مقيّداً أو المستودع الخاص لا يملك رصيد Actions."
+      : cleanLog
+        ? "تم سحب سجل الخطأ مباشرة من GitHub. راجع السطور الموضحة أدناه لمعرفة السبب الدقيق."
+        : "تعرض القائمة خطوات المهمة لتحديد الخطوة المتوقفة (افتح رابط GitHub لمشاهدة السجل الكامل إذا لم تسمح الشبكة بقراءته).";
+  let solutionAr =
+    jobs.length === 0
+      ? "تأكد من عدم تقييد الحساب أو حوّل المستودع إلى عام (Public) ثم أعد المحاولة."
+      : "اضغط «إعادة» أو افتح رابط GitHub إذا احتجت السجل النصي الكامل.";
+
+  if (
+    lower.includes("keystore") ||
+    lower.includes("pkcs12") ||
+    lower.includes("signingconfig") ||
+    lower.includes("apksigner") ||
+    lower.includes("password was incorrect") ||
+    lower.includes("base64: invalid input")
+  ) {
+    diagnosisTitleAr = "خطأ في مفتاح توقيع أندرويد (Keystore)";
+    diagnosisAr =
+      "لم يتمكن Gradle من فك أو فتح ملف توقيع Release APK بسبب مشكلة في صيغة Base64 أو كلمة المرور أو اسم المفتاح (Alias).";
+    solutionAr =
+      "افتح قسم «توقيع أندرويد الرسمي» وأعد إنشاء أو مزامنة المفتاح وتأكد من صحة كلمة المرور والـ Alias.";
+  } else if (
+    lower.includes("cannot find symbol") ||
+    lower.includes(".java:") ||
+    lower.includes("package ") && lower.includes("does not exist")
+  ) {
+    diagnosisTitleAr = "خطأ ترجمة برمجي في ملفات أندرويد (Java)";
+    diagnosisAr = "فشلت ترجمة أحد ملفات Java داخل مشروع أندرويد. السطور أدناه توضح الملف والسطر المسبب للخطأ.";
+    solutionAr = "شارك السطور الظاهرة أدناه لإصلاح السطر المحدد ثم أعد البناء.";
+  } else if (lower.includes("lintvitalrelease") || lower.includes("lint found errors")) {
+    diagnosisTitleAr = "توقف البناء بسبب فحص Lint للإصدار النهائي";
+    diagnosisAr = "أوقف فحص Gradle Lint عملية بناء Release APK.";
+    solutionAr = "أعد مزامنة المشروع وتشغيل البناء (تم تعطيل إيقاف البناء على تحذيرات Lint غير الحرجة).";
+  } else if (lower.includes("execution failed for task") || lower.includes("gradle")) {
+    diagnosisTitleAr = "فشل تجميع تطبيق أندرويد في Gradle";
+    diagnosisAr = "حدث خطأ أثناء تنفيذ Gradle لبناء ملف APK. راجع سطور FAILURE أو Execution failed أدناه.";
+    solutionAr = "راجع السطر الموضح أدناه أو اضغط «إعادة» إذا كان خطأ شبكة مؤقتاً.";
+  }
+
   return {
     ok: true,
     runId,
@@ -3100,23 +3235,11 @@ export async function fetchCloudBuildRunDiagnostics(options: {
     htmlUrl: String(runData.html_url || `https://github.com/${cleanSlug}/actions/runs/${runId}`),
     failedJobName: failedJob?.name || null,
     failedStepName: failedJob?.failedStepName || null,
-    diagnosisTitleAr: failedJob?.failedStepName
-      ? `توقف البناء عند خطوة: ${failedJob.failedStepName}`
-      : "ملخص خطوات البناء السحابي",
-    diagnosisAr:
-      jobs.length === 0
-        ? "لم تبدأ أي مهمة بناء بعد — يحدث ذلك غالباً إذا كان حساب GitHub مقيّداً أو المستودع الخاص لا يملك رصيد Actions."
-        : "تعرض القائمة خطوات المهمة لتحديد الخطوة المتوقفة بدقة.",
-    solutionAr:
-      jobs.length === 0
-        ? "تأكد من عدم تقييد الحساب أو حوّل المستودع إلى عام (Public) ثم أعد المحاولة."
-        : "اضغط «إعادة» أو افتح رابط GitHub إذا احتجت السجل النصي الكامل.",
-    errorLines: failedJob
-      ? failedJob.steps
-          .filter((s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped")
-          .map((s) => `[FAILED STEP #${s.number}] ${s.name} -> ${s.conclusion}`)
-      : [],
-    logTail: "",
+    diagnosisTitleAr,
+    diagnosisAr,
+    solutionAr,
+    errorLines,
+    logTail,
     jobs,
   };
 }

@@ -5,17 +5,42 @@ import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { DriveFile } from '../types';
-import { isElectron, getIpcRenderer, utf8ToBase64, utf8ToBase64Url } from './platformService';
+import { isElectron, getIpcRenderer, getNativeBackgroundNotificationsPlugin, utf8ToBase64, utf8ToBase64Url } from './platformService';
 import { saveSyncAuthStateToIDB, clearSyncAuthStateInIDB } from './backgroundSyncService';
 import { formatArabicError } from './errorHelper';
 
 let isAppUrlListenerAdded = false;
+const inFlightManualAuthMap = new Map<string, Promise<boolean>>();
+const completedManualAuthKeys = new Map<string, number>();
+
+const extractAuthDedupeKey = (rawInput: string): string => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return '';
+    try {
+        const parsed = new URL(trimmed);
+        const search = new URLSearchParams(parsed.search);
+        const hash = parsed.hash ? new URLSearchParams(parsed.hash.substring(1)) : null;
+        const code = search.get('code') || hash?.get('code');
+        if (code) return `code:${code}`;
+        const token = search.get('access_token') || hash?.get('access_token');
+        if (token) return `token:${token}`;
+    } catch {}
+    if (trimmed.includes('code=')) {
+        const code = trimmed.split('code=')[1].split('&')[0].split('#')[0];
+        if (code) return `code:${decodeURIComponent(code)}`;
+    }
+    if (trimmed.includes('access_token=')) {
+        const token = trimmed.split('access_token=')[1].split('&')[0].split('#')[0];
+        if (token) return `token:${decodeURIComponent(token)}`;
+    }
+    return `raw:${trimmed}`;
+};
 
 export const setupAppUrlListener = (onSuccess?: () => void, onError?: (err: string) => void) => {
     if (isAppUrlListenerAdded || !Capacitor.isNativePlatform()) return;
     
     CapacitorApp.addListener('appUrlOpen', async (data) => {
-        const url = data.url;
+        const url = data.url || '';
         if (url.includes('code=') || url.includes('access_token=') || url.includes('oauth2redirect')) {
             // Close the browser if it was opened
             Browser.close().catch(() => {});
@@ -28,7 +53,7 @@ export const setupAppUrlListener = (onSuccess?: () => void, onError?: (err: stri
                         window.dispatchEvent(new CustomEvent('google-auth-success'));
                     }
                 } else {
-                    if (onError) onError("Failed to exchange code from deep link");
+                    if (onError) onError(lastAuthError || "Failed to exchange code from deep link");
                 }
             } catch (e: any) {
                 if (onError) onError(e.message || "Deep link auth error");
@@ -830,14 +855,20 @@ const refreshNativeToken = async (forceBypassCooldown = false): Promise<string |
         if (manualRefreshed) return manualRefreshed;
 
         if (Capacitor.isNativePlatform()) {
-            try {
-                const response = await GoogleAuth.refresh();
-                if (response && response.accessToken) {
-                    await saveTokens({ access_token: response.accessToken, expires_in: 3600 });
-                    return response.accessToken;
+            const nativeBg = getNativeBackgroundNotificationsPlugin();
+            if (nativeBg?.getNativeGoogleDriveToken) {
+                try {
+                    const nativeRes = await nativeBg.getNativeGoogleDriveToken({
+                        forceRefresh: true,
+                        oldToken: accessToken || '',
+                    });
+                    if (nativeRes?.token) {
+                        await saveTokens({ access_token: nativeRes.token, expires_in: 3600 });
+                        return nativeRes.token;
+                    }
+                } catch (e) {
+                    console.warn("Native Google Drive token refresh failed:", e);
                 }
-            } catch (e) {
-                console.warn("Native refresh failed:", e);
             }
         } else {
             const silentWeb = await trySilentWebTokenRenewal(forceBypassCooldown);
@@ -863,7 +894,14 @@ export const startConnectionKeepAlive = () => {
     if (!keepAliveListenersAttached) {
         keepAliveListenersAttached = true;
         window.addEventListener('online', () => {
-            void checkAndProactivelyRenewToken(true);
+            void (async () => {
+                await checkAndProactivelyRenewToken(true);
+                setTimeout(() => {
+                    if (typeof navigator !== 'undefined' && navigator.onLine) {
+                        void checkAndProactivelyRenewToken(true);
+                    }
+                }, 3000);
+            })();
         });
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
@@ -880,9 +918,11 @@ const checkAndProactivelyRenewToken = async (forceCheck = false) => {
         if (!perm) return;
         const storedExpiresAt = await getStoredValue(TOKEN_EXPIRES_AT_KEY);
         const expiresAt = storedExpiresAt ? parseInt(storedExpiresAt, 10) : 0;
-        const needsRefresh = forceCheck ? (!accessToken || !expiresAt || Date.now() >= expiresAt) : (!expiresAt || Date.now() >= expiresAt);
+        const needsRefresh = forceCheck
+            ? (!accessToken || !expiresAt || Date.now() >= expiresAt)
+            : (!expiresAt || Date.now() >= expiresAt);
         if (needsRefresh) {
-            const refreshed = await refreshNativeToken();
+            const refreshed = await refreshNativeToken(forceCheck);
             if (refreshed) {
                 accessToken = refreshed;
                 emitConnectionState(true);
@@ -1156,6 +1196,19 @@ const ensureToken = async (): Promise<boolean> => {
 };
 
 export const handleManualUrlToken = async (url: string): Promise<boolean> => {
+  const dedupeKey = extractAuthDedupeKey(url || '');
+  if (dedupeKey) {
+      const doneAt = completedManualAuthKeys.get(dedupeKey);
+      if (doneAt && Date.now() - doneAt < 60000 && accessToken) {
+          return true;
+      }
+      const existing = inFlightManualAuthMap.get(dedupeKey);
+      if (existing) {
+          return existing;
+      }
+  }
+
+  const runExchange = async (): Promise<boolean> => {
   try {
     lastAuthError = '';
     const trimmed = url.trim();
@@ -1259,6 +1312,23 @@ export const handleManualUrlToken = async (url: string): Promise<boolean> => {
       lastAuthError = formatArabicError(e, "تعذر معالجة رمز التحقق.");
       return false; 
   }
+  };
+
+  const promise = runExchange();
+  if (dedupeKey) {
+      inFlightManualAuthMap.set(dedupeKey, promise);
+  }
+  try {
+      const ok = await promise;
+      if (ok && dedupeKey) {
+          completedManualAuthKeys.set(dedupeKey, Date.now());
+      }
+      return ok;
+  } finally {
+      if (dedupeKey) {
+          inFlightManualAuthMap.delete(dedupeKey);
+      }
+  }
 };
 
 export const buildGoogleOAuthUrl = (options: {
@@ -1346,7 +1416,10 @@ export const handleAuthClick = async (
             throw nativeErr;
         }
 
-        const token = googleUser.authentication?.accessToken;
+        if (googleUser?.email) {
+            await setStoredValue(USER_EMAIL_KEY, googleUser.email).catch(() => {});
+        }
+
         const authCode =
             googleUser.serverAuthCode ||
             (googleUser.authentication as any)?.serverAuthCode ||
@@ -1355,15 +1428,29 @@ export const handleAuthClick = async (
         if (authCode) {
             const success = await exchangeCodeForToken(authCode, "", { usePkce: false });
             if (success) return;
-            throw new Error(
-                lastAuthError || "فشل تبادل رمز التفويض بالوصول السحابي (Google Drive & Gmail)"
-            );
         }
-        if (token) {
-            await saveTokens({ access_token: token, expires_in: 3600 });
-            return;
+
+        // Fallback: ask Google Play Services directly for a scoped Google Drive/Gmail token
+        // (avoids bouncing the user to the browser manual modal when the backend proxy is unreachable)
+        const nativeBg = getNativeBackgroundNotificationsPlugin();
+        if (nativeBg?.getNativeGoogleDriveToken) {
+            try {
+                const nativeRes = await nativeBg.getNativeGoogleDriveToken({ forceRefresh: false });
+                if (nativeRes?.token) {
+                    await saveTokens({ access_token: nativeRes.token, expires_in: 3600 });
+                    return;
+                }
+                if (nativeRes?.needsRecovery) {
+                    lastAuthError = "يرجى منح صلاحية Google Drive من المتصفح لإكمال الربط.";
+                }
+            } catch (nativeTokenErr) {
+                console.warn("Direct Google Play Services Drive token fallback failed:", nativeTokenErr);
+            }
         }
-        throw new Error("لم يتم الحصول على رمز الوصول أو التفويض من جوجل");
+
+        throw new Error(
+            lastAuthError || "فشل الحصول على صلاحية Google Drive من الحساب المختار، يرجى إكمال الربط عبر المتصفح."
+        );
     }
 
     // Electron Desktop

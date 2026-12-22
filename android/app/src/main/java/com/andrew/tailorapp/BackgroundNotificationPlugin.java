@@ -1,6 +1,7 @@
 package com.andrew.tailorapp;
 
 import android.Manifest;
+import android.accounts.Account;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -67,6 +68,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
@@ -1605,17 +1607,59 @@ public class BackgroundNotificationPlugin extends Plugin {
         JSObject creds = call.getObject("credentials", null);
 
         try {
+            JSONObject existingCreds = null;
+            String existingCredsRaw = prefs.getString("credentials_json", null);
+            if (existingCredsRaw != null && !existingCredsRaw.trim().isEmpty()) {
+                try {
+                    existingCreds = new JSONObject(existingCredsRaw);
+                } catch (Exception ignored) {}
+            }
+
+            JSONObject mergedCreds = existingCreds != null ? new JSONObject(existingCreds.toString()) : new JSONObject();
+            if (creds != null) {
+                String inAccess = creds.optString("accessToken", "");
+                long inExpires = creds.optLong("expiresAt", 0L);
+                String oldAccess = mergedCreds.optString("accessToken", "");
+                long oldExpires = mergedCreds.optLong("expiresAt", 0L);
+                if (!inAccess.isEmpty() && (oldAccess.isEmpty() || inExpires >= oldExpires)) {
+                    mergedCreds.put("accessToken", inAccess);
+                    if (inExpires > 0L) mergedCreds.put("expiresAt", inExpires);
+                }
+
+                String inRefresh = creds.optString("refreshToken", "");
+                if (!inRefresh.isEmpty()) mergedCreds.put("refreshToken", inRefresh);
+
+                String inClientId = creds.optString("clientId", "");
+                if (!inClientId.isEmpty()) mergedCreds.put("clientId", inClientId);
+
+                String inClientSecret = creds.optString("clientSecret", "");
+                if (!inClientSecret.isEmpty()) mergedCreds.put("clientSecret", inClientSecret);
+
+                String inProxyUrl = creds.optString("proxyUrl", "");
+                if (!inProxyUrl.isEmpty()) mergedCreds.put("proxyUrl", inProxyUrl);
+
+                JSONArray inProxyUrls = creds.optJSONArray("proxyUrls");
+                if (inProxyUrls != null && inProxyUrls.length() > 0) {
+                    mergedCreds.put("proxyUrls", inProxyUrls);
+                }
+            }
+
+            boolean effectiveConnected = isConnected
+                || !mergedCreds.optString("refreshToken", "").isEmpty()
+                || !mergedCreds.optString("accessToken", "").isEmpty();
+
             JSONObject configJson = new JSONObject();
             configJson.put("syncFrequency", syncFrequency);
             configJson.put("wifiOnlySync", wifiOnlySync);
-            configJson.put("isConnected", isConnected);
+            configJson.put("isConnected", effectiveConnected);
             configJson.put("showSyncProgressNotification", showProgressNotif);
 
             SharedPreferences.Editor editor = prefs.edit();
             editor.putString("config_json", configJson.toString());
-            if (creds != null) {
-                editor.putString("credentials_json", creds.toString());
+            if (creds != null || existingCreds != null) {
+                editor.putString("credentials_json", mergedCreds.toString());
             }
+            isConnected = effectiveConnected;
             long existingLastSync = prefs.getLong("last_native_sync_time", 0L);
             if (incomingLastSync > existingLastSync) {
                 editor.putLong("last_native_sync_time", incomingLastSync);
@@ -3615,6 +3659,87 @@ public class BackgroundNotificationPlugin extends Plugin {
                 call.resolve(new JSObject()
                     .put("saved", false)
                     .put("error", e.getMessage() != null ? e.getMessage() : "تعذر حفظ الصورة في المعرض."));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getNativeGoogleDriveToken(PluginCall call) {
+        final Context context = getContext();
+        final boolean forceRefresh = call.getBoolean("forceRefresh", false);
+        final String oldToken = call.getString("oldToken", "");
+        ioExecutor.execute(() -> {
+            try {
+                Class<?> signInClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignIn");
+                Method getLast = signInClass.getMethod("getLastSignedInAccount", Context.class);
+                Object accountObj = getLast.invoke(null, context);
+                if (accountObj == null) {
+                    call.resolve(new JSObject()
+                        .put("token", "")
+                        .put("needsRecovery", false)
+                        .put("error", "no_signed_in_account"));
+                    return;
+                }
+                Method getAccount = accountObj.getClass().getMethod("getAccount");
+                Object androidAccountObj = getAccount.invoke(accountObj);
+                if (!(androidAccountObj instanceof Account)) {
+                    call.resolve(new JSObject()
+                        .put("token", "")
+                        .put("needsRecovery", false)
+                        .put("error", "no_android_account"));
+                    return;
+                }
+                Account account = (Account) androidAccountObj;
+
+                Class<?> authUtilClass = Class.forName("com.google.android.gms.auth.GoogleAuthUtil");
+                if (forceRefresh && oldToken != null && !oldToken.isEmpty()) {
+                    try {
+                        Method clearToken = authUtilClass.getMethod("clearToken", Context.class, String.class);
+                        clearToken.invoke(null, context, oldToken);
+                    } catch (Exception ignored) {}
+                }
+
+                Method getToken = authUtilClass.getMethod("getToken", Context.class, Account.class, String.class);
+                String[] scopesToTry = new String[] {
+                    "oauth2:https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile",
+                    "oauth2:https://www.googleapis.com/auth/drive.file"
+                };
+
+                boolean needsRecovery = false;
+                String lastError = "";
+                for (String scope : scopesToTry) {
+                    try {
+                        Object freshToken = getToken.invoke(null, context, account, scope);
+                        if (freshToken instanceof String && !((String) freshToken).isEmpty()) {
+                            call.resolve(new JSObject()
+                                .put("token", (String) freshToken)
+                                .put("scope", scope)
+                                .put("needsRecovery", false));
+                            return;
+                        }
+                    } catch (InvocationTargetException ite) {
+                        Throwable cause = ite.getCause();
+                        if (cause != null) {
+                            String causeName = cause.getClass().getSimpleName();
+                            lastError = causeName + (cause.getMessage() != null ? ": " + cause.getMessage() : "");
+                            if (causeName.contains("UserRecoverableAuthException")) {
+                                needsRecovery = true;
+                            }
+                        }
+                    } catch (Throwable inner) {
+                        lastError = inner.getMessage() != null ? inner.getMessage() : inner.getClass().getSimpleName();
+                    }
+                }
+
+                call.resolve(new JSObject()
+                    .put("token", "")
+                    .put("needsRecovery", needsRecovery)
+                    .put("error", lastError));
+            } catch (Throwable t) {
+                call.resolve(new JSObject()
+                    .put("token", "")
+                    .put("needsRecovery", false)
+                    .put("error", t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
             }
         });
     }

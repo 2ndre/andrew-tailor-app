@@ -1,5 +1,6 @@
 package com.andrew.tailorapp;
 
+import android.accounts.Account;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.PendingIntent;
@@ -13,6 +14,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.util.Log;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -474,20 +478,41 @@ public class BackgroundCloudSyncService extends JobService {
                     false
             );
 
-            String token = ensureValidToken(creds, prefs, false);
+            TokenRefreshResult initialTokenRes = ensureValidTokenWithStatus(context, creds, prefs, false);
+            String token = initialTokenRes.token;
             if (token == null || token.isEmpty()) {
-                prefs.edit().putBoolean("deferred_sync_due", true).apply();
+                prefs.edit()
+                        .putBoolean("deferred_sync_due", true)
+                        .putLong("deferred_sync_at", System.currentTimeMillis())
+                        .putString("deferred_reason", initialTokenRes.explicitlyRevoked ? "auth-revoked" : "session-retry")
+                        .putBoolean("force_sync_now", !initialTokenRes.explicitlyRevoked)
+                        .apply();
+                if (initialTokenRes.explicitlyRevoked) {
+                    notifyProgress(
+                            context,
+                            callback,
+                            showProgress,
+                            0,
+                            "⚠️ تعذرت المزامنة السحابية",
+                            "يرجى إعادة تفويض حساب Google Drive من إعدادات السحابة.",
+                            false,
+                            true,
+                            false
+                    );
+                    return false;
+                }
                 notifyProgress(
                         context,
                         callback,
                         showProgress,
                         0,
                         "⏳ أندرو • بانتظار تجديد الجلسة",
-                        "سيتم إعادة محاولة المزامنة السحابية تلقائياً عند توفر الشبكة.",
+                        "سيتم إعادة محاولة المزامنة السحابية تلقائياً فور استقرار الاتصال أو فتح التطبيق.",
                         false,
                         false,
                         true
                 );
+                scheduleImmediateSync(context, wifiOnly);
                 return true;
             }
 
@@ -509,21 +534,42 @@ public class BackgroundCloudSyncService extends JobService {
             try {
                 existingFileId = findExistingBackupFileId(token, cancelCheck);
             } catch (UnauthorizedException ue) {
-                token = ensureValidToken(creds, prefs, true);
+                TokenRefreshResult retryRes = ensureValidTokenWithStatus(context, creds, prefs, true);
+                token = retryRes.token;
                 if (token == null || token.isEmpty()) {
-                    prefs.edit().putBoolean("deferred_sync_due", true).apply();
+                    prefs.edit()
+                            .putBoolean("deferred_sync_due", true)
+                            .putLong("deferred_sync_at", System.currentTimeMillis())
+                            .putString("deferred_reason", retryRes.explicitlyRevoked ? "auth-revoked" : "session-retry")
+                            .putBoolean("force_sync_now", !retryRes.explicitlyRevoked)
+                            .apply();
+                    if (retryRes.explicitlyRevoked) {
+                        notifyProgress(
+                                context,
+                                callback,
+                                showProgress,
+                                0,
+                                "⚠️ تعذرت المزامنة السحابية",
+                                "يرجى إعادة تفويض حساب Google Drive من إعدادات السحابة.",
+                                false,
+                                true,
+                                false
+                        );
+                        return false;
+                    }
                     notifyProgress(
                             context,
                             callback,
                             showProgress,
                             0,
-                            "⚠️ تعذرت المزامنة السحابية",
-                            "يرجى إعادة تفويض حساب Google Drive من إعدادات السحابة.",
+                            "⏳ أندرو • بانتظار تجديد الجلسة",
+                            "عاد الإنترنت — جاري انتظار استقرار الشبكة لتجديد جلسة السحابة تلقائياً دون فقدان الربط.",
                             false,
-                            true,
-                            false
+                            false,
+                            true
                     );
-                    return false;
+                    scheduleImmediateSync(context, wifiOnly);
+                    return true;
                 }
                 existingFileId = findExistingBackupFileId(token, cancelCheck);
             }
@@ -574,21 +620,42 @@ public class BackgroundCloudSyncService extends JobService {
 
             int uploadStatus = uploadDriveFileResilient(context, callback, cancelCheck, token, existingFileId, mergedJson, showProgress);
             if (uploadStatus == 401) {
-                String refreshed = ensureValidToken(creds, prefs, true);
+                TokenRefreshResult retryRes = ensureValidTokenWithStatus(context, creds, prefs, true);
+                String refreshed = retryRes.token;
                 if (refreshed == null || refreshed.isEmpty()) {
-                    prefs.edit().putBoolean("deferred_sync_due", true).apply();
+                    prefs.edit()
+                            .putBoolean("deferred_sync_due", true)
+                            .putLong("deferred_sync_at", System.currentTimeMillis())
+                            .putString("deferred_reason", retryRes.explicitlyRevoked ? "auth-revoked" : "session-retry")
+                            .putBoolean("force_sync_now", !retryRes.explicitlyRevoked)
+                            .apply();
+                    if (retryRes.explicitlyRevoked) {
+                        notifyProgress(
+                                context,
+                                callback,
+                                showProgress,
+                                0,
+                                "⚠️ تعذرت المزامنة السحابية",
+                                "تعذر تجديد تصريح Google Drive، يرجى فتح التطبيق.",
+                                false,
+                                true,
+                                false
+                        );
+                        return false;
+                    }
                     notifyProgress(
                             context,
                             callback,
                             showProgress,
                             0,
-                            "⚠️ تعذرت المزامنة السحابية",
-                            "تعذر تجديد تصريح Google Drive، يرجى فتح التطبيق.",
+                            "⏳ أندرو • بانتظار تجديد الجلسة",
+                            "سيتم استكمال الرفع تلقائياً فور استقرار الاتصال وتجديد الجلسة.",
                             false,
-                            true,
-                            false
+                            false,
+                            true
                     );
-                    return false;
+                    scheduleImmediateSync(context, wifiOnly);
+                    return true;
                 }
                 uploadStatus = uploadDriveFileResilient(context, callback, cancelCheck, refreshed, existingFileId, mergedJson, showProgress);
             }
@@ -737,83 +804,194 @@ public class BackgroundCloudSyncService extends JobService {
         UnauthorizedException() { super("HTTP 401 Unauthorized"); }
     }
 
-    private String ensureValidToken(JSONObject creds, SharedPreferences prefs, boolean forceRefresh) {
+    private static class TokenRefreshResult {
+        final String token;
+        final boolean explicitlyRevoked;
+
+        TokenRefreshResult(String token, boolean explicitlyRevoked) {
+            this.token = token;
+            this.explicitlyRevoked = explicitlyRevoked;
+        }
+    }
+
+    private static class HttpPostResult {
+        final int code;
+        final String body;
+
+        HttpPostResult(int code, String body) {
+            this.code = code;
+            this.body = body != null ? body : "";
+        }
+    }
+
+    private static boolean isExplicitRevokeError(int code, String body) {
+        if (code != 400 || body == null || body.isEmpty()) return false;
+        return body.contains("invalid_grant")
+                || body.contains("Token has been expired or revoked")
+                || body.contains("token has been revoked");
+    }
+
+    private TokenRefreshResult tryNativeGooglePlayToken(Context context, String oldToken, boolean forceRefresh) {
+        if (context == null) return new TokenRefreshResult(null, false);
+        try {
+            Class<?> signInClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignIn");
+            Method getLast = signInClass.getMethod("getLastSignedInAccount", Context.class);
+            Object accountObj = getLast.invoke(null, context);
+            if (accountObj == null) {
+                return new TokenRefreshResult(null, false);
+            }
+            Method getAccount = accountObj.getClass().getMethod("getAccount");
+            Object androidAccountObj = getAccount.invoke(accountObj);
+            if (!(androidAccountObj instanceof Account)) {
+                return new TokenRefreshResult(null, false);
+            }
+            Account account = (Account) androidAccountObj;
+
+            Class<?> authUtilClass = Class.forName("com.google.android.gms.auth.GoogleAuthUtil");
+            if (forceRefresh && oldToken != null && !oldToken.isEmpty()) {
+                try {
+                    Method clearToken = authUtilClass.getMethod("clearToken", Context.class, String.class);
+                    clearToken.invoke(null, context, oldToken);
+                } catch (Exception ignored) {}
+            }
+
+            Method getToken = authUtilClass.getMethod("getToken", Context.class, Account.class, String.class);
+            String scope = "oauth2:https://www.googleapis.com/auth/drive.file";
+            Object freshToken = getToken.invoke(null, context, account, scope);
+            if (freshToken instanceof String && !((String) freshToken).isEmpty()) {
+                return new TokenRefreshResult((String) freshToken, false);
+            }
+        } catch (InvocationTargetException ite) {
+            Throwable cause = ite.getCause();
+            if (cause != null) {
+                String causeName = cause.getClass().getSimpleName();
+                Log.w(TAG, "Native GoogleAuthUtil token refresh failed: " + causeName + " - " + cause.getMessage());
+                if (causeName.contains("UserRecoverableAuthException")) {
+                    return new TokenRefreshResult(null, true);
+                }
+            }
+        } catch (Throwable t) {
+            Log.d(TAG, "Native GoogleAuthUtil reflection unavailable: " + t.getMessage());
+        }
+        return new TokenRefreshResult(null, false);
+    }
+
+    private TokenRefreshResult ensureValidTokenWithStatus(
+            Context context,
+            JSONObject creds,
+            SharedPreferences prefs,
+            boolean forceRefresh
+    ) {
         String accessToken = creds.optString("accessToken", "");
         long expiresAt = creds.optLong("expiresAt", 0L);
         String refreshToken = creds.optString("refreshToken", "");
 
         if (!forceRefresh && !accessToken.isEmpty() && expiresAt > System.currentTimeMillis() + 60000L) {
-            return accessToken;
-        }
-        if (refreshToken.isEmpty()) {
-            return (!forceRefresh && !accessToken.isEmpty()) ? accessToken : null;
+            return new TokenRefreshResult(accessToken, false);
         }
 
-        String clientId = creds.optString("clientId", "");
-        String clientSecret = creds.optString("clientSecret", "");
-        String singleProxyUrl = creds.optString("proxyUrl", "");
-        JSONArray proxyUrls = creds.optJSONArray("proxyUrls");
-
-        java.util.List<String> urlsToTry = new java.util.ArrayList<>();
-        if (proxyUrls != null) {
-            for (int i = 0; i < proxyUrls.length(); i++) {
-                String u = proxyUrls.optString(i, "");
-                if (!u.isEmpty() && u.startsWith("http") && !urlsToTry.contains(u)) {
-                    urlsToTry.add(u);
-                }
-            }
-        }
-        if (!singleProxyUrl.isEmpty() && singleProxyUrl.startsWith("http") && !urlsToTry.contains(singleProxyUrl)) {
-            urlsToTry.add(singleProxyUrl);
-        }
-
+        boolean explicitlyRevoked = false;
         String freshJson = null;
-        for (String proxyUrl : urlsToTry) {
-            try {
-                JSONObject reqBody = new JSONObject();
-                reqBody.put("refresh_token", refreshToken);
-                reqBody.put("client_id", clientId);
-                reqBody.put("client_secret", clientSecret);
-                reqBody.put("grant_type", "refresh_token");
-                String target = proxyUrl.replaceAll("/$", "") + "/api/oauth/exchange";
-                String candidate = postJson(target, reqBody.toString());
-                if (candidate != null) {
-                    freshJson = candidate;
-                    break;
-                }
-            } catch (Exception ignored) {}
-        }
 
-        if (freshJson == null) {
-            try {
-                StringBuilder form = new StringBuilder();
-                form.append("client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
-                if (!clientSecret.isEmpty()) {
-                    form.append("&client_secret=").append(URLEncoder.encode(clientSecret, "UTF-8"));
+        if (!refreshToken.isEmpty()) {
+            String clientId = creds.optString("clientId", "");
+            String clientSecret = creds.optString("clientSecret", "");
+            String singleProxyUrl = creds.optString("proxyUrl", "");
+            JSONArray proxyUrls = creds.optJSONArray("proxyUrls");
+
+            java.util.List<String> urlsToTry = new java.util.ArrayList<>();
+            if (proxyUrls != null) {
+                for (int i = 0; i < proxyUrls.length(); i++) {
+                    String u = proxyUrls.optString(i, "");
+                    if (!u.isEmpty() && u.startsWith("http") && !urlsToTry.contains(u)) {
+                        urlsToTry.add(u);
+                    }
                 }
-                form.append("&refresh_token=").append(URLEncoder.encode(refreshToken, "UTF-8"));
-                form.append("&grant_type=refresh_token");
-                freshJson = postForm("https://oauth2.googleapis.com/token", form.toString());
-            } catch (Exception e) {
-                Log.e(TAG, "Direct Google token refresh failed", e);
+            }
+            if (!singleProxyUrl.isEmpty() && singleProxyUrl.startsWith("http") && !urlsToTry.contains(singleProxyUrl)) {
+                urlsToTry.add(singleProxyUrl);
+            }
+
+            for (String proxyUrl : urlsToTry) {
+                try {
+                    JSONObject reqBody = new JSONObject();
+                    reqBody.put("refresh_token", refreshToken);
+                    reqBody.put("client_id", clientId);
+                    reqBody.put("client_secret", clientSecret);
+                    reqBody.put("grant_type", "refresh_token");
+                    String target = proxyUrl.replaceAll("/$", "") + "/api/oauth/exchange";
+                    HttpPostResult res = postJsonWithStatus(target, reqBody.toString());
+                    if (res.code >= 200 && res.code < 300 && !res.body.isEmpty()) {
+                        freshJson = res.body;
+                        explicitlyRevoked = false;
+                        break;
+                    }
+                    if (isExplicitRevokeError(res.code, res.body)) {
+                        explicitlyRevoked = true;
+                        Log.w(TAG, "Proxy reported explicit invalid_grant for refresh token");
+                    }
+                } catch (Exception e) {
+                    Log.d(TAG, "Proxy refresh transient error: " + e.getMessage());
+                }
+            }
+
+            if (freshJson == null && !explicitlyRevoked) {
+                try {
+                    StringBuilder form = new StringBuilder();
+                    form.append("client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
+                    if (!clientSecret.isEmpty()) {
+                        form.append("&client_secret=").append(URLEncoder.encode(clientSecret, "UTF-8"));
+                    }
+                    form.append("&refresh_token=").append(URLEncoder.encode(refreshToken, "UTF-8"));
+                    form.append("&grant_type=refresh_token");
+                    HttpPostResult res = postFormWithStatus("https://oauth2.googleapis.com/token", form.toString());
+                    if (res.code >= 200 && res.code < 300 && !res.body.isEmpty()) {
+                        freshJson = res.body;
+                        explicitlyRevoked = false;
+                    } else if (isExplicitRevokeError(res.code, res.body)) {
+                        explicitlyRevoked = true;
+                        Log.w(TAG, "Direct Google token endpoint reported invalid_grant");
+                    }
+                } catch (Exception e) {
+                    Log.d(TAG, "Direct Google token refresh transient error: " + e.getMessage());
+                }
+            }
+
+            if (freshJson != null) {
+                try {
+                    JSONObject tokenObj = new JSONObject(freshJson);
+                    String newAccess = tokenObj.optString("access_token", "");
+                    long expiresIn = tokenObj.optLong("expires_in", 3599L);
+                    if (!newAccess.isEmpty()) {
+                        creds.put("accessToken", newAccess);
+                        creds.put("expiresAt", System.currentTimeMillis() + Math.max(60L, expiresIn - 300L) * 1000L);
+                        prefs.edit().putString("credentials_json", creds.toString()).apply();
+                        return new TokenRefreshResult(newAccess, false);
+                    }
+                } catch (Exception ignored) {}
             }
         }
 
-        if (freshJson != null) {
-            try {
-                JSONObject tokenObj = new JSONObject(freshJson);
-                String newAccess = tokenObj.optString("access_token", "");
-                long expiresIn = tokenObj.optLong("expires_in", 3599L);
-                if (!newAccess.isEmpty()) {
-                    creds.put("accessToken", newAccess);
-                    creds.put("expiresAt", System.currentTimeMillis() + Math.max(60L, expiresIn - 300L) * 1000L);
+        // Fallback: silently refresh Drive access token via Android Google Play Services if user signed in natively
+        if (!explicitlyRevoked) {
+            TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh);
+            if (playRes.token != null && !playRes.token.isEmpty()) {
+                try {
+                    creds.put("accessToken", playRes.token);
+                    creds.put("expiresAt", System.currentTimeMillis() + 50L * 60L * 1000L);
                     prefs.edit().putString("credentials_json", creds.toString()).apply();
-                    return newAccess;
-                }
-            } catch (Exception ignored) {}
+                } catch (Exception ignored) {}
+                return new TokenRefreshResult(playRes.token, false);
+            }
+            if (playRes.explicitlyRevoked) {
+                explicitlyRevoked = true;
+            }
         }
 
-        return (!forceRefresh && !accessToken.isEmpty()) ? accessToken : null;
+        if (!explicitlyRevoked && !forceRefresh && !accessToken.isEmpty()) {
+            return new TokenRefreshResult(accessToken, false);
+        }
+        return new TokenRefreshResult(null, explicitlyRevoked);
     }
 
     private String findExistingBackupFileId(String token, CancelCheck cancelCheck) throws Exception {
@@ -1342,7 +1520,7 @@ public class BackgroundCloudSyncService extends JobService {
         }
     }
 
-    private String postJson(String urlStr, String jsonBody) throws Exception {
+    private HttpPostResult postJsonWithStatus(String urlStr, String jsonBody) throws Exception {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -1354,16 +1532,15 @@ public class BackgroundCloudSyncService extends JobService {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
             }
-            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                return readStream(conn.getInputStream());
-            }
-            return null;
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            return new HttpPostResult(code, readStream(stream));
         } finally {
             if (conn != null) conn.disconnect();
         }
     }
 
-    private String postForm(String urlStr, String formBody) throws Exception {
+    private HttpPostResult postFormWithStatus(String urlStr, String formBody) throws Exception {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -1375,10 +1552,9 @@ public class BackgroundCloudSyncService extends JobService {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(formBody.getBytes(StandardCharsets.UTF_8));
             }
-            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                return readStream(conn.getInputStream());
-            }
-            return null;
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            return new HttpPostResult(code, readStream(stream));
         } finally {
             if (conn != null) conn.disconnect();
         }

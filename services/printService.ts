@@ -870,6 +870,7 @@ const buildPaginatedLabelPagesHtml = (
       height: ${heightMm}mm !important;
       margin: 0 !important;
       padding: 0 !important;
+      overflow: hidden !important;
       display: flex !important;
       align-items: center !important;
       justify-content: center !important;
@@ -1259,12 +1260,12 @@ const executePrintDocument = async (options: PrintOptions) => {
         const labelChunks: Uint8Array[] = [];
 
         if (driver === "tspl" || driver === "cpcl") {
-          const wMm = labelDims.widthMm;
-          const hMm = labelDims.labelHeightMm;
-          // Ensure die-cut label rolls keep TSPL gap sensor active (>= 2mm)
+          const wMm = Number(labelDims.widthMm.toFixed(1));
+          const hMm = Number(labelDims.labelHeightMm.toFixed(1));
+          // Ensure die-cut label rolls keep TSPL gap sensor active (>= 1mm, honoring configured gap)
           const gapMm =
             !labelDims.isContinuousRoll && !labelDims.isSheet
-              ? Math.max(2, configuredBarcodeGapMm)
+              ? Math.max(1, configuredBarcodeGapMm)
               : configuredBarcodeGapMm;
           const offsetMm = feedTopVal;
           const hwOpts = {
@@ -1317,7 +1318,8 @@ const executePrintDocument = async (options: PrintOptions) => {
                 autoCut: isLast ? autoCutVal : ((paper === "58mm" || paper === "80mm") && autoCutVal),
                 openDrawer: false,
                 feedMarginTopMm: isFirst ? feedTopVal : 0,
-                feedMarginMm: isLast ? feedBottomVal : Math.max(2, configuredBarcodeGapMm),
+                feedMarginMm: isLast ? feedBottomVal : configuredBarcodeGapMm,
+                exactFeed: true,
                 cutTop: isFirst && settings?.rawbtPaperCutOnFirstPageTop === true,
                 trimHeaderFooter: settings?.rawbtPaperTrimHeaderFooter !== false,
                 ditheringMode: settings?.rawbtImageDithering,
