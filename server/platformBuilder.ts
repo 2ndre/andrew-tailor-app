@@ -697,10 +697,10 @@ export async function runAllowlistedBuild(
           messageAr: "فشل بناء واجهة التطبيق لبرنامج ويندوز.",
         };
       }
-      logs.push(">> Packaging Windows Installer (electron-builder --win nsis portable)...");
+      logs.push(">> Packaging Windows Installer (electron-builder --win nsis portable --publish never)...");
       const ebRes = await runProcess(
         resolveBin(cwd, "electron-builder"),
-        ["--win", "nsis", "portable"],
+        ["--win", "nsis", "portable", "--publish", "never"],
         cwd,
         300000,
         { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
@@ -1008,7 +1008,7 @@ export async function createPlatformDownloadArtifact(
         "  call npm install",
         ")",
         "echo Building Windows Installer EXE...",
-        "call npx electron-builder --win",
+        "call npx electron-builder --win --publish never",
         "echo Done! Check the dist_exe folder.",
         "pause",
         "",
@@ -3212,7 +3212,7 @@ function extractErrorLinesFromLog(cleanLog: string): string[] {
   const lines = cleanLog.split(/\r?\n/);
   const matchedIndices: number[] = [];
   const errPattern =
-    /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT)/i;
+    /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT|GitHub Personal Access Token|GH_TOKEN|⨯)/i;
 
   for (let i = 0; i < lines.length; i++) {
     if (errPattern.test(lines[i])) {
@@ -3268,11 +3268,29 @@ function diagnoseCloudBuildFailureAr(options: {
     };
   }
 
+  const failedStepLower = (options.failedStepName || "").toLowerCase();
+
+  if (
+    lower.includes("github personal access token is not set") ||
+    lower.includes('using env "gh_token"') ||
+    (lower.includes("gh_token") && lower.includes("is not set")) ||
+    (lower.includes("gh_token") && lower.includes("electron-builder"))
+  ) {
+    return {
+      diagnosisTitleAr: "إعداد النشر التلقائي أوقف تغليف Windows EXE",
+      diagnosisAr:
+        "حاول electron-builder النشر التلقائي إلى GitHub أثناء تغليف برنامج ويندوز دون وجود متغير GH_TOKEN، مع أن النشر يتم في خطوة منفصلة بعد انتهاء البناء.",
+      solutionAr:
+        "اضغط «مزامنة الكود إلى GitHub» لتحديث ملفات البناء (--publish never) ثم أعد تشغيل «تحويل وبناء الكل» أو «Windows EXE».",
+    };
+  }
+
   if (
     lower.includes("resource not accessible by integration") ||
     lower.includes("http 403") ||
     lower.includes("permission to release") ||
-    lower.includes("gh release")
+    ((failedStepLower.includes("publish") || failedStepLower.includes("release")) &&
+      lower.includes("gh release"))
   ) {
     return {
       diagnosisTitleAr: "نقص صلاحية نشر الإصدارات (Releases)",
@@ -3283,7 +3301,11 @@ function diagnoseCloudBuildFailureAr(options: {
     };
   }
 
-  if (lower.includes("error ts") || (options.failedStepName || "").toLowerCase().includes("lint") || lower.includes("tsc --noemit")) {
+  if (
+    /\berror ts\d+\b/i.test(text) ||
+    failedStepLower.includes("lint") ||
+    failedStepLower.includes("type check")
+  ) {
     return {
       diagnosisTitleAr: "خطأ في فحص أنواع TypeScript أو الكود",
       diagnosisAr:

@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.10";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.5";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -3173,7 +3173,7 @@ export async function fetchCloudBuildRunDiagnostics(options: {
   if (cleanLog) {
     const lines = cleanLog.split(/\r?\n/);
     const errPattern =
-      /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT)/i;
+      /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT|GitHub Personal Access Token|GH_TOKEN|⨯)/i;
     const matchedIndices: number[] = [];
     for (let i = 0; i < lines.length; i++) {
       if (errPattern.test(lines[i])) matchedIndices.push(i);
@@ -3216,7 +3216,29 @@ export async function fetchCloudBuildRunDiagnostics(options: {
       ? "تأكد من عدم تقييد الحساب أو حوّل المستودع إلى عام (Public) ثم أعد المحاولة."
       : "اضغط «إعادة» أو افتح رابط GitHub إذا احتجت السجل النصي الكامل.";
 
+  const failedStepLower = (failedJob?.failedStepName || "").toLowerCase();
+
   if (
+    lower.includes("github personal access token is not set") ||
+    lower.includes('using env "gh_token"') ||
+    (lower.includes("gh_token") && lower.includes("is not set")) ||
+    (lower.includes("gh_token") && lower.includes("electron-builder"))
+  ) {
+    diagnosisTitleAr = "إعداد النشر التلقائي أوقف تغليف Windows EXE";
+    diagnosisAr =
+      "حاول electron-builder النشر التلقائي إلى GitHub أثناء تغليف برنامج ويندوز دون وجود متغير GH_TOKEN، مع أن النشر يتم في خطوة منفصلة بعد انتهاء البناء.";
+    solutionAr =
+      "اضغط «مزامنة الكود إلى GitHub» لتحديث ملفات البناء (--publish never) ثم أعد تشغيل «تحويل وبناء الكل» أو «Windows EXE».";
+  } else if (
+    /\berror ts\d+\b/i.test(lower) ||
+    failedStepLower.includes("lint") ||
+    failedStepLower.includes("type check")
+  ) {
+    diagnosisTitleAr = "خطأ في فحص أنواع TypeScript أو الكود";
+    diagnosisAr =
+      "توقف البناء أثناء مرحلة التحقق من الكود (Type check) بسبب عدم تطابق أو نقص في أحد تعريفات TypeScript.";
+    solutionAr = "راجع السطر الموضح في السجل أدناه وصحح الخطأ ثم أعد مزامنة الكود وتشغيل البناء.";
+  } else if (
     lower.includes("keystore") ||
     lower.includes("pkcs12") ||
     lower.includes("signingconfig") ||
@@ -3232,7 +3254,7 @@ export async function fetchCloudBuildRunDiagnostics(options: {
   } else if (
     lower.includes("cannot find symbol") ||
     lower.includes(".java:") ||
-    lower.includes("package ") && lower.includes("does not exist")
+    (lower.includes("package ") && lower.includes("does not exist"))
   ) {
     diagnosisTitleAr = "خطأ ترجمة برمجي في ملفات أندرويد (Java)";
     diagnosisAr = "فشلت ترجمة أحد ملفات Java داخل مشروع أندرويد. السطور أدناه توضح الملف والسطر المسبب للخطأ.";
@@ -3245,6 +3267,30 @@ export async function fetchCloudBuildRunDiagnostics(options: {
     diagnosisTitleAr = "فشل تجميع تطبيق أندرويد في Gradle";
     diagnosisAr = "حدث خطأ أثناء تنفيذ Gradle لبناء ملف APK. راجع سطور FAILURE أو Execution failed أدناه.";
     solutionAr = "راجع السطر الموضح أدناه أو اضغط «إعادة» إذا كان خطأ شبكة مؤقتاً.";
+  } else if (
+    lower.includes("electron-builder") ||
+    lower.includes("nsis") ||
+    lower.includes("makensis") ||
+    lower.includes("dist_exe") ||
+    lower.includes("icon.ico")
+  ) {
+    diagnosisTitleAr = "فشل تغليف برنامج ويندوز (EXE)";
+    diagnosisAr =
+      "تعذر إتمام بناء مثبت ويندوز عبر Electron Builder. راجع سطر الخطأ الأخير في السجل أدناه.";
+    solutionAr = "تأكد من وجود ملف الأيقونة في مجلد public ثم أعد تشغيل البناء.";
+  } else if (
+    lower.includes("xcodebuild") ||
+    lower.includes("pod install") ||
+    lower.includes("cocoapods") ||
+    lower.includes("iphoneos")
+  ) {
+    diagnosisTitleAr = "فشل بناء حزمة الآيفون (iOS IPA)";
+    diagnosisAr = "حدث خطأ على خادم macOS أثناء تحديث CocoaPods أو أرشفة المشروع عبر Xcode.";
+    solutionAr = "راجع السطور الأخيرة في السجل؛ وإذا كان الخطأ مؤقتاً فاضغط «إعادة».";
+  } else if (lower.includes("npm err") || lower.includes("npm error") || lower.includes("eresolve")) {
+    diagnosisTitleAr = "تعذر تثبيت مكتبات المشروع (npm)";
+    diagnosisAr = "واجهت بيئة البناء مشكلة أثناء تثبيت حزم package.json أو تنزيلها من الخادم.";
+    solutionAr = "اضغط زر «إعادة» للتأكد من أنه ليس انقطاعاً مؤقتاً في الشبكة.";
   }
 
   return {

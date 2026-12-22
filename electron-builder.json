@@ -69,5 +69,6 @@
     "artifactName": "${productName} Portable ${version}.${ext}"
   },
   "asar": true,
+  "publish": null,
   "extends": null
 }

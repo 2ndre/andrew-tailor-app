@@ -31,10 +31,11 @@ jobs:
       - name: Type check
         run: npm run lint
 
-      - name: Build Web & Electron Windows Installers
-        run: |
-          npm run build
-          npx electron-builder --win nsis portable
+      - name: Build Web App
+        run: npm run build
+
+      - name: Package Windows EXE (NSIS & Portable)
+        run: npx electron-builder --win nsis portable --publish never
 
       - name: Upload Windows Setup EXE Artifact
         uses: actions/upload-artifact@v4
