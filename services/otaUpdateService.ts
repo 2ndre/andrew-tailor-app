@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.5";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.6";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -820,6 +820,7 @@ async function fetchApiWithFallback(
   const candidates = await resolveServerBaseCandidates();
   let lastError: unknown = null;
   let lastRes: Response | null = null;
+  let lastHtmlStatus: number | null = null;
   for (const base of candidates) {
     const targetUrl = base ? `${base}${apiPath}` : apiPath;
     try {
@@ -827,13 +828,15 @@ async function fetchApiWithFallback(
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
       const isHtmlProxyWall = contentType.includes("text/html");
       const isJsonResponse = contentType.includes("application/json");
-      if (!isHtmlProxyWall) {
-        if (res.ok) {
-          return res;
-        }
-        if (res.status >= 400 && res.status < 500 && res.status !== 404 && isJsonResponse) {
-          return res;
-        }
+      if (isHtmlProxyWall) {
+        lastHtmlStatus = res.status || 502;
+        continue;
+      }
+      if (res.ok) {
+        return res;
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 404 && isJsonResponse) {
+        return res;
       }
       lastRes = res;
     } catch (err) {
@@ -841,7 +844,20 @@ async function fetchApiWithFallback(
     }
   }
   if (lastRes) return lastRes;
-  throw lastError instanceof Error ? lastError : new Error("تعذر الاتصال بخادم البناء السحابي.");
+  if (lastError instanceof Error) {
+    if (lastError.name === "AbortError") {
+      throw new Error(
+        `انتهت مهلة الاتصال بخادم البناء السحابي (${Math.round(timeoutMs / 1000)} ثانية). أعد المحاولة بعد لحظات.`
+      );
+    }
+    throw lastError;
+  }
+  if (lastHtmlStatus !== null) {
+    throw new Error(
+      `خادم البناء السحابي غير متاح حالياً أو أعاد صفحة مصادقة (HTTP ${lastHtmlStatus}). تأكد من فتح نسخة الويب النشطة ثم أعد المحاولة.`
+    );
+  }
+  throw new Error("تعذر الاتصال بخادم البناء السحابي.");
 }
 
 async function writeSwOtaStateDirectlyToIdb(state: {
@@ -2777,22 +2793,33 @@ export async function syncAndTriggerCloudBuild(options: {
   commitMessage?: string;
 }): Promise<CloudSyncAndTriggerResponse> {
   const cleanToken = options.token.trim();
-  const res = await fetchApiWithFallback("/api/cloud-build/sync-and-trigger", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      token: cleanToken,
-      repoSlug: options.repoSlug?.trim() || "",
-      target: options.target,
-      autoCreateRepo: options.autoCreateRepo !== false,
-      bumpVersion: options.bumpVersion !== false,
-      bumpType: options.bumpType || "patch",
-      commitMessage: options.commitMessage,
-    }),
-  });
-  const data = await res.json().catch(() => null);
+  const res = await fetchApiWithFallback(
+    "/api/cloud-build/sync-and-trigger",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: cleanToken,
+        repoSlug: options.repoSlug?.trim() || "",
+        target: options.target,
+        autoCreateRepo: options.autoCreateRepo !== false,
+        bumpVersion: options.bumpVersion !== false,
+        bumpType: options.bumpType || "patch",
+        commitMessage: options.commitMessage,
+      }),
+    },
+    150000
+  );
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  const data = contentType.includes("application/json")
+    ? await res.json().catch(() => null)
+    : null;
   if (!res.ok || !data?.ok) {
-    throw new Error(data?.message || "تعذر تشغيل بيئة البناء السحابية.");
+    const fallbackStatus = res.status ? ` (HTTP ${res.status})` : "";
+    throw new Error(
+      data?.message ||
+        `تعذر تشغيل بيئة البناء السحابية${fallbackStatus}. تأكد من اتصال الخادم وصلاحية رمز GitHub ثم أعد المحاولة.`
+    );
   }
   return data as CloudSyncAndTriggerResponse;
 }
