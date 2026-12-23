@@ -8,15 +8,15 @@ import { zipSync, unzipSync, strToU8 } from "fflate";
 import {
   bumpAllPlatformVersions,
   getMultiPlatformVersions,
-  MultiPlatformVersionSnapshot,
-  VersionBumpKind,
-} from "./versionManager.js";
+  type MultiPlatformVersionSnapshot,
+  type VersionBumpKind,
+} from "./versionManager.ts";
 import {
-  AndroidKeystorePublicStatus,
+  type AndroidKeystorePublicStatus,
   getAndroidKeystoreStatus,
   hasConfiguredAndroidKeystore,
   syncAndroidKeystoreToGithub,
-} from "./androidKeystore.js";
+} from "./androidKeystore.ts";
 
 const execFileAsync = promisify(execFile);
 

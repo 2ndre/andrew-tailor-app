@@ -323,6 +323,40 @@ interface BackgroundNotificationsPlugin {
     needsRecovery?: boolean;
     error?: string;
   }>;
+  getInstalledAppVersion?(): Promise<{
+    versionName: string;
+    versionCode: number;
+    packageName?: string;
+    canRequestPackageInstalls?: boolean;
+    error?: string;
+  }>;
+  installApkFile?(options: {
+    fileUri?: string;
+    filePath?: string;
+    fileName?: string;
+  }): Promise<{
+    launched: boolean;
+    needsPermission?: boolean;
+    apkPath?: string;
+    sizeBytes?: number;
+    message?: string;
+    error?: string;
+  }>;
+  downloadAndInstallApk?(options: {
+    url: string;
+    token?: string;
+    accept?: string;
+    fileName?: string;
+  }): Promise<{
+    launched: boolean;
+    needsPermission?: boolean;
+    apkPath?: string;
+    fileName?: string;
+    sizeBytes?: number;
+    httpStatus?: number;
+    message?: string;
+    error?: string;
+  }>;
 }
 
 export interface IosNativeBridgePlugin {

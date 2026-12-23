@@ -11,12 +11,12 @@ import {
   ackDeviceAction,
   sendTestPushToDevice,
   evaluateAllDevicePushSchedules,
-} from "./server/webPushManager.js";
+} from "./server/webPushManager.ts";
 import { zipSync, strToU8 } from "fflate";
 import {
-  BuildTargetId,
-  CloudBuildPlatformTarget,
-  DownloadPackageTargetId,
+  type BuildTargetId,
+  type CloudBuildPlatformTarget,
+  type DownloadPackageTargetId,
   getBuildEnvironment,
   runAllowlistedBuild,
   buildOtaBundlePayload,
@@ -33,8 +33,8 @@ import {
   cancelCloudBuildRun,
   getCloudBuildRunDiagnostics,
   cleanupCloudBuildHistory,
-  CloudBuildCleanupScope,
-} from "./server/platformBuilder.js";
+  type CloudBuildCleanupScope,
+} from "./server/platformBuilder.ts";
 import {
   getAndroidKeystoreStatus,
   generateAndroidKeystore,
@@ -42,12 +42,12 @@ import {
   getAndroidKeystoreBackupFile,
   deleteStoredAndroidKeystore,
   syncAndroidKeystoreToGithub,
-} from "./server/androidKeystore.js";
+} from "./server/androidKeystore.ts";
 import {
   bumpAllPlatformVersions,
   getMultiPlatformVersions,
-  VersionBumpKind,
-} from "./server/versionManager.js";
+  type VersionBumpKind,
+} from "./server/versionManager.ts";
 
 async function startServer() {
   const app = express();

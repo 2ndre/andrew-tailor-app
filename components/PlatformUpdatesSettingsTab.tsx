@@ -234,6 +234,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [runtimePlatform, setRuntimePlatform] = useState<RuntimePlatformKind>("web");
   const [isOtaActive, setIsOtaActive] = useState(false);
   const [installedOta, setInstalledOta] = useState<InstalledOtaRecord | null>(null);
+  const [nativeSystemVersion, setNativeSystemVersion] = useState<string>(APP_BUNDLE_VERSION);
+  const [nativeBuildCode, setNativeBuildCode] = useState<string>("");
 
   const [envInfo, setEnvInfo] = useState<BuildEnvironmentInfo | null>(null);
   const [envLoading, setEnvLoading] = useState(true);
@@ -243,6 +245,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [updateCheckError, setUpdateCheckError] = useState<string>("");
   const [githubUpdateResult, setGithubUpdateResult] = useState<GithubOtaCheckResult | null>(null);
   const [installingGithubUpdate, setInstallingGithubUpdate] = useState(false);
+  const [installingNativeUpgrade, setInstallingNativeUpgrade] = useState(false);
   const [progressPct, setProgressPct] = useState<number>(0);
   const [progressText, setProgressText] = useState<string>("");
 
@@ -312,7 +315,10 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const runProgressHighWaterRef = useRef<Record<number, number>>({});
 
   const effectiveCurrentVersion =
-    installedOta?.appVersion || versionSnapshot?.version || getEffectiveAppVersion();
+    installedOta?.appVersion ||
+    versionSnapshot?.version ||
+    nativeSystemVersion ||
+    getEffectiveAppVersion();
 
   const hasCloudCredentials = Boolean(formData.githubWorkflowToken?.trim() || envInfo?.hasServerCloudToken);
   const effectiveRepoSlug =
@@ -345,6 +351,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       setRuntimePlatform(status.platform);
       setIsOtaActive(status.isOtaActive);
       setInstalledOta(status.installedOta);
+      setNativeSystemVersion(status.nativeSystemVersion || APP_BUNDLE_VERSION);
+      setNativeBuildCode(status.nativeBuildCode || "");
       setEnvInfo(env);
       setVersionSnapshot(verSnap || env?.versionSnapshot || null);
       if (env?.androidKeystore) {
@@ -766,6 +774,51 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     }
 
     await executeInstallGithubUpdate(repoSlug);
+  };
+
+  const handleInstallNativeSystemUpgrade = async (
+    asset: CloudReleaseAssetInfo,
+    targetVer?: string
+  ) => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = githubUpdateResult?.repoSlug || effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    if (!repoSlug && !asset.browserDownloadUrl) return;
+
+    setInstallingNativeUpgrade(true);
+    setUpdateCheckError("");
+    try {
+      const res = await downloadCloudReleaseAsset({
+        token,
+        repoSlug,
+        assetId: asset.id,
+        fallbackFilename: asset.name,
+        apiUrl: asset.apiUrl,
+        browserDownloadUrl: asset.browserDownloadUrl,
+      });
+      if (res.needsInstallPermission) {
+        setUpdateCheckError(
+          "يرجى تفعيل خيار «السماح بتثبيت التطبيقات من هذا المصدر» في شاشة الإعدادات التي فُتحت الآن، ثم اضغط زر تحديث نسخة النظام مرة أخرى لإتمام التثبيت."
+        );
+      } else if (res.launchedInstaller) {
+        setBuildBanner({
+          ok: true,
+          text:
+            runtimePlatform === "android"
+              ? `تم تنزيل (${res.filename}) وفتح مثبّت نظام أندرويد لترقية إصدار الهاتف إلى v${formatDigits(targetVer || "", digitStyle)}. وافق على التحديث من نافذة النظام لإتمام الترقية.`
+              : `تم تنزيل (${res.filename}) وتشغيل مثبّت النظام لترقية البرنامج إلى v${formatDigits(targetVer || "", digitStyle)}.`,
+        });
+      } else {
+        setBuildBanner({
+          ok: true,
+          text: `تم تنزيل (${res.filename}) بنجاح.`,
+        });
+      }
+      await loadEnvironmentAndStatus();
+    } catch (err: any) {
+      setUpdateCheckError(err?.message || "تعذر تنزيل أو فتح حزمة ترقية النظام.");
+    } finally {
+      setInstallingNativeUpgrade(false);
+    }
   };
 
   const handleRevertFactory = () => {
@@ -1271,10 +1324,25 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         apiUrl: asset.apiUrl,
         browserDownloadUrl: asset.browserDownloadUrl,
       });
-      setBuildBanner({
-        ok: true,
-        text: `تم تنزيل (${res.filename}) بنجاح.`,
-      });
+      if (res.needsInstallPermission) {
+        setBuildBanner({
+          ok: false,
+          text: `تم تنزيل (${res.filename}). يرجى تفعيل «السماح بتثبيت التطبيقات من هذا المصدر» في الإعدادات التي فُتحت الآن، ثم اضغط تنزيل/تثبيت مرة أخرى.`,
+        });
+      } else if (res.launchedInstaller) {
+        setBuildBanner({
+          ok: true,
+          text:
+            runtimePlatform === "android"
+              ? `تم تنزيل (${res.filename}) وفتح مثبّت حزمة أندرويد بنجاح. أكمل التثبيت من نافذة النظام لتحديث إصدار الهاتف.`
+              : `تم تنزيل (${res.filename}) وتشغيل مثبّت النظام بنجاح.`,
+        });
+      } else {
+        setBuildBanner({
+          ok: true,
+          text: `تم تنزيل (${res.filename}) بنجاح.`,
+        });
+      }
     } catch (err: any) {
       setBuildBanner({
         ok: false,
@@ -1616,6 +1684,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </div>
           <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
             {PLATFORM_LABELS[runtimePlatform]}
+            {runtimePlatform !== "web" && nativeSystemVersion
+              ? ` · النظام v${formatDigits(nativeSystemVersion, digitStyle)}`
+              : ""}
             {isOtaActive ? " · OTA نشط" : ""}
           </div>
         </div>
@@ -1713,7 +1784,19 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               <span>البيئة: {PLATFORM_LABELS[runtimePlatform]}</span>
               <span aria-hidden="true">·</span>
-              <span>الإصدار الحالي: v{formatDigits(effectiveCurrentVersion, digitStyle)}</span>
+              <span>الإصدار الفعّال: v{formatDigits(effectiveCurrentVersion, digitStyle)}</span>
+              {runtimePlatform !== "web" && nativeSystemVersion && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-bold text-slate-700 dark:text-slate-300">
+                    {runtimePlatform === "android"
+                      ? `نسخة النظام (APK): v${formatDigits(nativeSystemVersion, digitStyle)}${nativeBuildCode ? ` (${formatDigits(nativeBuildCode, digitStyle)})` : ""}`
+                      : runtimePlatform === "electron"
+                        ? `نسخة النظام (EXE): v${formatDigits(nativeSystemVersion, digitStyle)}`
+                        : `نسخة النظام (iOS): v${formatDigits(nativeSystemVersion, digitStyle)}`}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span>
                 {isOtaActive && installedOta
@@ -1780,59 +1863,106 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
             )}
 
             {githubUpdateResult && (
-              <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="flex items-center gap-2 text-xs md:text-sm font-bold text-slate-900 dark:text-white">
-                    {githubUpdateResult.hasUpdate ? (
-                      <AlertTriangle size={17} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                    ) : (
-                      <CheckCircle2 size={17} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    )}
-                    <span>
-                      {githubUpdateResult.hasUpdate
-                        ? `يتوفر تحديث جديد من GitHub (v${formatDigits(effectiveCurrentVersion, digitStyle)} ← ${githubUpdateResult.tagName || `v${formatDigits(githubUpdateResult.latestVersion || APP_BUNDLE_VERSION, digitStyle)}`})`
-                        : githubUpdateResult.message}
-                    </span>
-                  </div>
-                  {(githubUpdateResult.releaseNotes || githubUpdateResult.publishedAt) && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
+              <>
+                <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2 text-xs md:text-sm font-bold text-slate-900 dark:text-white">
                       {githubUpdateResult.hasUpdate ? (
-                        <>
-                          {githubUpdateResult.releaseNotes || "حزمة إصدار سحابية"}
-                          {githubUpdateResult.publishedAt ? ` · ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}
-                        </>
+                        <AlertTriangle size={17} className="text-amber-600 dark:text-amber-400 shrink-0" />
                       ) : (
-                        <>
-                          آخر إصدار منشور على GitHub
-                          {githubUpdateResult.publishedAt ? ` بتاريخ ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}.
-                          {" "}
-                          التعديلات الجديدة في الكود لا تظهر هنا إلا بعد رفعها وبناء إصدار جديد على GitHub.
-                        </>
+                        <CheckCircle2 size={17} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                       )}
-                    </p>
+                      <span>
+                        {githubUpdateResult.hasUpdate
+                          ? `يتوفر تحديث جديد من GitHub (v${formatDigits(effectiveCurrentVersion, digitStyle)} ← ${githubUpdateResult.tagName || `v${formatDigits(githubUpdateResult.latestVersion || APP_BUNDLE_VERSION, digitStyle)}`})`
+                          : githubUpdateResult.message}
+                      </span>
+                    </div>
+                    {(githubUpdateResult.releaseNotes || githubUpdateResult.publishedAt) && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
+                        {githubUpdateResult.hasUpdate ? (
+                          <>
+                            {githubUpdateResult.releaseNotes || "حزمة إصدار سحابية"}
+                            {githubUpdateResult.publishedAt ? ` · ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}
+                          </>
+                        ) : (
+                          <>
+                            آخر إصدار منشور على GitHub
+                            {githubUpdateResult.publishedAt ? ` بتاريخ ${formatDateShort(githubUpdateResult.publishedAt)}` : ""}.
+                            {" "}
+                            التعديلات الجديدة في الكود لا تظهر هنا إلا بعد رفعها وبناء إصدار جديد على GitHub.
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  {canInstallGithubOta && (
+                    <button
+                      type="button"
+                      disabled={installingGithubUpdate || checkingUpdates}
+                      onClick={() => void handleInstallGithubUpdate()}
+                      className={`min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                        githubUpdateResult.hasUpdate
+                          ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                          : "bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700"
+                      }`}
+                    >
+                      {installingGithubUpdate ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                      <span>
+                        {githubUpdateResult.hasUpdate
+                          ? `تثبيت التحديث الآن (v${githubUpdateResult.latestVersion || effectiveCurrentVersion})`
+                          : "إعادة تثبيت نفس الإصدار"}
+                      </span>
+                    </button>
                   )}
                 </div>
 
-                {canInstallGithubOta && (
-                  <button
-                    type="button"
-                    disabled={installingGithubUpdate || checkingUpdates}
-                    onClick={() => void handleInstallGithubUpdate()}
-                    className={`min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                      githubUpdateResult.hasUpdate
-                        ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                        : "bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700"
-                    }`}
-                  >
-                    {installingGithubUpdate ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-                    <span>
-                      {githubUpdateResult.hasUpdate
-                        ? `تثبيت التحديث الآن (v${githubUpdateResult.latestVersion || effectiveCurrentVersion})`
-                        : "إعادة تثبيت نفس الإصدار"}
-                    </span>
-                  </button>
+                {githubUpdateResult.hasNativeSystemUpgrade && githubUpdateResult.nativeInstallerAsset && (
+                  <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-sky-50/70 dark:bg-sky-950/25">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 text-xs md:text-sm font-bold text-sky-950 dark:text-sky-100">
+                        <PackageCheck size={17} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                        <span>
+                          {runtimePlatform === "android"
+                            ? `ترقية نسخة النظام في أندرويد (APK): v${formatDigits(githubUpdateResult.nativeSystemVersion || nativeSystemVersion, digitStyle)} ← v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)}`
+                            : runtimePlatform === "electron"
+                              ? `ترقية برنامج ويندوز المثبّت (EXE): v${formatDigits(githubUpdateResult.nativeSystemVersion || nativeSystemVersion, digitStyle)} ← v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)}`
+                              : `تنزيل حزمة آيفون الأحدث (IPA): v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)}`}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-sky-800 dark:text-sky-200/90 leading-relaxed">
+                        {runtimePlatform === "android"
+                          ? "التحديث السريع (OTA) يحدّث واجهة التطبيق الداخلية فقط، بينما ترقية ملف APK هي التي تغيّر رقم الإصدار في «معلومات التطبيق» بالهاتف وتحدّث الصلاحيات والملفات الأصلية (بشرط تطابق مفتاح التوقيع)."
+                          : runtimePlatform === "electron"
+                            ? "التحديث السريع (OTA) يحدّث الواجهة الداخلية فقط، بينما تشغيل ملف التثبيت EXE يحدّث رقم الإصدار في البرامج المثبّتة بويندوز."
+                            : "حزمة IPA تحدّث نسخة النظام الأصلية على آيفون."}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={installingNativeUpgrade || checkingUpdates}
+                      onClick={() =>
+                        void handleInstallNativeSystemUpgrade(
+                          githubUpdateResult.nativeInstallerAsset!,
+                          githubUpdateResult.nativeUpgradeVersion
+                        )
+                      }
+                      className="min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60"
+                    >
+                      {installingNativeUpgrade ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                      <span>
+                        {runtimePlatform === "android"
+                          ? `تحديث نسخة النظام (APK v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
+                          : runtimePlatform === "electron"
+                            ? `ترقية وتثبيت EXE (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
+                            : `تنزيل حزمة IPA (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`}
+                      </span>
+                    </button>
+                  </div>
                 )}
-              </div>
+              </>
             )}
           </div>
         )}

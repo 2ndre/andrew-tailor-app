@@ -175,7 +175,10 @@ export function applyMultiPlatformVersion(
       `$1"${normalizedVersion}"`
     );
     if (updated !== raw) {
-      fs.writeFileSync(pkgPath, updated, "utf8");
+      JSON.parse(updated);
+      const tmpPkgPath = `${pkgPath}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmpPkgPath, updated, "utf8");
+      fs.renameSync(tmpPkgPath, pkgPath);
       updatedFiles.push("package.json");
     }
   }

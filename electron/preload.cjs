@@ -18,6 +18,8 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "apply-update-files",
   "delete-update-files",
   "get-ota-status",
+  "get-app-version",
+  "save-and-open-installer",
   "relaunch-app",
   "prevent-sleep",
   "open-external",

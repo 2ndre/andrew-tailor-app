@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp, registerPlugin } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import { Filesystem, Directory } from "@capacitor/filesystem";
 import { Browser } from "@capacitor/browser";
 import { Share } from "@capacitor/share";
@@ -6,6 +7,7 @@ import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
 import * as googleDrive from "./googleDriveService";
 import {
   getIpcRenderer,
+  getNativeBackgroundNotificationsPlugin,
   isElectron,
   uint8ArrayToBase64,
   base64ToUint8Array,
@@ -14,7 +16,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.7";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.5";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -381,6 +383,14 @@ export interface BuildEnvironmentInfo {
   };
 }
 
+export interface NativeSystemAppInfo {
+  platform: RuntimePlatformKind;
+  nativeVersion: string;
+  nativeBuildCode: string;
+  canRequestPackageInstalls?: boolean;
+  source: "android_pm" | "capacitor_app" | "electron_app" | "web_bundle";
+}
+
 export interface GithubOtaCheckResult {
   ok: boolean;
   hasUpdate: boolean;
@@ -403,6 +413,11 @@ export interface GithubOtaCheckResult {
   exeArtifact: CloudBuildArtifactInfo | null;
   ipaArtifact: CloudBuildArtifactInfo | null;
   installedOta: InstalledOtaRecord | null;
+  nativeSystemVersion?: string;
+  nativeBuildCode?: string;
+  nativeInstallerAsset?: CloudReleaseAssetInfo | null;
+  nativeUpgradeVersion?: string;
+  hasNativeSystemUpgrade?: boolean;
   message: string;
 }
 
@@ -1051,8 +1066,105 @@ function recordAcknowledgedUpdate(info: {
   } catch {}
 }
 
+let cachedNativeSystemInfo: NativeSystemAppInfo | null = null;
+
+export async function getNativeSystemAppInfo(
+  forceRefresh = false
+): Promise<NativeSystemAppInfo> {
+  if (cachedNativeSystemInfo && !forceRefresh) {
+    return cachedNativeSystemInfo;
+  }
+  const platform = getRuntimePlatform();
+
+  if (platform === "electron") {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      try {
+        const res = await ipc.invoke("get-app-version");
+        const ver = typeof res?.version === "string" && res.version.trim()
+          ? res.version.trim()
+          : APP_BUNDLE_VERSION;
+        cachedNativeSystemInfo = {
+          platform,
+          nativeVersion: ver,
+          nativeBuildCode: "",
+          source: "electron_app",
+        };
+        return cachedNativeSystemInfo;
+      } catch {}
+    }
+    cachedNativeSystemInfo = {
+      platform,
+      nativeVersion: APP_BUNDLE_VERSION,
+      nativeBuildCode: "",
+      source: "web_bundle",
+    };
+    return cachedNativeSystemInfo;
+  }
+
+  if (platform === "android") {
+    try {
+      const bgPlugin = getNativeBackgroundNotificationsPlugin();
+      const pmInfo = await bgPlugin?.getInstalledAppVersion?.();
+      if (pmInfo?.versionName) {
+        cachedNativeSystemInfo = {
+          platform,
+          nativeVersion: pmInfo.versionName.trim(),
+          nativeBuildCode: pmInfo.versionCode ? String(pmInfo.versionCode) : "",
+          canRequestPackageInstalls: Boolean(pmInfo.canRequestPackageInstalls),
+          source: "android_pm",
+        };
+        return cachedNativeSystemInfo;
+      }
+    } catch {}
+    try {
+      const appInfo = await CapacitorApp.getInfo();
+      if (appInfo?.version) {
+        cachedNativeSystemInfo = {
+          platform,
+          nativeVersion: String(appInfo.version).trim(),
+          nativeBuildCode: String(appInfo.build || ""),
+          source: "capacitor_app",
+        };
+        return cachedNativeSystemInfo;
+      }
+    } catch {}
+  }
+
+  if (platform === "ios") {
+    try {
+      const appInfo = await CapacitorApp.getInfo();
+      if (appInfo?.version) {
+        cachedNativeSystemInfo = {
+          platform,
+          nativeVersion: String(appInfo.version).trim(),
+          nativeBuildCode: String(appInfo.build || ""),
+          source: "capacitor_app",
+        };
+        return cachedNativeSystemInfo;
+      }
+    } catch {}
+  }
+
+  cachedNativeSystemInfo = {
+    platform,
+    nativeVersion: APP_BUNDLE_VERSION,
+    nativeBuildCode: "",
+    source: "web_bundle",
+  };
+  return cachedNativeSystemInfo;
+}
+
+function getEffectiveFactoryVersion(): string {
+  const nativeVer = cachedNativeSystemInfo?.nativeVersion;
+  if (nativeVer && compareSemver(nativeVer, APP_BUNDLE_VERSION) > 0) {
+    return nativeVer;
+  }
+  return APP_BUNDLE_VERSION;
+}
+
 function isFactoryStrictlyNewerThanOta(ota: InstalledOtaRecord): boolean {
-  const verDiff = compareSemver(APP_BUNDLE_VERSION, ota.appVersion);
+  const verDiff = compareSemver(getEffectiveFactoryVersion(), ota.appVersion);
   if (verDiff > 0) return true;
   if (verDiff < 0) return false;
   if (FACTORY_BUILT_AT_MS > 0 && ota.publishedAt) {
@@ -1076,13 +1188,14 @@ export function getStoredInstalledOta(): InstalledOtaRecord | null {
 }
 
 export function getEffectiveAppVersion(): string {
+  const factoryVer = getEffectiveFactoryVersion();
   const installed = getStoredInstalledOta();
   if (installed && !isFactoryStrictlyNewerThanOta(installed) && installed.appVersion) {
-    return compareSemver(installed.appVersion, APP_BUNDLE_VERSION) >= 0
+    return compareSemver(installed.appVersion, factoryVer) >= 0
       ? installed.appVersion
-      : APP_BUNDLE_VERSION;
+      : factoryVer;
   }
-  return APP_BUNDLE_VERSION;
+  return factoryVer;
 }
 
 export async function reconcileStaleOtaRecord(): Promise<InstalledOtaRecord | null> {
@@ -1145,8 +1258,12 @@ export async function getActiveOtaStatus(): Promise<{
   isOtaActive: boolean;
   installedOta: InstalledOtaRecord | null;
   basePath?: string;
+  nativeSystemVersion?: string;
+  nativeBuildCode?: string;
+  canRequestPackageInstalls?: boolean;
 }> {
-  const platform = getRuntimePlatform();
+  const nativeInfo = await getNativeSystemAppInfo(true);
+  const platform = nativeInfo.platform;
   const stored = await reconcileStaleOtaRecord();
 
   if (platform === "electron") {
@@ -1171,9 +1288,17 @@ export async function getActiveOtaStatus(): Promise<{
                 }
               : null),
             basePath: res.updateDir,
+            nativeSystemVersion: nativeInfo.nativeVersion,
+            nativeBuildCode: nativeInfo.nativeBuildCode,
           };
         }
-        return { platform, isOtaActive: false, installedOta: null };
+        return {
+          platform,
+          isOtaActive: false,
+          installedOta: null,
+          nativeSystemVersion: nativeInfo.nativeVersion,
+          nativeBuildCode: nativeInfo.nativeBuildCode,
+        };
       } catch {}
     }
   }
@@ -1188,6 +1313,9 @@ export async function getActiveOtaStatus(): Promise<{
         isOtaActive: isOta,
         installedOta: isOta ? stored : null,
         basePath,
+        nativeSystemVersion: nativeInfo.nativeVersion,
+        nativeBuildCode: nativeInfo.nativeBuildCode,
+        canRequestPackageInstalls: nativeInfo.canRequestPackageInstalls,
       };
     } catch {}
   }
@@ -1196,6 +1324,8 @@ export async function getActiveOtaStatus(): Promise<{
     platform,
     isOtaActive: Boolean(stored),
     installedOta: stored,
+    nativeSystemVersion: nativeInfo.nativeVersion,
+    nativeBuildCode: nativeInfo.nativeBuildCode,
   };
 }
 
@@ -1998,6 +2128,12 @@ export async function applyOtaPackageBytes(options: {
       type: "SET_OTA_ACTIVE",
       state: otaStatePayload,
     });
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      void navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => reg?.update?.())
+        .catch(() => {});
+    }
   }
 
   if (!record) {
@@ -2189,36 +2325,57 @@ const DEFAULT_ARTIFACT_FILENAMES: Record<DownloadPackageTargetId, string> = {
   windows_exe: "Andrew-Tailor-Setup.exe",
 };
 
-async function saveOrDownloadResponseBlob(
-  res: Response,
-  fallbackFilename: string,
-  defaultErrorMsg: string
-): Promise<{ filename: string; sizeBytes: number }> {
-  if (!res.ok) {
-    const err = await res.json().catch(() => null);
-    throw new Error(err?.message || defaultErrorMsg);
-  }
-  const contentType = (res.headers.get("content-type") || "").toLowerCase();
-  if (contentType.includes("text/html")) {
-    throw new Error(
-      "تعذر تنزيل الملف الثنائي لأن الخادم أعاد صفحة HTML. يرجى إعادة المحاولة أو فتح رابط GitHub مباشرة."
-    );
-  }
+export interface DownloadInstallResult {
+  filename: string;
+  sizeBytes: number;
+  launchedInstaller?: boolean;
+  needsInstallPermission?: boolean;
+  filePath?: string;
+}
 
-  const disposition = res.headers.get("content-disposition") || "";
-  const match = /filename\*?=(?:UTF-8'')?"?([^";\n]+)"?/i.exec(disposition);
-  const rawName = match?.[1] ? decodeURIComponent(match[1]) : fallbackFilename;
-  const filename = rawName.trim() || fallbackFilename;
-
-  const blob = await res.blob();
-  if (!blob || blob.size === 0) {
+async function saveOrDownloadBytes(
+  bytes: Uint8Array,
+  filename: string
+): Promise<DownloadInstallResult> {
+  if (!bytes || bytes.byteLength === 0) {
     throw new Error("الملف المنزل فارغ أو غير مكتمل.");
   }
+  const safeName = (filename || "download.bin").trim().replace(/[\\/:*?"<>|]/g, "_");
+  const lower = safeName.toLowerCase();
 
   if (Capacitor.isNativePlatform()) {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
     const base64 = uint8ArrayToBase64(bytes);
-    const safeName = filename.replace(/[\\/:*?"<>|]/g, "_");
+
+    if (Capacitor.getPlatform() === "android" && lower.endsWith(".apk")) {
+      const bgPlugin = getNativeBackgroundNotificationsPlugin();
+      if (bgPlugin?.installApkFile) {
+        const cachePath = `apk_updates/${safeName}`;
+        await Filesystem.writeFile({
+          path: cachePath,
+          directory: Directory.Cache,
+          data: base64,
+          recursive: true,
+        });
+        const uriRes = await Filesystem.getUri({
+          directory: Directory.Cache,
+          path: cachePath,
+        });
+        const installRes = await bgPlugin.installApkFile({
+          fileUri: uriRes.uri,
+          fileName: safeName,
+        });
+        if (installRes?.launched || installRes?.needsPermission) {
+          return {
+            filename: safeName,
+            sizeBytes: bytes.byteLength,
+            launchedInstaller: Boolean(installRes.launched),
+            needsInstallPermission: Boolean(installRes.needsPermission),
+            filePath: installRes.apkPath,
+          };
+        }
+      }
+    }
+
     try {
       await Filesystem.writeFile({
         path: safeName,
@@ -2240,13 +2397,35 @@ async function saveOrDownloadResponseBlob(
       url: uriRes.uri,
       dialogTitle: `حفظ أو تثبيت ${safeName}`,
     });
-    return { filename: safeName, sizeBytes: blob.size };
+    return { filename: safeName, sizeBytes: bytes.byteLength };
   }
 
+  if (isElectron() && /\.(exe|msi|dmg|pkg)$/i.test(safeName)) {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      try {
+        const res = await ipc.invoke("save-and-open-installer", {
+          dataBase64: uint8ArrayToBase64(bytes),
+          fileName: safeName,
+          autoLaunch: true,
+        });
+        if (res?.saved) {
+          return {
+            filename: safeName,
+            sizeBytes: bytes.byteLength,
+            launchedInstaller: Boolean(res.launched),
+            filePath: res.filePath,
+          };
+        }
+      } catch {}
+    }
+  }
+
+  const blob = new Blob([bytes.slice().buffer]);
   const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = blobUrl;
-  a.download = filename;
+  a.download = safeName;
   a.style.display = "none";
   document.body.appendChild(a);
   a.click();
@@ -2257,12 +2436,37 @@ async function saveOrDownloadResponseBlob(
     } catch {}
   }, 4000);
 
-  return { filename, sizeBytes: blob.size };
+  return { filename: safeName, sizeBytes: bytes.byteLength };
+}
+
+async function saveOrDownloadResponseBlob(
+  res: Response,
+  fallbackFilename: string,
+  defaultErrorMsg: string
+): Promise<DownloadInstallResult> {
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.message || defaultErrorMsg);
+  }
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  if (contentType.includes("text/html")) {
+    throw new Error(
+      "تعذر تنزيل الملف الثنائي لأن الخادم أعاد صفحة HTML. يرجى إعادة المحاولة أو فتح رابط GitHub مباشرة."
+    );
+  }
+
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = /filename\*?=(?:UTF-8'')?"?([^";\n]+)"?/i.exec(disposition);
+  const rawName = match?.[1] ? decodeURIComponent(match[1]) : fallbackFilename;
+  const filename = rawName.trim() || fallbackFilename;
+
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return saveOrDownloadBytes(bytes, filename);
 }
 
 export async function triggerArtifactDownload(
   target: DownloadPackageTargetId
-): Promise<{ filename: string; sizeBytes: number }> {
+): Promise<DownloadInstallResult> {
   const res = await fetchApiWithFallback(`/api/build/download/${encodeURIComponent(target)}`, {
     method: "GET",
     cache: "no-store",
@@ -2922,7 +3126,7 @@ export async function downloadCloudBuildArtifact(options: {
   artifactId: number;
   fallbackFilename: string;
   extractSingle?: boolean;
-}): Promise<{ filename: string; sizeBytes: number }> {
+}): Promise<DownloadInstallResult> {
   const res = await fetchApiWithFallback("/api/cloud-build/download-artifact", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2947,9 +3151,51 @@ export async function downloadCloudReleaseAsset(options: {
   fallbackFilename: string;
   apiUrl?: string;
   browserDownloadUrl?: string;
-}): Promise<{ filename: string; sizeBytes: number }> {
+}): Promise<DownloadInstallResult> {
   const cleanToken = options.token.trim();
   const cleanRepo = options.repoSlug.trim();
+  const isAndroidApk =
+    Capacitor.isNativePlatform() &&
+    Capacitor.getPlatform() === "android" &&
+    options.fallbackFilename.toLowerCase().endsWith(".apk");
+  const directApiUrl =
+    options.apiUrl?.trim() ||
+    (cleanRepo.includes("/") && options.assetId
+      ? `https://api.github.com/repos/${cleanRepo}/releases/assets/${options.assetId}`
+      : "");
+
+  // Fast-path native Android APK download & direct PackageInstaller launch without JS bridge memory overhead
+  if (isAndroidApk) {
+    const bgPlugin = getNativeBackgroundNotificationsPlugin();
+    if (bgPlugin?.downloadAndInstallApk) {
+      const urlsToTry: Array<{ url: string; token?: string }> = [];
+      if (directApiUrl && cleanToken) {
+        urlsToTry.push({ url: directApiUrl, token: cleanToken });
+      }
+      if (options.browserDownloadUrl) {
+        urlsToTry.push({ url: options.browserDownloadUrl });
+      }
+      for (const candidate of urlsToTry) {
+        try {
+          const nativeRes = await bgPlugin.downloadAndInstallApk({
+            url: candidate.url,
+            token: candidate.token || "",
+            accept: "application/octet-stream",
+            fileName: options.fallbackFilename,
+          });
+          if (nativeRes?.launched || nativeRes?.needsPermission) {
+            return {
+              filename: nativeRes.fileName || options.fallbackFilename,
+              sizeBytes: Number(nativeRes.sizeBytes || 0),
+              launchedInstaller: Boolean(nativeRes.launched),
+              needsInstallPermission: Boolean(nativeRes.needsPermission),
+              filePath: nativeRes.apkPath,
+            };
+          }
+        } catch {}
+      }
+    }
+  }
 
   try {
     const res = await fetchApiWithFallback("/api/cloud-build/download-release-asset", {
@@ -2973,33 +3219,32 @@ export async function downloadCloudReleaseAsset(options: {
     // Fallback below for standalone apps when preview server is offline
   }
 
-  const directApiUrl =
-    options.apiUrl?.trim() ||
-    (cleanRepo.includes("/") && options.assetId
-      ? `https://api.github.com/repos/${cleanRepo}/releases/assets/${options.assetId}`
-      : "");
-
   if (directApiUrl && cleanToken) {
     try {
-      const ghRes = await fetch(directApiUrl, {
+      const bytes = await downloadBinaryFromUrl({
+        url: directApiUrl,
         headers: {
           Accept: "application/octet-stream",
           Authorization: `Bearer ${cleanToken}`,
         },
+        timeoutMs: 120000,
       });
-      if (ghRes.ok) {
-        return await saveOrDownloadResponseBlob(
-          ghRes,
-          options.fallbackFilename,
-          "تعذر تنزيل ملف التثبيت من GitHub."
-        );
-      }
+      return await saveOrDownloadBytes(bytes, options.fallbackFilename);
     } catch {
       // Redirect/CORS blocked direct fetch; try browserDownloadUrl below
     }
   }
 
   if (options.browserDownloadUrl) {
+    if (Capacitor.isNativePlatform() || isElectron()) {
+      try {
+        const bytes = await downloadBinaryFromUrl({
+          url: options.browserDownloadUrl,
+          timeoutMs: 120000,
+        });
+        return await saveOrDownloadBytes(bytes, options.fallbackFilename);
+      } catch {}
+    }
     if (Capacitor.isNativePlatform()) {
       await Browser.open({ url: options.browserDownloadUrl });
       return { filename: options.fallbackFilename, sizeBytes: 0 };
@@ -3802,8 +4047,9 @@ export async function checkGithubForAppUpdate(options?: {
   token?: string;
   repoSlug?: string;
 }): Promise<GithubOtaCheckResult> {
+  const nativeInfo = await getNativeSystemAppInfo(true);
   const installedOta = await reconcileStaleOtaRecord();
-  const effectiveCurrentVer = installedOta?.appVersion || APP_BUNDLE_VERSION;
+  const effectiveCurrentVer = installedOta?.appVersion || getEffectiveFactoryVersion();
   const cleanToken = (options?.token || "").trim();
   const cleanSlug = (options?.repoSlug || "").trim();
 
@@ -4065,6 +4311,28 @@ export async function checkGithubForAppUpdate(options?: {
     }
   }
 
+  const currentRuntimePlatform = nativeInfo.platform;
+  const nativeInstallerAsset: CloudReleaseAssetInfo | null =
+    currentRuntimePlatform === "android"
+      ? (payload.apkAsset || null)
+      : currentRuntimePlatform === "electron"
+        ? (payload.exeAsset || null)
+        : currentRuntimePlatform === "ios"
+          ? (payload.ipaAsset || null)
+          : null;
+  const extractSemver = (raw?: string | null): string =>
+    String(raw || "").replace(/^v/i, "").match(/\d+\.\d+\.\d+/)?.[0] || "";
+  const nativeUpgradeVersion =
+    extractSemver(nativeInstallerAsset?.tagName) ||
+    extractSemver(nativeInstallerAsset?.name) ||
+    extractSemver(payload.tagName) ||
+    "";
+  const hasNativeSystemUpgrade = Boolean(
+    nativeInstallerAsset &&
+      nativeUpgradeVersion &&
+      compareSemver(nativeUpgradeVersion, nativeInfo.nativeVersion) > 0
+  );
+
   const hasUpdate = Boolean(hasPackage && !isAlreadyInstalled);
   const reason: GithubOtaCheckResult["reason"] = !hasPackage
     ? "no_remote_package"
@@ -4084,6 +4352,11 @@ export async function checkGithubForAppUpdate(options?: {
     hasUpdate,
     reason,
     installedOta,
+    nativeSystemVersion: nativeInfo.nativeVersion,
+    nativeBuildCode: nativeInfo.nativeBuildCode,
+    nativeInstallerAsset,
+    nativeUpgradeVersion,
+    hasNativeSystemUpgrade,
     message: finalMessage,
   } as GithubOtaCheckResult;
 }

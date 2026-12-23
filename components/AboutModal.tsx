@@ -17,7 +17,7 @@ import {
 import { useAppStore } from "../store/useAppStore";
 import { playCancel } from "../services/audioService";
 import { useBackButton } from "../hooks/useBackButton";
-import { getEffectiveAppVersion } from "../services/otaUpdateService";
+import { getEffectiveAppVersion, getNativeSystemAppInfo } from "../services/otaUpdateService";
 
 const AboutModal: React.FC = () => {
   const isOpen = useAppStore((state) => state.aboutOpen);
@@ -26,7 +26,14 @@ const AboutModal: React.FC = () => {
   const setTermsOpen = useAppStore((state) => state.setTermsOpen);
   const appSettings = useAppStore((state) => state.settings);
   const appName = appSettings.appName?.trim() || "أندرو";
-  const currentVersion = getEffectiveAppVersion();
+  const [currentVersion, setCurrentVersion] = React.useState(() => getEffectiveAppVersion());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void getNativeSystemAppInfo(true).then(() => {
+      setCurrentVersion(getEffectiveAppVersion());
+    });
+  }, [isOpen]);
 
   const handleClose = () => {
     playCancel();

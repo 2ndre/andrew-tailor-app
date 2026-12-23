@@ -133,7 +133,10 @@ import * as backgroundSync from "./services/backgroundSyncService";
 import {
   checkGithubForAppUpdate,
   downloadAndInstallGithubUpdate,
+  downloadCloudReleaseAsset,
   getEffectiveAppVersion,
+  getNativeSystemAppInfo,
+  getRuntimePlatform,
   reloadAppIntoNewVersion,
   subscribeOtaAvailabilityChange,
 } from "./services/otaUpdateService";
@@ -740,6 +743,8 @@ const App: React.FC = () => {
       setIsDriveConnected(connected);
     });
 
+    void getNativeSystemAppInfo(true);
+
     let otaStartupTimer: ReturnType<typeof setTimeout> | null = null;
     // Restore Drive connection state and backup list silently without forcing an unscheduled sync
     googleDrive.restoreSession().then(async (restored) => {
@@ -864,6 +869,70 @@ const App: React.FC = () => {
             }
           },
         });
+        return;
+      }
+
+      const runtimePlat = getRuntimePlatform();
+      if (
+        ghCheck?.hasNativeSystemUpgrade &&
+        ghCheck.nativeInstallerAsset &&
+        (runtimePlat === "android" || runtimePlat === "electron")
+      ) {
+        const upgradeVer = ghCheck.nativeUpgradeVersion || ghCheck.latestVersion || "";
+        const sysVer = ghCheck.nativeSystemVersion || "";
+        const upgradeKey = `${ghCheck.nativeInstallerAsset.id}:${upgradeVer}`;
+        let alreadyPrompted = false;
+        try {
+          alreadyPrompted =
+            localStorage.getItem("andrew_prompted_native_upgrade_v1") === upgradeKey;
+        } catch {}
+        if (force || !alreadyPrompted) {
+          try {
+            localStorage.setItem("andrew_prompted_native_upgrade_v1", upgradeKey);
+          } catch {}
+          const isAndroid = runtimePlat === "android";
+          showDialog({
+            title: isAndroid
+              ? "تحديث نسخة النظام للتطبيق (APK)"
+              : "تحديث برنامج ويندوز المثبّت (EXE)",
+            message: isAndroid
+              ? `واجهة التطبيق محدّثة، لكن نسخة النظام المثبّتة على الهاتف ما زالت (v${sysVer}) بينما يتوفر ملف APK أحدث (v${upgradeVer}) يحدّث رقم الإصدار في إعدادات الهاتف والصلاحيات الأصلية. هل تريد التنزيل والترقية الآن؟`
+              : `يتوفر ملف تثبيت أحدث لنظام ويندوز (v${upgradeVer} مقارنة بالنسخة المثبّتة v${sysVer}). هل تريد تنزيله وتشغيل المثبّت الآن؟`,
+            variant: "info",
+            confirmText: isAndroid ? "ترقية نسخة الهاتف الآن" : "تحديث البرنامج الآن",
+            cancelText: "لاحقاً",
+            onConfirm: async () => {
+              try {
+                const res = await downloadCloudReleaseAsset({
+                  token: freshSettings?.githubWorkflowToken || "",
+                  repoSlug: ghCheck.repoSlug,
+                  assetId: ghCheck.nativeInstallerAsset!.id,
+                  fallbackFilename: ghCheck.nativeInstallerAsset!.name,
+                  apiUrl: ghCheck.nativeInstallerAsset!.apiUrl,
+                  browserDownloadUrl: ghCheck.nativeInstallerAsset!.browserDownloadUrl,
+                });
+                if (res.needsInstallPermission) {
+                  showDialog({
+                    title: "مطلوب السماح بالتثبيت من هذا المصدر",
+                    message:
+                      "تم فتح إعدادات أندرويد. فعّل خيار «السماح بتثبيت التطبيقات من هذا المصدر» ثم افتح تبويب التحديثات والبناء واضغط زر تحديث نسخة النظام (APK) لإكمال التثبيت.",
+                    variant: "info",
+                    showCancel: false,
+                    onConfirm: () => {},
+                  });
+                }
+              } catch (err: any) {
+                showDialog({
+                  title: "تعذر تنزيل حزمة ترقية النظام",
+                  message: err?.message || "حدث خطأ أثناء تنزيل ملف الترقية من GitHub.",
+                  variant: "danger",
+                  showCancel: false,
+                  onConfirm: () => {},
+                });
+              }
+            },
+          });
+        }
       }
     } catch {
       // Silent background check failure should not disturb user workflow

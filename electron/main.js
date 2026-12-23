@@ -2648,6 +2648,75 @@ ipcMain.handle("get-ota-status", async () => {
   }
 });
 
+ipcMain.handle("get-app-version", async () => {
+  try {
+    return {
+      version: app.getVersion(),
+      name: app.getName(),
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      arch: process.arch,
+    };
+  } catch {
+    return {
+      version: "",
+      name: "Andrew Tailor Manager",
+      isPackaged: false,
+      platform: process.platform,
+      arch: process.arch,
+    };
+  }
+});
+
+ipcMain.handle(
+  "save-and-open-installer",
+  async (_event, { dataBase64, fileName, autoLaunch = true } = {}) => {
+    try {
+      const cleanName = path
+        .basename(String(fileName || "Andrew-Tailor-Setup.exe"))
+        .replace(/[<>:"/\\|?*]/g, "_");
+      if (!cleanName || !dataBase64) {
+        return { saved: false, launched: false, error: "بيانات ملف التثبيت غير مكتملة." };
+      }
+      const downloadsDir = app.getPath("downloads") || app.getPath("temp");
+      const destPath = resolveSafeChildPath(downloadsDir, cleanName);
+      const buffer = Buffer.from(String(dataBase64), "base64");
+      if (!buffer || buffer.length < 1024) {
+        return { saved: false, launched: false, error: "الملف المنزل غير مكتمل." };
+      }
+      fs.writeFileSync(destPath, buffer);
+
+      let launched = false;
+      let launchError = "";
+      if (autoLaunch && /\.(exe|msi|dmg|pkg)$/i.test(cleanName)) {
+        const openErr = await shell.openPath(destPath);
+        if (!openErr) {
+          launched = true;
+        } else {
+          launchError = openErr;
+        }
+      } else {
+        try {
+          shell.showItemInFolder(destPath);
+        } catch {}
+      }
+      return {
+        saved: true,
+        launched,
+        filePath: destPath,
+        sizeBytes: buffer.length,
+        ...(launchError ? { launchError } : {}),
+      };
+    } catch (err) {
+      return {
+        saved: false,
+        launched: false,
+        error: err?.message || "تعذر حفظ أو تشغيل ملف التثبيت.",
+      };
+    }
+  }
+);
+
 // 4e. Relaunch Desktop App cleanly after OTA install or factory restore
 ipcMain.handle("relaunch-app", async () => {
   try {

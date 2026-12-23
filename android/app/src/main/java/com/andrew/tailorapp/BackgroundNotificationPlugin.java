@@ -16,6 +16,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -64,12 +65,17 @@ import com.getcapacitor.annotation.PermissionCallback;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
@@ -3792,6 +3798,316 @@ public class BackgroundNotificationPlugin extends Plugin {
                     .put("token", "")
                     .put("needsRecovery", false)
                     .put("error", t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getInstalledAppVersion(PluginCall call) {
+        try {
+            Context context = getContext().getApplicationContext();
+            PackageManager pm = context.getPackageManager();
+            PackageInfo pInfo = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? pm.getPackageInfo(context.getPackageName(), PackageManager.PackageInfoFlags.of(0))
+                : pm.getPackageInfo(context.getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? pInfo.getLongVersionCode()
+                : pInfo.versionCode;
+            boolean canRequestPackageInstalls = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                || pm.canRequestPackageInstalls();
+            call.resolve(new JSObject()
+                .put("versionName", pInfo.versionName != null ? pInfo.versionName : "")
+                .put("versionCode", versionCode)
+                .put("packageName", context.getPackageName())
+                .put("canRequestPackageInstalls", canRequestPackageInstalls));
+        } catch (Exception e) {
+            call.resolve(new JSObject()
+                .put("versionName", "")
+                .put("versionCode", 0)
+                .put("canRequestPackageInstalls", false)
+                .put("error", e.getMessage() != null ? e.getMessage() : "unknown"));
+        }
+    }
+
+    private File ensureApkInsideProviderDir(Context context, File sourceFile, String preferredName) throws IOException {
+        File apkDir = new File(context.getCacheDir(), "apk_updates");
+        if (!apkDir.exists()) {
+            apkDir.mkdirs();
+        }
+        String cacheRoot = context.getCacheDir().getCanonicalPath();
+        String filesRoot = context.getFilesDir().getCanonicalPath();
+        String srcCanon = sourceFile.getCanonicalPath();
+        if (srcCanon.startsWith(cacheRoot) || srcCanon.startsWith(filesRoot)) {
+            return sourceFile;
+        }
+        String safeName = (preferredName != null && !preferredName.trim().isEmpty())
+            ? preferredName.replaceAll("[\\\\/:*?\"<>|]", "_")
+            : "Andrew-Tailor-Update.apk";
+        if (!safeName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            safeName = safeName + ".apk";
+        }
+        File destFile = new File(apkDir, safeName);
+        try (InputStream in = new BufferedInputStream(new FileInputStream(sourceFile));
+             OutputStream out = new FileOutputStream(destFile)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+        }
+        return destFile;
+    }
+
+    private JSObject launchAndroidApkInstaller(Context context, File rawApkFile, String preferredName) {
+        try {
+            if (rawApkFile == null || !rawApkFile.exists() || rawApkFile.length() < 1024) {
+                return new JSObject()
+                    .put("launched", false)
+                    .put("needsPermission", false)
+                    .put("error", "ملف التثبيت APK غير موجود أو غير مكتمل.");
+            }
+            File providerFile = ensureApkInsideProviderDir(context, rawApkFile, preferredName);
+            PackageManager pm = context.getPackageManager();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
+                Intent settingsIntent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + context.getPackageName())
+                );
+                settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (getActivity() != null) {
+                    getActivity().startActivity(settingsIntent);
+                } else {
+                    context.startActivity(settingsIntent);
+                }
+                return new JSObject()
+                    .put("launched", false)
+                    .put("needsPermission", true)
+                    .put("apkPath", providerFile.getAbsolutePath())
+                    .put("message", "يرجى تفعيل «السماح بتثبيت التطبيقات من هذا المصدر» ثم الضغط على تثبيت مرة أخرى.");
+            }
+
+            Uri contentUri = FileProvider.getUriForFile(
+                context,
+                context.getPackageName() + ".fileprovider",
+                providerFile
+            );
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+            installIntent.putExtra(Intent.EXTRA_RETURN_RESULT, false);
+            if (getActivity() != null) {
+                getActivity().startActivity(installIntent);
+            } else {
+                context.startActivity(installIntent);
+            }
+            return new JSObject()
+                .put("launched", true)
+                .put("needsPermission", false)
+                .put("apkPath", providerFile.getAbsolutePath())
+                .put("sizeBytes", providerFile.length());
+        } catch (Exception e) {
+            return new JSObject()
+                .put("launched", false)
+                .put("needsPermission", false)
+                .put("error", e.getMessage() != null ? e.getMessage() : "تعذر فتح مثبّت نظام أندرويد.");
+        }
+    }
+
+    @PluginMethod
+    public void installApkFile(PluginCall call) {
+        final Context context = getContext().getApplicationContext();
+        final String rawUri = call.getString("fileUri", "");
+        final String rawPath = call.getString("filePath", "");
+        final String preferredName = call.getString("fileName", "Andrew-Tailor-Update.apk");
+
+        ioExecutor.execute(() -> {
+            try {
+                String resolvedPath = "";
+                if (rawUri != null && !rawUri.trim().isEmpty()) {
+                    Uri parsed = Uri.parse(rawUri.trim());
+                    resolvedPath = "file".equalsIgnoreCase(parsed.getScheme()) && parsed.getPath() != null
+                        ? parsed.getPath()
+                        : rawUri.trim();
+                } else if (rawPath != null && !rawPath.trim().isEmpty()) {
+                    resolvedPath = rawPath.trim();
+                }
+
+                if (resolvedPath == null || resolvedPath.isEmpty()) {
+                    call.resolve(new JSObject()
+                        .put("launched", false)
+                        .put("needsPermission", false)
+                        .put("error", "مسار ملف APK غير محدد."));
+                    return;
+                }
+
+                File targetFile = new File(resolvedPath);
+                JSObject result = launchAndroidApkInstaller(context, targetFile, preferredName);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.resolve(new JSObject()
+                    .put("launched", false)
+                    .put("needsPermission", false)
+                    .put("error", e.getMessage() != null ? e.getMessage() : "تعذر تجهيز ملف APK للتثبيت."));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadAndInstallApk(PluginCall call) {
+        final Context context = getContext().getApplicationContext();
+        final String downloadUrl = call.getString("url", "");
+        final String token = call.getString("token", "");
+        final String acceptHeader = call.getString("accept", "application/octet-stream");
+        final String reqFileName = call.getString("fileName", "Andrew-Tailor-Update.apk");
+
+        if (downloadUrl == null || downloadUrl.trim().isEmpty()) {
+            call.resolve(new JSObject()
+                .put("launched", false)
+                .put("error", "رابط تنزيل APK غير متوفر."));
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            File outFile = null;
+            try {
+                File apkDir = new File(context.getCacheDir(), "apk_updates");
+                if (!apkDir.exists()) {
+                    apkDir.mkdirs();
+                }
+                File[] oldFiles = apkDir.listFiles();
+                if (oldFiles != null) {
+                    long cutoff = System.currentTimeMillis() - 3600_000L;
+                    for (File f : oldFiles) {
+                        if (f != null && f.lastModified() < cutoff) {
+                            try { f.delete(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+
+                String safeName = (reqFileName != null && !reqFileName.trim().isEmpty())
+                    ? reqFileName.replaceAll("[\\\\/:*?\"<>|]", "_")
+                    : "Andrew-Tailor-Update.apk";
+                if (!safeName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                    safeName = safeName + ".apk";
+                }
+                outFile = new File(apkDir, safeName);
+                File tempFile = new File(apkDir, safeName + ".part");
+                if (tempFile.exists()) {
+                    try { tempFile.delete(); } catch (Exception ignored) {}
+                }
+
+                String currentUrl = downloadUrl.trim();
+                boolean includeAuth = token != null && !token.trim().isEmpty();
+                int redirects = 0;
+
+                while (redirects <= 6) {
+                    URL parsedUrl = new URL(currentUrl);
+                    conn = (HttpURLConnection) parsedUrl.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(120000);
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("User-Agent", "Andrew-Tailor-App");
+                    if (acceptHeader != null && !acceptHeader.trim().isEmpty()) {
+                        conn.setRequestProperty("Accept", acceptHeader.trim());
+                    }
+                    if (includeAuth) {
+                        conn.setRequestProperty("Authorization", "Bearer " + token.trim());
+                    }
+
+                    int status = conn.getResponseCode();
+                    if (status >= 300 && status < 400) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (loc == null || loc.trim().isEmpty()) {
+                            call.resolve(new JSObject()
+                                .put("launched", false)
+                                .put("error", "إعادة توجيه فارغة من خادم التنزيل."));
+                            return;
+                        }
+                        URL nextUrl = new URL(parsedUrl, loc.trim());
+                        if (!parsedUrl.getHost().equalsIgnoreCase(nextUrl.getHost())) {
+                            includeAuth = false;
+                        }
+                        currentUrl = nextUrl.toString();
+                        redirects++;
+                        continue;
+                    }
+
+                    if (status < 200 || status >= 300) {
+                        call.resolve(new JSObject()
+                            .put("launched", false)
+                            .put("httpStatus", status)
+                            .put("error", "فشل تنزيل ملف APK (HTTP " + status + ")."));
+                        return;
+                    }
+
+                    String ct = conn.getContentType() != null ? conn.getContentType().toLowerCase(Locale.ROOT) : "";
+                    if (ct.contains("text/html")) {
+                        call.resolve(new JSObject()
+                            .put("launched", false)
+                            .put("error", "أعاد الخادم صفحة HTML بدلاً من ملف APK."));
+                        return;
+                    }
+
+                    long written = 0L;
+                    try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                         FileOutputStream fos = new FileOutputStream(tempFile)) {
+                        byte[] buf = new byte[32768];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            fos.write(buf, 0, n);
+                            written += n;
+                        }
+                        fos.flush();
+                    }
+
+                    if (written < 10240L) {
+                        try { tempFile.delete(); } catch (Exception ignored) {}
+                        call.resolve(new JSObject()
+                            .put("launched", false)
+                            .put("error", "حجم ملف APK المنزل صغير جداً أو غير مكتمل."));
+                        return;
+                    }
+
+                    if (outFile.exists()) {
+                        try { outFile.delete(); } catch (Exception ignored) {}
+                    }
+                    if (!tempFile.renameTo(outFile)) {
+                        try (InputStream inCopy = new BufferedInputStream(new FileInputStream(tempFile));
+                             OutputStream outCopy = new FileOutputStream(outFile)) {
+                            byte[] buf = new byte[32768];
+                            int n;
+                            while ((n = inCopy.read(buf)) != -1) {
+                                outCopy.write(buf, 0, n);
+                            }
+                            outCopy.flush();
+                        }
+                        try { tempFile.delete(); } catch (Exception ignored) {}
+                    }
+
+                    JSObject launchRes = launchAndroidApkInstaller(context, outFile, safeName);
+                    launchRes.put("fileName", safeName);
+                    launchRes.put("sizeBytes", outFile.length());
+                    call.resolve(launchRes);
+                    return;
+                }
+
+                call.resolve(new JSObject()
+                    .put("launched", false)
+                    .put("error", "تجاوز عدد التحويلات المسموح أثناء تنزيل ملف APK."));
+            } catch (Exception e) {
+                call.resolve(new JSObject()
+                    .put("launched", false)
+                    .put("error", e.getMessage() != null ? e.getMessage() : "تعذر تنزيل أو تثبيت ملف APK."));
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
             }
         });
     }
