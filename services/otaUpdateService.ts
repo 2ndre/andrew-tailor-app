@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.6";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.5";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -181,6 +181,15 @@ export interface CloudBuildStepInfo {
   number: number;
 }
 
+export interface CloudBuildRunJobSummary {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  failedStepName: string | null;
+  platformKind: "android" | "windows" | "ios" | "publish" | "other";
+}
+
 export interface CloudBuildRunInfo {
   id: number;
   name: string;
@@ -191,6 +200,7 @@ export interface CloudBuildRunInfo {
   updatedAt: string;
   htmlUrl: string;
   steps?: CloudBuildStepInfo[];
+  jobs?: CloudBuildRunJobSummary[];
 }
 
 export interface CloudBuildArtifactInfo {
@@ -2588,30 +2598,66 @@ async function fetchCloudBuildStatusDirect(
     );
   }
 
+  const classifyJobPlatformKind = (
+    name: string
+  ): "android" | "windows" | "ios" | "publish" | "other" => {
+    const lower = name.toLowerCase();
+    if (lower.includes("publish") || lower.includes("release")) return "publish";
+    if (lower.includes("android") || lower.includes("apk")) return "android";
+    if (lower.includes("windows") || lower.includes("exe")) return "windows";
+    if (lower.includes("ios") || lower.includes("ipa")) return "ios";
+    return "other";
+  };
+
   const rawRuns = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data!.workflow_runs : [];
   let activeJobFetches = 0;
+  let buildAllJobFetches = 0;
   const runs: CloudBuildRunInfo[] = await Promise.all(
     rawRuns.slice(0, 10).map(async (run: any) => {
       let steps: CloudBuildStepInfo[] | undefined = undefined;
+      let jobs: CloudBuildRunJobSummary[] | undefined = undefined;
+      const wfHint = `${run.path || ""} ${run.name || run.display_title || ""}`.toLowerCase();
+      const isBuildAllRun = wfHint.includes("build-all");
       const isRunActive =
         run.status === "in_progress" || run.status === "queued" || run.status === "waiting";
-      if (isRunActive && activeJobFetches < 3) {
-        activeJobFetches++;
-        const jobsRes = await githubDirectJsonRequest<{ jobs?: Array<{ steps?: any[] }> }>(
+      const shouldFetchJobs =
+        (isRunActive && activeJobFetches < 3) ||
+        (isBuildAllRun && !isRunActive && buildAllJobFetches < 2);
+      if (shouldFetchJobs) {
+        if (isRunActive) activeJobFetches++;
+        else buildAllJobFetches++;
+        const jobsRes = await githubDirectJsonRequest<{ jobs?: Array<any> }>(
           `https://api.github.com/repos/${cleanSlug}/actions/runs/${Number(run.id)}/jobs`,
           headers,
           12000
         ).catch(() => null);
         const firstJobs = Array.isArray(jobsRes?.data?.jobs) ? jobsRes!.data!.jobs : [];
         if (firstJobs.length > 0) {
-          steps = firstJobs.flatMap((j) =>
-            (Array.isArray(j.steps) ? j.steps : []).map((s: any) => ({
-              name: String(s.name || ""),
-              status: String(s.status || ""),
-              conclusion: s.conclusion ? String(s.conclusion) : null,
-              number: Number(s.number || 0),
-            }))
-          );
+          jobs = firstJobs.map((j: any) => {
+            const jSteps = Array.isArray(j.steps) ? j.steps : [];
+            const failedStep = jSteps.find(
+              (s: any) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
+            );
+            const jName = String(j.name || "Job");
+            return {
+              id: Number(j.id),
+              name: jName,
+              status: String(j.status || ""),
+              conclusion: j.conclusion ? String(j.conclusion) : null,
+              failedStepName: failedStep ? String(failedStep.name || "") : null,
+              platformKind: classifyJobPlatformKind(jName),
+            };
+          });
+          if (isRunActive) {
+            steps = firstJobs.flatMap((j: any) =>
+              (Array.isArray(j.steps) ? j.steps : []).map((s: any) => ({
+                name: String(s.name || ""),
+                status: String(s.status || ""),
+                conclusion: s.conclusion ? String(s.conclusion) : null,
+                number: Number(s.number || 0),
+              }))
+            );
+          }
         }
       }
       return {
@@ -2624,6 +2670,7 @@ async function fetchCloudBuildStatusDirect(
         updatedAt: String(run.updated_at || ""),
         htmlUrl: String(run.html_url || actionsUrl),
         steps,
+        jobs,
       };
     })
   );
@@ -3066,10 +3113,12 @@ export async function fetchCloudBuildRunDiagnostics(options: {
   token?: string;
   repoSlug: string;
   runId: number;
+  jobId?: number;
 }): Promise<CloudBuildRunDiagnostics> {
   const cleanToken = options.token?.trim() || "";
   const cleanSlug = options.repoSlug.trim();
   const runId = Number(options.runId);
+  const jobId = options.jobId ? Number(options.jobId) : undefined;
 
   try {
     const res = await fetchApiWithFallback("/api/cloud-build/run-logs", {
@@ -3079,6 +3128,7 @@ export async function fetchCloudBuildRunDiagnostics(options: {
         token: cleanToken,
         repoSlug: cleanSlug,
         runId,
+        ...(jobId ? { jobId } : {}),
       }),
     });
     const data = await res.json().catch(() => null);
@@ -3135,7 +3185,9 @@ export async function fetchCloudBuildRunDiagnostics(options: {
       })
     : [];
 
+  const requestedJob = jobId ? jobs.find((j) => j.id === jobId) : null;
   const failedJob =
+    requestedJob ||
     jobs.find((j) => j.conclusion && j.conclusion !== "success" && j.conclusion !== "skipped") ||
     jobs[0] ||
     null;

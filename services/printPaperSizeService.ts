@@ -869,7 +869,7 @@ export const getPaperAdaptiveStyles = (
       color: #000000 !important;
       line-height: 1.3 !important;
       letter-spacing: normal !important;
-      word-spacing: normal !important;
+      word-spacing: 0.18em !important;
       white-space: pre-wrap !important;
       max-height: none !important;
       overflow: visible !important;
@@ -895,7 +895,7 @@ export const getPaperAdaptiveStyles = (
       color: #000000 !important;
       line-height: 1.28 !important;
       letter-spacing: normal !important;
-      word-spacing: normal !important;
+      word-spacing: 0.18em !important;
       white-space: pre-wrap !important;
       overflow: visible !important;
       text-overflow: clip !important;

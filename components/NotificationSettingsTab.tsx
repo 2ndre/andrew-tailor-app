@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   Bell,
   Calendar,
-  Check,
   CheckCircle2,
   Clock,
   History,
@@ -88,96 +87,6 @@ const SwitchToggle: React.FC<{
   </button>
 );
 
-const LockScreenMockup: React.FC<{ active: boolean }> = ({ active }) => (
-  <svg viewBox="0 0 64 112" className="w-16 h-28 mx-auto drop-shadow-sm" aria-hidden="true">
-    <rect
-      x="6"
-      y="4"
-      width="52"
-      height="104"
-      rx="10"
-      fill={active ? "#F59E0B" : "#64748B"}
-      fillOpacity={active ? "0.88" : "0.35"}
-      stroke={active ? "#FCD34D" : "#475569"}
-      strokeWidth="2.5"
-    />
-    <rect x="24" y="8" width="16" height="3" rx="1.5" fill="#0F172A" fillOpacity="0.45" />
-    <text
-      x="32"
-      y="28"
-      textAnchor="middle"
-      fill="#0F172A"
-      fillOpacity={active ? "0.85" : "0.4"}
-      fontSize="11"
-      fontWeight="700"
-      fontFamily="sans-serif"
-    >
-      19:30
-    </text>
-    <rect x="12" y="38" width="40" height="10" rx="3" fill="#0F172A" fillOpacity={active ? "0.48" : "0.22"} />
-    <rect x="12" y="52" width="40" height="10" rx="3" fill="#0F172A" fillOpacity={active ? "0.48" : "0.22"} />
-    <rect x="12" y="66" width="40" height="10" rx="3" fill="#0F172A" fillOpacity={active ? "0.32" : "0.14"} />
-  </svg>
-);
-
-const BannerMockup: React.FC<{ active: boolean }> = ({ active }) => (
-  <svg viewBox="0 0 64 112" className="w-16 h-28 mx-auto drop-shadow-sm" aria-hidden="true">
-    <rect
-      x="6"
-      y="4"
-      width="52"
-      height="104"
-      rx="10"
-      fill={active ? "#F59E0B" : "#64748B"}
-      fillOpacity={active ? "0.88" : "0.35"}
-      stroke={active ? "#FCD34D" : "#475569"}
-      strokeWidth="2.5"
-    />
-    <rect x="24" y="8" width="16" height="3" rx="1.5" fill="#0F172A" fillOpacity="0.45" />
-    <rect
-      x="10"
-      y="16"
-      width="44"
-      height="14"
-      rx="4"
-      fill={active ? "#FEF3C7" : "#94A3B8"}
-      fillOpacity={active ? "0.96" : "0.5"}
-    />
-    <rect x="15" y="21" width="24" height="4" rx="2" fill="#0F172A" fillOpacity="0.45" />
-    <circle cx="17" cy="94" r="3.5" fill="#FEF3C7" fillOpacity="0.78" />
-    <circle cx="27" cy="94" r="3.5" fill="#FEF3C7" fillOpacity="0.78" />
-    <circle cx="37" cy="94" r="3.5" fill="#FEF3C7" fillOpacity="0.78" />
-    <circle cx="47" cy="94" r="3.5" fill="#FEF3C7" fillOpacity="0.78" />
-  </svg>
-);
-
-const BadgesMockup: React.FC<{ active: boolean }> = ({ active }) => (
-  <svg viewBox="0 0 64 112" className="w-16 h-28 mx-auto drop-shadow-sm" aria-hidden="true">
-    <rect
-      x="6"
-      y="4"
-      width="52"
-      height="104"
-      rx="10"
-      fill={active ? "#F59E0B" : "#64748B"}
-      fillOpacity={active ? "0.88" : "0.35"}
-      stroke={active ? "#FCD34D" : "#475569"}
-      strokeWidth="2.5"
-    />
-    <rect x="24" y="8" width="16" height="3" rx="1.5" fill="#0F172A" fillOpacity="0.45" />
-    <circle cx="17" cy="94" r="4" fill="#FEF3C7" fillOpacity="0.82" />
-    <circle cx="27" cy="94" r="4" fill="#FEF3C7" fillOpacity="0.82" />
-    <circle cx="37" cy="94" r="4" fill="#FEF3C7" fillOpacity="0.82" />
-    <circle cx="47" cy="94" r="4" fill="#FEF3C7" fillOpacity="0.82" />
-    {active && (
-      <>
-        <circle cx="20.5" cy="90.5" r="2.2" fill="#EF4444" />
-        <circle cx="40.5" cy="90.5" r="2.2" fill="#0F172A" />
-      </>
-    )}
-  </svg>
-);
-
 const formatHourLabel = (h: number, m = 0) => {
   let period = "صباحاً";
   let displayHour = h;
@@ -227,11 +136,7 @@ const NotificationSettingsTab: React.FC<NotificationSettingsTabProps> = ({
 
   const masterEnabled = formData.enableNotifications !== false;
   const silentMode = Boolean(formData.notificationSilentMode);
-  const showLockScreen = formData.notificationShowLockScreen !== false;
-  const showBanner = formData.notificationShowBanner !== false;
-  const showBadges = formData.notificationShowBadges !== false;
   const hideLockDetails = Boolean(formData.notificationHideLockDetails);
-  const bubblesEnabled = Boolean(formData.notificationBubbles);
   const ringEnabled =
     formData.notificationRingSound !== false && formData.enableNotificationSounds !== false;
   const vibrateEnabled = formData.notificationVibrate !== false;
@@ -356,107 +261,25 @@ const NotificationSettingsTab: React.FC<NotificationSettingsTabProps> = ({
           />
         </div>
 
-        {/* 3. Visual 3-Column Display Placement Card */}
-        <div className="bg-white dark:bg-slate-900/90 rounded-3xl border border-slate-200 dark:border-slate-800 px-4 py-5 shadow-sm">
-          <div className="grid grid-cols-3 gap-2 sm:gap-4 text-center">
-            {[
-              {
-                key: "lock" as const,
-                label: "شاشة التأمين",
-                active: showLockScreen,
-                mockup: <LockScreenMockup active={showLockScreen && masterEnabled} />,
-                toggle: () => commitPatch({ notificationShowLockScreen: !showLockScreen }),
-              },
-              {
-                key: "banner" as const,
-                label: "شعار",
-                active: showBanner,
-                mockup: <BannerMockup active={showBanner && masterEnabled} />,
-                toggle: () => commitPatch({ notificationShowBanner: !showBanner }),
-              },
-              {
-                key: "badge" as const,
-                label: "شارات أيقونات التطبيقات",
-                active: showBadges,
-                mockup: <BadgesMockup active={showBadges && masterEnabled} />,
-                toggle: () => commitPatch({ notificationShowBadges: !showBadges }),
-              },
-            ].map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                disabled={!masterEnabled}
-                onClick={() => {
-                  playClick();
-                  hapticImpactLight();
-                  item.toggle();
-                }}
-                className="flex flex-col items-center gap-2.5 group focus:outline-none disabled:cursor-not-allowed"
-              >
-                <div className="transition-transform group-active:scale-95">{item.mockup}</div>
-                <span
-                  className={`text-xs font-bold leading-snug min-h-[2rem] flex items-center justify-center ${
-                    item.active && masterEnabled
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-slate-500 dark:text-slate-400"
-                  }`}
-                >
-                  {item.label}
-                </span>
-                <span
-                  className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${
-                    item.active && masterEnabled
-                      ? "bg-amber-500 border-amber-500 text-slate-950"
-                      : "bg-transparent border-slate-400 dark:border-slate-500"
-                  }`}
-                >
-                  {item.active && masterEnabled && <Check size={13} strokeWidth={3} />}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 4. Privacy & Floating Bubbles Card */}
-        <div className="bg-white dark:bg-slate-900/90 rounded-3xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 shadow-sm overflow-hidden">
+        {/* 3. Notification Privacy Card */}
+        <div className="bg-white dark:bg-slate-900/90 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
           <div className="px-5 py-4 flex items-center justify-between gap-4">
             <div className="text-right">
               <div className="font-bold text-sm text-slate-900 dark:text-white">
-                إخفاء تفاصيل الإشعار على شاشة التأمين
+                إخفاء تفاصيل الإشعارات
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                إظهار تنبيه عام بدون عرض اسم العميل أو المبلغ قبل فتح القفل
+                إظهار تنبيه عام بدون عرض اسم العميل أو المبلغ داخل نص الإشعار
               </div>
             </div>
             <SwitchToggle
-              label="إخفاء تفاصيل الإشعار على شاشة التأمين"
+              label="إخفاء تفاصيل الإشعارات"
               checked={hideLockDetails}
               disabled={!masterEnabled}
               onChange={() => {
                 playClick();
                 hapticImpactLight();
                 commitPatch({ notificationHideLockDetails: !hideLockDetails });
-              }}
-            />
-          </div>
-
-          <div className="px-5 py-4 flex items-center justify-between gap-4">
-            <div className="text-right">
-              <div className="font-bold text-sm text-slate-900 dark:text-white">
-                فقاعات
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                السماح للتطبيق بعرض التنبيهات والمهام السريعة في شكل أيقونات عائمة فوق التطبيقات الأخرى.
-              </div>
-            </div>
-            <SwitchToggle
-              label="فقاعات"
-              checked={bubblesEnabled}
-              disabled={!masterEnabled}
-              onChange={() => {
-                playClick();
-                hapticImpactLight();
-                commitPatch({ notificationBubbles: !bubblesEnabled });
               }}
             />
           </div>
@@ -509,14 +332,14 @@ const NotificationSettingsTab: React.FC<NotificationSettingsTabProps> = ({
           <div className="px-5 py-4 flex items-center justify-between gap-4">
             <div className="text-right">
               <div className="font-bold text-sm text-slate-900 dark:text-white">
-                السماح في وضع عدم الإزعاج
+                تجاوز ساعات الهدوء الليلية
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                السماح بالإشعارات حتى عند تشغيل وضع عدم الإزعاج أو ساعات الهدوء.
+                السماح بالصوت والاهتزاز للإشعارات حتى أثناء ساعات الهدوء المجدولة.
               </div>
             </div>
             <SwitchToggle
-              label="السماح في وضع عدم الإزعاج"
+              label="تجاوز ساعات الهدوء الليلية"
               checked={allowDnd}
               disabled={!masterEnabled}
               onChange={() => {

@@ -31,7 +31,6 @@ import {
   ArrowRight,
   Phone,
   PackagePlus,
-  PackageMinus,
   PauseCircle,
   PlayCircle,
   CheckCircle2,
@@ -46,7 +45,6 @@ import {
   Filter,
   EyeOff,
   Eye,
-  PackagePlus as PackagePlusIcon,
   Calculator,
   Truck,
   Percent,
@@ -335,7 +333,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
   initialShowReturn = false,
   onSaveInventory,
   sales,
-  onSaveSales,
   isRestrictedView,
   onTransaction,
   initialSearchTerm,
@@ -396,7 +393,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
   const [selectedSaleForDetail, setSelectedSaleForDetail] =
     useState<SalesRecord | null>(null);
   const [stockFilter, setStockFilter] = useState<
-    "ALL" | "FAV" | "LOW" | "OUT" | "REORDER" | "BELOW_COST" | "DISABLED"
+    "ALL" | "FAV" | "OUT" | "BELOW_COST" | "DISABLED"
   >("ALL");
   const [inventorySort, setInventorySort] = useState<
     "default" | "low_first" | "high_value" | "alpha"
@@ -610,65 +607,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     });
     return counts;
   }, [sales]);
-
-  // Real 30-day sales velocity & reorder prediction per inventory item
-  const reorderAnalysisMap = useMemo(() => {
-    const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const sold30dMap = new Map<string, number>();
-    sales.forEach((s) => {
-      if (s.isDeleted || s.isReturn) return;
-      const saleTs = new Date(s.date).getTime();
-      if (!isNaN(saleTs) && saleTs >= thirtyDaysAgoMs) {
-        s.items.forEach((it) => {
-          sold30dMap.set(
-            it.itemId,
-            (sold30dMap.get(it.itemId) || 0) + (it.quantity || 1),
-          );
-        });
-      }
-    });
-
-    const reorderDays = Math.max(1, settings.inventoryReorderDays ?? 14);
-    const map = new Map<
-      string,
-      {
-        sold30d: number;
-        dailyRate: number;
-        daysRemaining: number | null;
-        needsReorder: boolean;
-        suggestedOrderQty: number;
-      }
-    >();
-
-    inventory.forEach((item) => {
-      if (item.isDeleted || item.isDisabled || item.isService) return;
-      const available = item.instances.filter(
-        (ins) => ins.status === "available",
-      ).length;
-      const sold30d = sold30dMap.get(item.id) || 0;
-      const dailyRate = sold30d / 30;
-      const daysRemaining =
-        dailyRate > 0 ? Math.floor(available / dailyRate) : null;
-      const minLvl = item.minStockLevel ?? settings.defaultMinStockLevel ?? 3;
-      const needsReorder =
-        (daysRemaining !== null && daysRemaining <= reorderDays) ||
-        available <= minLvl;
-      const suggestedOrderQty =
-        dailyRate > 0
-          ? Math.max(1, Math.ceil(dailyRate * Math.max(reorderDays, 14) - available))
-          : Math.max(1, minLvl * 2 - available);
-
-      map.set(item.id, {
-        sold30d,
-        dailyRate,
-        daysRemaining,
-        needsReorder,
-        suggestedOrderQty,
-      });
-    });
-
-    return map;
-  }, [inventory, sales, settings.inventoryReorderDays, settings.defaultMinStockLevel]);
 
   // Derived state for suppliers list
   const uniqueSuppliers = useMemo(() => {
@@ -1008,8 +946,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     showDialog({
       title: !item.isDisabled ? "تم إيقاف الصنف" : "تم تفعيل الصنف",
       message: !item.isDisabled
-        ? "لن يظهر الصنف في الكاشير ولن ترسل له إشعارات نواقص."
-        : "سيعود الصنف للظهور في الكاشير وإرسال التنبيهات.",
+        ? "لن يظهر الصنف في الكاشير."
+        : "سيعود الصنف للظهور في الكاشير.",
       variant: "info",
     });
   };
@@ -1333,7 +1271,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     };
 
     const updatedInventory = [...inventory];
-    let hasLowStock = false;
 
     cart.forEach((c) => {
       if (!c.item.isService && !c.item.id.startsWith("ext-")) {
@@ -1362,38 +1299,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
             return inst;
           });
 
-          // Create dummy negative instances if sold more than available and not prevented
-          if (
-            !settings.preventNegativeStock &&
-            c.qty > instancesToSell.length
-          ) {
-            const extraNeeded = c.qty - instancesToSell.length;
-            const maxSerial =
-              item.instances.length > 0
-                ? Math.max(...item.instances.map((i) => i.serial))
-                : 0;
-            for (let x = 1; x <= extraNeeded; x++) {
-              newInstances.push({
-                barcode: `${item.baseBarcodePrefix}-dummy-${maxSerial + x}`,
-                serial: maxSerial + x,
-                status: "sold",
-                addedDate: now,
-                soldDate: now,
-                soldToOrderId: sale.id,
-              } as any);
-            }
-          }
-
-          const remainingActive = newInstances.filter(
-            (i) => i.status === "available",
-          ).length;
-          if (
-            settings.lowStockAlerts !== false &&
-            remainingActive <= (item.minStockLevel || settings.lowStockThreshold || 5)
-          ) {
-            hasLowStock = true;
-          }
-
           const newMovements = [
             ...(item.movements || []),
             {
@@ -1421,15 +1326,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     setShowCustomerSuggestions(false);
     setEditingCartPriceIdx(null);
     setShowPaymentModal(false);
-
-    if (hasLowStock) {
-      showDialog({
-        title: "تنبيه نواقص المخزون",
-        message:
-          "بعض الأصناف المباعة وصلت إلى حد التنبيه أو نفدت. يرجى مراجعة المخزن.",
-        variant: "info",
-      });
-    }
 
     if (settings.posAutoPrint) {
       handlePrintInvoice(sale);
@@ -1876,10 +1772,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       baseBarcodePrefix: resolvedPrefix,
       purchasePrice: editingItem.purchasePrice || 0,
       sellingPrice: editingItem.sellingPrice,
-      minStockLevel:
-        editingItem.minStockLevel !== undefined
-          ? editingItem.minStockLevel
-          : settings.defaultMinStockLevel ?? 3,
+      minStockLevel: editingItem.minStockLevel ?? 0,
       supplier: (editingItem.supplier || "").trim(),
       instances: editingItem.instances || [],
       isService: editingItem.isService,
@@ -2629,12 +2522,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
         (ins) => ins.status === "available",
       ).length;
       if (stockFilter === "FAV") return !!i.isFavorite;
-      if (stockFilter === "LOW")
-        return !i.isService && available <= i.minStockLevel && !i.isDisabled;
       if (stockFilter === "OUT")
         return !i.isService && available <= 0 && !i.isDisabled;
-      if (stockFilter === "REORDER")
-        return Boolean(reorderAnalysisMap.get(i.id)?.needsReorder);
       if (stockFilter === "BELOW_COST")
         return !i.isDisabled && (i.purchasePrice || 0) > 0 && i.sellingPrice < i.purchasePrice;
       if (stockFilter === "DISABLED") return !!i.isDisabled;
@@ -2672,7 +2561,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       return [...list].sort((a, b) => a.name.localeCompare(b.name, "ar"));
     }
     return list;
-  }, [inventory, search, categoryFilter, supplierFilter, stockFilter, inventorySort, reorderAnalysisMap]);
+  }, [inventory, search, categoryFilter, supplierFilter, stockFilter, inventorySort]);
 
   const posAvailableInventory = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -2837,12 +2726,11 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     };
   }, [filteredSales]);
 
-  // Accurate inventory financial & alert KPIs (available stock only!)
+  // Accurate inventory financial KPIs (available stock only!)
   const inventoryStats = useMemo(() => {
     let costValue = 0;
     let retailValue = 0;
     let totalUnits = 0;
-    let lowStockCount = 0;
     let outOfStockCount = 0;
     let activeCount = 0;
 
@@ -2856,15 +2744,9 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       costValue += (item.purchasePrice || 0) * available;
       retailValue += (item.sellingPrice || 0) * available;
       totalUnits += available;
-      if (!item.isDisabled) {
-        if (available <= 0) outOfStockCount++;
-        if (available <= item.minStockLevel) lowStockCount++;
+      if (!item.isDisabled && available <= 0) {
+        outOfStockCount++;
       }
-    });
-
-    let reorderCount = 0;
-    reorderAnalysisMap.forEach((v) => {
-      if (v.needsReorder) reorderCount++;
     });
 
     return {
@@ -2873,14 +2755,9 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       retailValue,
       expectedProfit: retailValue - costValue,
       totalUnits,
-      lowStockCount,
       outOfStockCount,
-      reorderCount,
     };
-  }, [inventory, reorderAnalysisMap]);
-
-  const totalInventoryValue = inventoryStats.costValue;
-  const lowStockItems = inventoryStats.lowStockCount;
+  }, [inventory]);
 
   const stocktakingStats = useMemo(() => {
     const trackableItems = inventory.filter(
@@ -3132,9 +3009,9 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                   </div>
                   <div className="bg-red-50/70 dark:bg-red-950/20 border border-red-200/70 dark:border-red-900/40 rounded-xl px-3 py-2 flex items-center justify-between">
                     <div>
-                      <div className="text-[10px] font-bold text-red-600 dark:text-red-400">نواقص / إعادة طلب</div>
+                      <div className="text-[10px] font-bold text-red-600 dark:text-red-400">نفد من المخزون</div>
                       <div className="text-sm font-black text-red-600 dark:text-red-300">
-                        {inventoryStats.lowStockCount} <span className="text-xs font-bold opacity-75">({inventoryStats.outOfStockCount} نفد)</span>
+                        {inventoryStats.outOfStockCount}
                       </div>
                     </div>
                     <AlertCircle size={18} className="text-red-500 opacity-80" />
@@ -3241,7 +3118,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                           baseBarcodePrefix: "",
                           purchasePrice: 0,
                           sellingPrice: 0,
-                          minStockLevel: settings.defaultMinStockLevel ?? 3,
+                          minStockLevel: 0,
                           supplier: "",
                           instances: [],
                           isService: false,
@@ -3345,27 +3222,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                     onClick={() => {
                       playClick();
                       hapticImpactLight();
-                      setStockFilter("REORDER");
-                    }}
-                    className={`shrink-0 px-4 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all border flex items-center gap-1 ${stockFilter === "REORDER" ? "bg-orange-500 text-white border-orange-600 shadow-md" : "bg-white dark:bg-slate-800 text-orange-600 border-orange-100 dark:border-orange-900/30"}`}
-                  >
-                    <AlertTriangle size={12} />
-                    إعادة طلب ({inventoryStats.reorderCount})
-                  </button>
-                  <button
-                    onClick={() => {
-                      playClick();
-                      hapticImpactLight();
-                      setStockFilter("LOW");
-                    }}
-                    className={`shrink-0 px-4 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all border ${stockFilter === "LOW" ? "bg-red-500 text-white border-red-600 shadow-md" : "bg-white dark:bg-slate-800 text-red-500 border-red-100 dark:border-red-900/30"}`}
-                  >
-                    نواقص ({lowStockItems})
-                  </button>
-                  <button
-                    onClick={() => {
-                      playClick();
-                      hapticImpactLight();
                       setStockFilter("OUT");
                     }}
                     className={`shrink-0 px-4 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all border ${stockFilter === "OUT" ? "bg-slate-900 text-white border-slate-950 shadow-md" : "bg-white dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700"}`}
@@ -3453,12 +3309,11 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                       const availableCount = item.instances.filter(
                         (i) => i.status === "available",
                       ).length;
-                      const isLowStock =
+                      const isOutOfStock =
                         !item.isDisabled &&
                         !item.isService &&
-                        availableCount <= item.minStockLevel;
+                        availableCount <= 0;
 
-                      const reorderInfo = reorderAnalysisMap.get(item.id);
                       const unitProfit = (item.sellingPrice || 0) - (item.purchasePrice || 0);
                       const unitMarginPct =
                         (item.sellingPrice || 0) > 0
@@ -3482,12 +3337,12 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                               ? "border-indigo-500 ring-2 ring-indigo-500/30 shadow-md"
                               : item.isDisabled
                                 ? "opacity-60 grayscale border-slate-200 dark:border-slate-700"
-                                : isLowStock
+                                : isOutOfStock
                                   ? "border-red-200 dark:border-red-900/50 shadow-red-100/50"
                                   : "border-slate-100 dark:border-slate-800 shadow-sm hover:shadow-md"
                           }`}
                         >
-                          {isLowStock && (
+                          {isOutOfStock && (
                             <div className="absolute top-0 left-0 w-1.5 h-full bg-red-500"></div>
                           )}
                           {item.isDisabled && (
@@ -3513,13 +3368,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                 {item.isDisabled && (
                                   <span className="text-[10px] font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md flex items-center gap-1">
                                     معطل
-                                  </span>
-                                )}
-                                {reorderInfo?.needsReorder && !item.isDisabled && (
-                                  <span className="text-[10px] font-black text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-200/70 dark:border-orange-800/60 px-2 py-0.5 rounded-md tabular-nums">
-                                    {reorderInfo.daysRemaining !== null
-                                      ? `يكفي ${reorderInfo.daysRemaining} يوم • اطلب +${reorderInfo.suggestedOrderQty}`
-                                      : `حد إعادة الطلب (+${reorderInfo.suggestedOrderQty})`}
                                   </span>
                                 )}
                               </div>
@@ -3601,7 +3449,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                 الكمية {item.baseBarcodePrefix ? `• ${item.baseBarcodePrefix}` : ""}
                               </div>
                               <div
-                                className={`font-bold text-lg ${item.isDisabled ? "text-slate-400" : item.isService ? "text-blue-500" : isLowStock ? "text-red-500" : "text-slate-700 dark:text-slate-200"}`}
+                                className={`font-bold text-lg ${item.isDisabled ? "text-slate-400" : item.isService ? "text-blue-500" : isOutOfStock ? "text-red-500" : "text-slate-700 dark:text-slate-200"}`}
                               >
                                 {item.isService ? "∞" : availableCount}
                               </div>
@@ -3916,8 +3764,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                               ).length;
                           const stockCount = item.isService ? "∞" : numericStock;
                           const isBoutique = settings.posMode === "boutique";
-                          const isLow =
-                            !item.isService && numericStock <= item.minStockLevel;
+                          const isOut =
+                            !item.isService && numericStock <= 0;
 
                           return (
                             <button
@@ -3947,14 +3795,14 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                       <Package size={40} />
                                     </div>
                                   )}
-                                  <div className={`absolute top-2 left-2 backdrop-blur-md text-white text-[10px] font-bold px-2 py-1 rounded-full ${isLow ? "bg-red-600/80" : "bg-black/50"}`}>
+                                  <div className={`absolute top-2 left-2 backdrop-blur-md text-white text-[10px] font-bold px-2 py-1 rounded-full ${isOut ? "bg-red-600/80" : "bg-black/50"}`}>
                                     {stockCount}
                                   </div>
                                 </div>
                               )}
 
                               {!isBoutique && (
-                                <div className={`absolute top-0 left-0 w-1 h-full transition-colors ${isLow ? "bg-red-400" : "bg-slate-200 dark:bg-slate-700 group-hover:bg-amber-500"}`}></div>
+                                <div className={`absolute top-0 left-0 w-1 h-full transition-colors ${isOut ? "bg-red-400" : "bg-slate-200 dark:bg-slate-700 group-hover:bg-amber-500"}`}></div>
                               )}
 
                               <div className={isBoutique ? "px-3" : ""}>
@@ -3983,7 +3831,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                 </div>
                                 {!isBoutique && (
                                   <div
-                                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${isLow ? "bg-red-50 dark:bg-red-950/30 text-red-600" : "bg-slate-100 dark:bg-slate-900 text-slate-500"}`}
+                                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${isOut ? "bg-red-50 dark:bg-red-950/30 text-red-600" : "bg-slate-100 dark:bg-slate-900 text-slate-500"}`}
                                   >
                                     {stockCount} متاح
                                   </div>
@@ -4937,7 +4785,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                             {editingItem.id ? (
                               <div className="bg-amber-50 dark:bg-amber-900/10 p-3 rounded-xl border border-amber-100 dark:border-amber-900/30">
                                 <label className="text-xs font-bold text-amber-700 dark:text-amber-400 mb-1.5 flex items-center gap-1.5">
-                                  <PackagePlusIcon size={14} /> إضافة كمية جديدة
+                                  <PackagePlus size={14} /> إضافة كمية جديدة
                                 </label>
                                 <input
                                   type="number"
@@ -4971,34 +4819,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                 />
                               </div>
                             )}
-                          </div>
-                        )}
-
-                        {!editingItem.isService && (
-                          <div>
-                            <label className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5">
-                              حد التنبيه للنواقص (أقل كمية)
-                            </label>
-                            <input
-                              type="number"
-                              min="0"
-                              value={
-                                editingItem.minStockLevel !== undefined &&
-                                !isNaN(editingItem.minStockLevel)
-                                  ? editingItem.minStockLevel
-                                  : settings.defaultMinStockLevel ?? 3
-                              }
-                              onChange={(e) =>
-                                setEditingItem({
-                                  ...editingItem,
-                                  minStockLevel: Math.max(
-                                    0,
-                                    parseInt(e.target.value) || 0,
-                                  ),
-                                })
-                              }
-                              className="w-full p-3 bg-slate-50 dark:bg-slate-900 rounded-xl border-none outline-none focus:ring-2 focus:ring-amber-500 font-bold text-slate-800 dark:text-white"
-                            />
                           </div>
                         )}
 

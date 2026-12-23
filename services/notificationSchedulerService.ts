@@ -335,11 +335,7 @@ export interface NormalizedAlertConfig {
   enableNotificationSounds: boolean;
   silent: boolean;
   vibrate: boolean;
-  showLockScreen: boolean;
-  showBanner: boolean;
-  showBadges: boolean;
   hideLockDetails: boolean;
-  bubbles: boolean;
   allowDnd: boolean;
 }
 
@@ -393,11 +389,7 @@ export const getNormalizedAlertConfig = (
     enableNotificationSounds,
     silent,
     vibrate,
-    showLockScreen: s.notificationShowLockScreen !== false,
-    showBanner: s.notificationShowBanner !== false,
-    showBadges: s.notificationShowBadges !== false,
     hideLockDetails: Boolean(s.notificationHideLockDetails),
-    bubbles: Boolean(s.notificationBubbles),
     allowDnd: Boolean(s.notificationAllowDnd),
   };
 };

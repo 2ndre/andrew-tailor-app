@@ -1,4 +1,4 @@
-const CACHE_NAME = "andrew-app-v41-offline";
+const CACHE_NAME = "andrew-app-v40-offline";
 const EXTERNAL_CACHE_NAME = "andrew-ext-assets-v3";
 const OTA_CACHE_NAME = "andrew-ota-live-v1";
 const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";
@@ -243,14 +243,29 @@ function isWifiConditionSatisfied(cfg) {
   return conn.type !== "cellular";
 }
 
+async function notifyClientsOfTokenRefresh(updatedAuth) {
+  try {
+    const clients = await self.clients.matchAll({ includeUncontrolled: true, type: "window" });
+    for (const client of clients) {
+      client.postMessage({
+        type: "AUTH_TOKEN_REFRESHED",
+        accessToken: updatedAuth.accessToken,
+        expiresAt: updatedAuth.expiresAt,
+        refreshToken: updatedAuth.refreshToken || null,
+      });
+    }
+  } catch {}
+}
+
 async function refreshAccessTokenInSW(auth, forceRefresh = false) {
   if (!auth) return null;
   const now = Date.now();
-  if (!forceRefresh && auth.accessToken && auth.expiresAt && now < auth.expiresAt) {
+  const isUnexpired = Boolean(auth.accessToken && auth.expiresAt && now < auth.expiresAt);
+  if (!forceRefresh && isUnexpired) {
     return auth.accessToken;
   }
   if (!auth.refreshToken || !auth.clientId) {
-    return !forceRefresh && auth.accessToken ? auth.accessToken : null;
+    return !forceRefresh && isUnexpired ? auth.accessToken : null;
   }
 
   const urls = Array.isArray(auth.serverUrls) ? auth.serverUrls.slice() : [];
@@ -276,13 +291,19 @@ async function refreshAccessTokenInSW(auth, forceRefresh = false) {
         const data = await res.json();
         if (data && data.access_token) {
           const expiresIn = Number(data.expires_in) || 3600;
+          const rotatedRefresh =
+            typeof data.refresh_token === "string" && data.refresh_token.trim()
+              ? data.refresh_token.trim()
+              : auth.refreshToken;
           const updatedAuth = {
             ...auth,
             accessToken: data.access_token,
-            expiresAt: Date.now() + Math.max(60, expiresIn - 300) * 1000,
+            refreshToken: rotatedRefresh,
+            expiresAt: Date.now() + Math.max(60, expiresIn - 480) * 1000,
             updatedAt: Date.now(),
           };
           await idbSet("auth", updatedAuth);
+          await notifyClientsOfTokenRefresh(updatedAuth);
           return data.access_token;
         }
       }
@@ -303,21 +324,36 @@ async function refreshAccessTokenInSW(auth, forceRefresh = false) {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: params.toString(),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
     if (data && data.access_token) {
       const expiresIn = Number(data.expires_in) || 3600;
+      const rotatedRefresh =
+        typeof data.refresh_token === "string" && data.refresh_token.trim()
+          ? data.refresh_token.trim()
+          : auth.refreshToken;
       const updatedAuth = {
         ...auth,
         accessToken: data.access_token,
-        expiresAt: Date.now() + Math.max(60, expiresIn - 300) * 1000,
+        refreshToken: rotatedRefresh,
+        expiresAt: Date.now() + Math.max(60, expiresIn - 480) * 1000,
         updatedAt: Date.now(),
       };
       await idbSet("auth", updatedAuth);
+      await notifyClientsOfTokenRefresh(updatedAuth);
       return data.access_token;
+    } else if (data && data.error === "invalid_grant") {
+      await idbSet("auth", {
+        ...auth,
+        accessToken: null,
+        refreshToken: null,
+        expiresAt: 0,
+        updatedAt: Date.now(),
+      });
+      return null;
     }
   } catch {}
 
-  return !forceRefresh && auth.accessToken ? auth.accessToken : null;
+  return !forceRefresh && isUnexpired ? auth.accessToken : null;
 }
 
 function dataUrlToUint8Array(dataUrl) {

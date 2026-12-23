@@ -46,7 +46,10 @@ import {
   WindowPrintConfig,
   PaperSize,
 } from "../services/printPaperSizeService";
-import { getBarcodeDynamicCss } from "../services/printStylesHelper";
+import {
+  getBarcodeDynamicCss,
+  wrapBarcodeWordSpacingInDocument,
+} from "../services/printStylesHelper";
 
 export type { PaperSize };
 
@@ -762,6 +765,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       }
 
       if (isBarcodeDoc) {
+        wrapBarcodeWordSpacingInDocument(doc);
         fitBarcodeCardsInDocument(doc, dims);
       }
 
@@ -926,6 +930,11 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             el.style.setProperty("overflow-y", "visible", "important");
             el.style.setProperty("text-overflow", "clip", "important");
           });
+
+          // 7. Guarantee crisp word spacing between Arabic names inside html2canvas v1.4.1
+          if (isBarcodeDoc) {
+            wrapBarcodeWordSpacingInDocument(clonedDoc);
+          }
         },
       });
 
@@ -1505,7 +1514,6 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 *, *::before, *::after {
                     box-sizing: border-box !important;
                     letter-spacing: normal !important;
-                    word-spacing: normal !important;
                     font-variant-ligatures: normal !important;
                     text-rendering: auto !important;
                     -webkit-font-smoothing: auto !important;
@@ -1517,7 +1525,6 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 }
                 p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol, h1, h2, h3, h4, h5, h6 {
                     letter-spacing: normal !important;
-                    word-spacing: normal !important;
                     font-variant-ligatures: normal !important;
                     text-rendering: auto !important;
                     overflow: visible !important;
@@ -1528,7 +1535,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 .field-value, .notes-value, .qr-name, .name-text {
                     white-space: pre-wrap !important;
                     letter-spacing: normal !important;
-                    word-spacing: normal !important;
+                    word-spacing: 0.18em !important;
                 }
                 ${!isBarcodeDoc ? `
                 .container, .print-page, .label-layout, .label-wrapper, .label-card, .label-container, .qr-container {
@@ -1964,6 +1971,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             `;
 
         if (isBarcodeDoc) {
+          wrapBarcodeWordSpacingInDocument(doc);
           fitBarcodeCardsInDocument(doc, dims);
         }
 
@@ -1973,6 +1981,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             if (iframeRef.current && iframeRef.current.contentDocument) {
               const liveDoc = iframeRef.current.contentDocument;
               if (isBarcodeDoc) {
+                wrapBarcodeWordSpacingInDocument(liveDoc);
                 fitBarcodeCardsInDocument(liveDoc, dims);
               }
               const body = liveDoc.body;

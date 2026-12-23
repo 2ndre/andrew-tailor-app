@@ -50,6 +50,15 @@ export interface CloudBuildStepInfo {
   number: number;
 }
 
+export interface CloudBuildRunJobSummary {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  failedStepName: string | null;
+  platformKind: "android" | "windows" | "ios" | "publish" | "other";
+}
+
 export interface CloudBuildRunInfo {
   id: number;
   name: string;
@@ -60,6 +69,7 @@ export interface CloudBuildRunInfo {
   updatedAt: string;
   htmlUrl: string;
   steps?: CloudBuildStepInfo[];
+  jobs?: CloudBuildRunJobSummary[];
 }
 
 export interface CloudBuildArtifactInfo {
@@ -2449,29 +2459,65 @@ export async function getCloudBuildStatus(options: {
     throw new Error(formatGithubApiError(runsRes, "تعذر قراءة حالة مستودع البناء السحابي."));
   }
 
+  const classifyJobPlatformKind = (
+    name: string
+  ): "android" | "windows" | "ios" | "publish" | "other" => {
+    const lower = name.toLowerCase();
+    if (lower.includes("publish") || lower.includes("release")) return "publish";
+    if (lower.includes("android") || lower.includes("apk")) return "android";
+    if (lower.includes("windows") || lower.includes("exe")) return "windows";
+    if (lower.includes("ios") || lower.includes("ipa")) return "ios";
+    return "other";
+  };
+
   const rawRuns = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data.workflow_runs : [];
   let activeJobFetches = 0;
+  let buildAllJobFetches = 0;
   const runs: CloudBuildRunInfo[] = await Promise.all(
     rawRuns.slice(0, 10).map(async (run) => {
       let steps: CloudBuildStepInfo[] | undefined = undefined;
+      let jobs: CloudBuildRunJobSummary[] | undefined = undefined;
+      const wfHint = `${run.path || ""} ${run.name || run.display_title || ""}`.toLowerCase();
+      const isBuildAllRun = wfHint.includes("build-all");
       const isRunActive =
         run.status === "in_progress" || run.status === "queued" || run.status === "waiting";
-      if (isRunActive && activeJobFetches < 3) {
-        activeJobFetches++;
-        const jobsRes = await ghApiRequest<{ jobs?: Array<{ steps?: any[] }> }>(
+      const shouldFetchJobs =
+        (isRunActive && activeJobFetches < 3) ||
+        (isBuildAllRun && !isRunActive && buildAllJobFetches < 2);
+      if (shouldFetchJobs) {
+        if (isRunActive) activeJobFetches++;
+        else buildAllJobFetches++;
+        const jobsRes = await ghApiRequest<{ jobs?: Array<any> }>(
           token,
           `/repos/${cleanSlug}/actions/runs/${run.id}/jobs`
         ).catch(() => null);
-        const firstJobs = jobsRes?.data?.jobs || [];
+        const firstJobs = Array.isArray(jobsRes?.data?.jobs) ? jobsRes!.data!.jobs! : [];
         if (firstJobs.length > 0) {
-          steps = firstJobs.flatMap((j) =>
-            (j.steps || []).map((s) => ({
-              name: String(s.name || ""),
-              status: String(s.status || ""),
-              conclusion: s.conclusion ? String(s.conclusion) : null,
-              number: Number(s.number || 0),
-            }))
-          );
+          jobs = firstJobs.map((j) => {
+            const jSteps = Array.isArray(j.steps) ? j.steps : [];
+            const failedStep = jSteps.find(
+              (s: any) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
+            );
+            const jName = String(j.name || "Job");
+            return {
+              id: Number(j.id),
+              name: jName,
+              status: String(j.status || ""),
+              conclusion: j.conclusion ? String(j.conclusion) : null,
+              failedStepName: failedStep ? String(failedStep.name || "") : null,
+              platformKind: classifyJobPlatformKind(jName),
+            };
+          });
+          if (isRunActive) {
+            steps = firstJobs.flatMap((j) =>
+              (Array.isArray(j.steps) ? j.steps : []).map((s: any) => ({
+                name: String(s.name || ""),
+                status: String(s.status || ""),
+                conclusion: s.conclusion ? String(s.conclusion) : null,
+                number: Number(s.number || 0),
+              }))
+            );
+          }
         }
       }
       return {
@@ -2484,6 +2530,7 @@ export async function getCloudBuildStatus(options: {
         updatedAt: String(run.updated_at || ""),
         htmlUrl: String(run.html_url || actionsUrl),
         steps,
+        jobs,
       };
     })
   );
@@ -3427,6 +3474,7 @@ export async function getCloudBuildRunDiagnostics(options: {
   token?: string;
   repoSlug: string;
   runId: number;
+  jobId?: number;
 }): Promise<CloudBuildRunDiagnostics> {
   const token = resolveEffectiveCloudToken(options.token);
   if (!token) {
@@ -3478,7 +3526,9 @@ export async function getCloudBuildRunDiagnostics(options: {
     };
   });
 
+  const requestedJob = options.jobId ? jobs.find((j) => j.id === Number(options.jobId)) : null;
   const targetJob =
+    requestedJob ||
     jobs.find((j) => j.conclusion && j.conclusion !== "success" && j.conclusion !== "skipped") ||
     jobs[0] ||
     null;
@@ -3524,7 +3574,7 @@ export async function getCloudBuildRunDiagnostics(options: {
   const logTail = logTailLines.join("\n").trim();
 
   const diagnosis = diagnoseCloudBuildFailureAr({
-    conclusion: runRes.data.conclusion ?? null,
+    conclusion: requestedJob?.conclusion ?? targetJob?.conclusion ?? runRes.data.conclusion ?? null,
     failedJobName: targetJob?.name || null,
     failedStepName: targetJob?.failedStepName || null,
     cleanLog,

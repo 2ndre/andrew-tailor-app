@@ -49,6 +49,7 @@ import {
   CloudBuildPlatformTarget,
   CloudBuildRunDiagnostics,
   CloudBuildRunInfo,
+  CloudBuildRunJobSummary,
   CloudBuildStatusResponse,
   CloudBuildVerifyResponse,
   CloudReleaseAssetInfo,
@@ -166,6 +167,63 @@ const matchRunPlatform = (
   return wf.includes("ios") || wf.includes("ipa");
 };
 
+const getRunPlatformJob = (
+  run: CloudBuildRunInfo | undefined | null,
+  platform: "android" | "windows" | "ios"
+): CloudBuildRunJobSummary | undefined => {
+  if (!run?.jobs || run.jobs.length === 0) return undefined;
+  return run.jobs.find((j) => j.platformKind === platform);
+};
+
+const getPlatformOutcomeFromRun = (
+  run: CloudBuildRunInfo | undefined | null,
+  platform: "android" | "windows" | "ios"
+): { isActive: boolean; isSuccess: boolean; isFailed: boolean; failedStepName?: string | null; jobId?: number } => {
+  if (!run) return { isActive: false, isSuccess: false, isFailed: false };
+  const job = getRunPlatformJob(run, platform);
+  if (job) {
+    const isActive = job.status === "queued" || job.status === "in_progress" || job.status === "waiting";
+    const isSuccess = job.status === "completed" && job.conclusion === "success";
+    const isFailed =
+      job.status === "completed" &&
+      Boolean(job.conclusion) &&
+      job.conclusion !== "success" &&
+      job.conclusion !== "cancelled" &&
+      job.conclusion !== "skipped";
+    return {
+      isActive,
+      isSuccess,
+      isFailed,
+      failedStepName: job.failedStepName,
+      jobId: job.id,
+    };
+  }
+  return {
+    isActive: isRunActiveState(run),
+    isSuccess: isRunSuccessState(run),
+    isFailed: isRunFailedState(run),
+  };
+};
+
+const formatJobPlatformShortLabel = (job: CloudBuildRunJobSummary | { name: string; platformKind?: string }): string => {
+  const kind = "platformKind" in job && job.platformKind
+    ? job.platformKind
+    : job.name.toLowerCase().includes("publish") || job.name.toLowerCase().includes("release")
+      ? "publish"
+      : job.name.toLowerCase().includes("android") || job.name.toLowerCase().includes("apk")
+        ? "android"
+        : job.name.toLowerCase().includes("windows") || job.name.toLowerCase().includes("exe")
+          ? "windows"
+          : job.name.toLowerCase().includes("ios") || job.name.toLowerCase().includes("ipa")
+            ? "ios"
+            : "other";
+  if (kind === "android") return "Android";
+  if (kind === "windows") return "Windows";
+  if (kind === "ios") return "iOS";
+  if (kind === "publish") return "Release";
+  return job.name;
+};
+
 export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProps> = ({
   formData,
   setFormData,
@@ -233,6 +291,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [openDiagRunId, setOpenDiagRunId] = useState<number | null>(null);
   const [diagLoadingRunId, setDiagLoadingRunId] = useState<number | null>(null);
   const [diagResultMap, setDiagResultMap] = useState<Record<number, CloudBuildRunDiagnostics>>({});
+  const [selectedDiagJobIdMap, setSelectedDiagJobIdMap] = useState<Record<number, number>>({});
   const [diagErrorMap, setDiagErrorMap] = useState<Record<number, string>>({});
   const [copiedLogRunId, setCopiedLogRunId] = useState<number | null>(null);
 
@@ -478,7 +537,10 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       if (!isRunActiveState(run)) continue;
       for (const plat of ["android", "windows", "ios"] as const) {
         if (!map[plat] && matchRunPlatform(run, plat)) {
-          map[plat] = run;
+          const outcome = getPlatformOutcomeFromRun(run, plat);
+          if (outcome.isActive) {
+            map[plat] = run;
+          }
         }
       }
     }
@@ -1173,19 +1235,32 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     }
   };
 
-  // Feature 3 Handler: Inspect & Diagnose Cloud Run Error In-App
-  const handleInspectCloudRun = async (run: CloudBuildRunInfo) => {
-    if (openDiagRunId === run.id) {
+  // Feature 3 Handler: Inspect & Diagnose Cloud Run Error In-App (supports targeting a specific job)
+  const handleInspectCloudRun = async (
+    run: CloudBuildRunInfo,
+    options?: { jobId?: number; forceReload?: boolean }
+  ) => {
+    const targetJobId = options?.jobId;
+    if (!targetJobId && !options?.forceReload && openDiagRunId === run.id) {
       setOpenDiagRunId(null);
       return;
     }
     setOpenDiagRunId(run.id);
-    if (diagResultMap[run.id]) return;
+    if (
+      !options?.forceReload &&
+      diagResultMap[run.id] &&
+      (!targetJobId || selectedDiagJobIdMap[run.id] === targetJobId)
+    ) {
+      return;
+    }
 
     const token = formData.githubWorkflowToken?.trim() || "";
     const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
     if (!repoSlug) return;
 
+    if (targetJobId) {
+      setSelectedDiagJobIdMap((prev) => ({ ...prev, [run.id]: targetJobId }));
+    }
     setDiagLoadingRunId(run.id);
     setDiagErrorMap((prev) => {
       const next = { ...prev };
@@ -1197,8 +1272,15 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         token,
         repoSlug,
         runId: run.id,
+        jobId: targetJobId,
       });
       setDiagResultMap((prev) => ({ ...prev, [run.id]: diag }));
+      if (!targetJobId && diag.failedJobName) {
+        const matched = diag.jobs.find((j) => j.name === diag.failedJobName);
+        if (matched) {
+          setSelectedDiagJobIdMap((prev) => ({ ...prev, [run.id]: matched.id }));
+        }
+      }
     } catch (err: any) {
       setDiagErrorMap((prev) => ({
         ...prev,
@@ -1444,12 +1526,10 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     },
   ];
 
-  const handleJumpToFailureDiagnostics = (run: CloudBuildRunInfo) => {
+  const handleJumpToFailureDiagnostics = (run: CloudBuildRunInfo, jobId?: number) => {
     setRunFilter("all");
     setShowAllRuns(true);
-    if (openDiagRunId !== run.id) {
-      void handleInspectCloudRun(run);
-    }
+    void handleInspectCloudRun(run, { jobId, forceReload: Boolean(jobId) });
     setTimeout(() => scrollElementIntoView(historyRef.current), 100);
   };
 
@@ -1960,8 +2040,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
             const artifact = latestArtifactByPlatform[card.id];
             const activeRun = activeRunByPlatform[card.id];
             const latestRun = latestRunByPlatform[card.id];
-            const showFailedHint = !activeRun && isRunFailedState(latestRun);
-            const showSuccessHint = !activeRun && isRunSuccessState(latestRun);
+            const latestOutcome = getPlatformOutcomeFromRun(latestRun, card.id);
+            const showFailedHint = !activeRun && latestOutcome.isFailed;
+            const showSuccessHint = !activeRun && latestOutcome.isSuccess;
             const readyText = releaseAsset
               ? `ملف مباشر جاهز · ${formatBytes(releaseAsset.sizeInBytes, digitStyle)} · ${formatDateShort(releaseAsset.createdAt)}`
               : artifact
@@ -2024,15 +2105,24 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     <div className="mt-1.5 p-2 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/60 flex items-center justify-between gap-2 text-[11px] font-bold text-red-700 dark:text-red-300">
                       <span className="flex items-center gap-1 min-w-0 truncate">
                         <XCircle size={13} className="shrink-0" />
-                        <span className="truncate">فشل آخر بناء ({formatDateShort(latestRun.updatedAt)})</span>
+                        <span className="truncate">
+                          فشل آخر بناء ({formatDateShort(latestRun.updatedAt)})
+                          {latestOutcome.failedStepName ? ` · ${latestOutcome.failedStepName}` : ""}
+                        </span>
                       </span>
                       <button
                         type="button"
-                        onClick={() => handleJumpToFailureDiagnostics(latestRun)}
+                        onClick={() => handleJumpToFailureDiagnostics(latestRun, latestOutcome.jobId)}
                         className="underline whitespace-nowrap shrink-0 text-[10px]"
                       >
                         قراءة السبب
                       </button>
+                    </div>
+                  )}
+                  {card.id === "android" && showSuccessHint && latestRun && (
+                    <div className="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 size={12} className="shrink-0" />
+                      <span>آخر بناء ناجح ({formatDateShort(latestRun.updatedAt)})</span>
                     </div>
                   )}
 
@@ -2397,6 +2487,43 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                                 {" · "}
                                 {formatDateShort(run.updatedAt)}
                               </div>
+                              {run.jobs && run.jobs.length > 1 && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                  {run.jobs.map((job) => {
+                                    const jobOk = job.status === "completed" && job.conclusion === "success";
+                                    const jobFail =
+                                      job.status === "completed" &&
+                                      Boolean(job.conclusion) &&
+                                      job.conclusion !== "success" &&
+                                      job.conclusion !== "skipped";
+                                    const jobRunning = job.status === "in_progress" || job.status === "queued";
+                                    return (
+                                      <button
+                                        key={job.id}
+                                        type="button"
+                                        onClick={() =>
+                                          void handleInspectCloudRun(run, {
+                                            jobId: job.id,
+                                            forceReload: selectedDiagJobIdMap[run.id] !== job.id,
+                                          })
+                                        }
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border transition ${
+                                          jobOk
+                                            ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60"
+                                            : jobFail
+                                              ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60 hover:bg-red-100"
+                                              : jobRunning
+                                                ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
+                                                : "bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700"
+                                        }`}
+                                      >
+                                        <span>{formatJobPlatformShortLabel(job)}</span>
+                                        <span>{jobOk ? "✓" : jobFail ? "✗" : jobRunning ? "…" : "—"}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           </div>
 
@@ -2544,6 +2671,50 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                                       )}
                                     </button>
                                   </div>
+
+                                  {diag.jobs && diag.jobs.length > 1 && (
+                                    <div className="flex flex-wrap items-center gap-1.5 pb-1 border-b border-slate-200 dark:border-slate-800">
+                                      {diag.jobs.map((job) => {
+                                        const isSelected =
+                                          selectedDiagJobIdMap[run.id] === job.id ||
+                                          (!selectedDiagJobIdMap[run.id] && diag.failedJobName === job.name);
+                                        const jobOk = job.status === "completed" && job.conclusion === "success";
+                                        const jobFail =
+                                          job.status === "completed" &&
+                                          Boolean(job.conclusion) &&
+                                          job.conclusion !== "success" &&
+                                          job.conclusion !== "skipped";
+                                        return (
+                                          <button
+                                            key={`diag-job-${job.id}`}
+                                            type="button"
+                                            onClick={() =>
+                                              void handleInspectCloudRun(run, {
+                                                jobId: job.id,
+                                                forceReload: true,
+                                              })
+                                            }
+                                            className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 transition ${
+                                              isSelected
+                                                ? "ring-2 ring-amber-500/70 border-amber-500 "
+                                                : ""
+                                            }${
+                                              jobOk
+                                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60"
+                                                : jobFail
+                                                  ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60"
+                                                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                                            }`}
+                                          >
+                                            <span>{formatJobPlatformShortLabel(job)}</span>
+                                            <span>
+                                              {jobOk ? "نجح ✓" : jobFail ? "فشل ✗" : job.conclusion === "skipped" ? "تُخطي" : job.status}
+                                            </span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
 
                                   <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
                                     {diag.diagnosisAr}

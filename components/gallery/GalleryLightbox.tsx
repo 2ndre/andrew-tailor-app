@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { GalleryItem } from "../../types";
 import { playClick } from "../../services/audioService";
-import { hapticImpactLight, hapticSelectionChanged } from "../../services/hapticsService";
+import { hapticImpactLight } from "../../services/hapticsService";
 import {
   downloadGalleryImage,
   isValidGalleryImageSrc,
@@ -171,10 +171,8 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       const dy = e.changedTouches[0].clientY - gestureRef.current.startY;
       if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
         if (dx > 0 && viewerIndex < items.length - 1) {
-          hapticSelectionChanged();
           onChangeIndex(viewerIndex + 1);
         } else if (dx < 0 && viewerIndex > 0) {
-          hapticSelectionChanged();
           onChangeIndex(viewerIndex - 1);
         }
       }

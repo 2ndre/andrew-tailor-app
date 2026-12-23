@@ -307,7 +307,10 @@ const getServerUrlsToTry = async (): Promise<string[]> => {
     return serverUrlsToTry;
 };
 
-const syncAuthSnapshotToBackground = async (overrideExpiresAt?: number) => {
+const syncAuthSnapshotToBackground = async (
+    overrideExpiresAt?: number,
+    options?: { clearRefreshToken?: boolean; clearAccessToken?: boolean }
+) => {
     try {
         const [storedToken, storedRefresh, storedExpiresAt, serverUrls] = await Promise.all([
             getStoredValue(TOKEN_STORAGE_KEY),
@@ -316,15 +319,15 @@ const syncAuthSnapshotToBackground = async (overrideExpiresAt?: number) => {
             getServerUrlsToTry(),
         ]);
 
-        const effectiveAccess = accessToken || storedToken;
-        const effectiveRefresh = storedRefresh;
+        const effectiveAccess = options?.clearAccessToken ? null : (accessToken || storedToken);
+        const effectiveRefresh = options?.clearRefreshToken ? null : storedRefresh;
         const parsedExpires = overrideExpiresAt ?? (storedExpiresAt ? parseInt(storedExpiresAt, 10) : 0);
 
-        if (!effectiveAccess && !effectiveRefresh) return;
+        if (!effectiveAccess && !effectiveRefresh && !options?.clearRefreshToken && !options?.clearAccessToken) return;
 
         await saveSyncAuthStateToIDB({
-            accessToken: effectiveAccess,
-            refreshToken: effectiveRefresh,
+            accessToken: options?.clearAccessToken ? null : effectiveAccess,
+            refreshToken: options?.clearRefreshToken ? null : effectiveRefresh,
             expiresAt: Number.isFinite(parsedExpires) ? parsedExpires : 0,
             clientId: currentClientId,
             clientSecret: currentClientSecret,
@@ -697,8 +700,9 @@ const refreshManualToken = async (): Promise<string | null> => {
         if (!refreshToken || !currentClientId) return null;
 
         const serverUrlsToTry = await getServerUrlsToTry();
+        let sawProxyInvalidGrant = false;
 
-        // Try proxy token refresh (CORS bypass)
+        // Try proxy token refresh (CORS bypass & server-side client_secret support)
         for (const serverUrl of serverUrlsToTry) {
             try {
                 const proxyRes = await fetchWithTimeout(`${serverUrl}/api/oauth/exchange`, {
@@ -720,24 +724,20 @@ const refreshManualToken = async (): Promise<string | null> => {
                     }
                 } else {
                     const errorText = await proxyRes.text();
-                    // ONLY clear refresh_token if online AND Google explicitly returned revoked/invalid_grant
+                    // Flag invalid_grant from proxy, but verify directly with Google before wiping permanent token
                     if (
                         typeof navigator !== 'undefined' &&
                         navigator.onLine &&
                         proxyRes.status === 400 &&
                         (errorText.includes('"invalid_grant"') || errorText.includes('Token has been expired or revoked'))
                     ) {
-                        console.warn("Refresh token was explicitly revoked by Google. Clearing refresh token.");
-                        await removeStoredValue(TOKEN_STORAGE_KEY);
-                        await removeStoredValue(REFRESH_TOKEN_KEY);
-                        await removeStoredValue(TOKEN_EXPIRES_AT_KEY);
-                        return null;
+                        sawProxyInvalidGrant = true;
                     }
                 }
             } catch {}
         }
 
-        // Direct token refresh fallback
+        // Direct token refresh fallback (also confirms whether proxy invalid_grant is genuine)
         const bodyParams: Record<string, string> = {
             refresh_token: refreshToken,
             client_id: currentClientId,
@@ -747,26 +747,44 @@ const refreshManualToken = async (): Promise<string | null> => {
             bodyParams.client_secret = currentClientSecret;
         }
 
-        const response = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams(bodyParams).toString()
-        }, 25000);
+        let directInvalidGrant = false;
+        let sawDirectNetworkOk = false;
+        try {
+            const response = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams(bodyParams).toString()
+            }, 25000);
+            sawDirectNetworkOk = true;
+            const data = await response.json().catch(() => null);
+            if (data && data.access_token) {
+                await saveTokens(data);
+                return data.access_token;
+            }
+            if (
+                typeof navigator !== 'undefined' &&
+                navigator.onLine &&
+                data &&
+                data.error === 'invalid_grant'
+            ) {
+                directInvalidGrant = true;
+            }
+        } catch {
+            // Transient network error on direct Google call
+        }
 
-        const data = await response.json();
-        if (data && data.access_token) {
-            await saveTokens(data);
-            return data.access_token;
-        } else if (
+        // Only clear refresh_token when online and Google explicitly confirmed invalid_grant
+        // Keep PERM_CONNECTED_KEY and USER_EMAIL_KEY so silent native/web recovery remains active
+        if (
             typeof navigator !== 'undefined' &&
             navigator.onLine &&
-            data &&
-            data.error === 'invalid_grant'
+            (directInvalidGrant || (sawProxyInvalidGrant && !sawDirectNetworkOk))
         ) {
+            console.warn("Refresh token was explicitly revoked by Google. Clearing refresh token while preserving account identity.");
             await removeStoredValue(TOKEN_STORAGE_KEY);
             await removeStoredValue(REFRESH_TOKEN_KEY);
             await removeStoredValue(TOKEN_EXPIRES_AT_KEY);
-            return null;
+            await syncAuthSnapshotToBackground(0, { clearAccessToken: true, clearRefreshToken: true });
         }
         
         return null;
@@ -908,6 +926,25 @@ export const startConnectionKeepAlive = () => {
                 void checkAndProactivelyRenewToken();
             }
         });
+        // Adopt tokens silently refreshed by the Service Worker in the background
+        if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+            navigator.serviceWorker.addEventListener('message', (event) => {
+                const msg = event.data;
+                if (msg?.type === 'AUTH_TOKEN_REFRESHED' && typeof msg.accessToken === 'string' && msg.accessToken.trim()) {
+                    const freshToken = msg.accessToken.trim();
+                    accessToken = freshToken;
+                    void setStoredValue(TOKEN_STORAGE_KEY, freshToken);
+                    void setStoredValue(PERM_CONNECTED_KEY, 'true');
+                    if (msg.refreshToken && typeof msg.refreshToken === 'string' && msg.refreshToken.trim()) {
+                        void setStoredValue(REFRESH_TOKEN_KEY, msg.refreshToken.trim());
+                    }
+                    if (msg.expiresAt && Number(msg.expiresAt) > Date.now()) {
+                        void setStoredValue(TOKEN_EXPIRES_AT_KEY, String(msg.expiresAt));
+                    }
+                    emitConnectionState(true);
+                }
+            });
+        }
     }
 };
 
@@ -1001,7 +1038,8 @@ const fetchWithRetry = async (
 
     if (res.status === 401) {
         console.log("401 Unauthorized received. Silently renewing token...");
-        const newToken = await refreshNativeToken();
+        // Always bypass silent-renewal cooldown on a real 401 response
+        const newToken = await refreshNativeToken(true);
         
         if (newToken) {
             (options.headers as Headers).set('Authorization', 'Bearer ' + newToken);
@@ -1189,10 +1227,8 @@ const ensureToken = async (): Promise<boolean> => {
     const isExpiredOrNearing = !accessToken || !expiresAt || Date.now() >= expiresAt - 30000;
 
     if (accessToken && !isExpiredOrNearing) return true;
-    const softRestored = await restoreSession(false);
-    if (softRestored && accessToken) return true;
-    const forcedRestored = await restoreSession(true);
-    return Boolean(forcedRestored && accessToken);
+    const restored = await restoreSession(true);
+    return Boolean(restored && accessToken);
 };
 
 export const handleManualUrlToken = async (url: string): Promise<boolean> => {
@@ -1471,12 +1507,13 @@ export const handleAuthClick = async (
         }
 
         const pkce = await preparePkcePair();
+        const needsPermanentConsent = Boolean(options?.forceConsent || !(await hasRefreshToken()));
         const code = await ipcRenderer.invoke('google-auth', {
             clientId: currentClientId,
             clientSecret: currentClientSecret,
             redirectUri: redirectUriToUse,
             loginHint: effectiveEmail || "",
-            forceConsent: Boolean(options?.forceConsent),
+            forceConsent: needsPermanentConsent,
             codeChallenge: pkce?.challenge || "",
         });
         if (!code) {
@@ -1629,6 +1666,7 @@ export const handleAuthClick = async (
         });
 
     const canUseCodeExchange = await hasClientSecretAvailable('web');
+    const needsPermanentConsent = Boolean(options?.forceConsent || !(await hasRefreshToken()));
 
     if (!canUseCodeExchange) {
         try {
@@ -1660,7 +1698,8 @@ export const handleAuthClick = async (
     }
 
     try {
-        await requestAuthWithPrompt(options?.forceConsent ? 'consent' : '');
+        // Request consent once when no refresh_token is stored so Google issues a permanent offline token
+        await requestAuthWithPrompt(needsPermanentConsent ? 'consent' : '');
     } catch (err: any) {
         if (isPopupCancellation(err)) {
             throw new Error("USER_CANCELLED");

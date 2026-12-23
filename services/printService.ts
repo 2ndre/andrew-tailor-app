@@ -26,6 +26,7 @@ import {
 import { formatArabicError } from "./errorHelper";
 import { generatePrintBlackLogoDataUrl } from "./logoMaskService";
 import { resolveLabelDimensions, ResolvedLabelDimensions, fitBarcodeCardsInDocument } from "./printPaperSizeService";
+import { wrapBarcodeWordSpacingInDocument, wrapBarcodeWordSpacingInHtml } from "./printStylesHelper";
 
 export interface PrintOptions {
   title: string;
@@ -481,7 +482,6 @@ export const renderHtmlToImage = async (
       
       *, *::before, *::after {
         letter-spacing: normal !important;
-        word-spacing: normal !important;
         font-variant-ligatures: normal !important;
         text-rendering: auto !important;
         box-sizing: border-box !important;
@@ -501,7 +501,7 @@ export const renderHtmlToImage = async (
       .field-value, .notes-value, .qr-name, .name-text {
         white-space: pre-wrap !important;
         letter-spacing: normal !important;
-        word-spacing: normal !important;
+        word-spacing: 0.18em !important;
       }
       p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol,
       h1, h2, h3, h4, h5, h6, table, thead, tbody, tr,
@@ -561,6 +561,11 @@ export const renderHtmlToImage = async (
     body.dir = body.dir || "rtl";
     doc.documentElement.dir = doc.documentElement.dir || "rtl";
     doc.documentElement.setAttribute("data-capture-mode", "true");
+
+    // Ensure barcode words have explicit spacing before measuring card fit and rasterizing
+    if (doc.querySelector(".label-card, .barcode-printing-container")) {
+      wrapBarcodeWordSpacingInDocument(doc);
+    }
 
     // Fit barcode cards inside exact sticker height before capture (never hides overflowing text)
     if (labelDimsForFit && doc.querySelector(".label-card, .barcode-printing-container")) {
@@ -688,6 +693,9 @@ export const renderHtmlToImage = async (
           el.style.setProperty("overflow-y", "visible", "important");
           el.style.setProperty("text-overflow", "clip", "important");
         });
+
+        // Guarantee visible word spacing between Arabic names inside html2canvas v1.4.1
+        wrapBarcodeWordSpacingInDocument(clonedDoc);
       },
     });
 
@@ -1135,6 +1143,11 @@ const executePrintDocument = async (options: PrintOptions) => {
     } else {
       finalHtmlContent = `<head>${styleTag}</head>${finalHtmlContent}`;
     }
+  }
+
+  // Ensure all direct HTML/A4/vector barcode label prints also receive crisp Arabic word spacing
+  if (preliminaryHasLabelCards) {
+    finalHtmlContent = wrapBarcodeWordSpacingInHtml(finalHtmlContent);
   }
 
   // الكشف التلقائي عن مقاسات الورق الحراري لضمان رندرة وتوليد الصورة مسبقاً لمنع طباعة رموز غريبة أو نصوص مشوهة
@@ -1756,7 +1769,6 @@ const executePrintDocument = async (options: PrintOptions) => {
       }
       *, *::before, *::after {
         letter-spacing: normal !important;
-        word-spacing: normal !important;
         font-variant-ligatures: normal !important;
         text-rendering: auto !important;
         box-sizing: border-box !important;
@@ -1783,7 +1795,7 @@ const executePrintDocument = async (options: PrintOptions) => {
       .field-value, .notes-value, .qr-name, .name-text {
         white-space: pre-wrap !important;
         letter-spacing: normal !important;
-        word-spacing: normal !important;
+        word-spacing: 0.18em !important;
       }
       p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol,
       h1, h2, h3, h4, h5, h6, table, thead, tbody, tr,

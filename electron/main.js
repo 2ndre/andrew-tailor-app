@@ -2314,6 +2314,7 @@ ipcMain.handle("google-auth", async (_event, config = {}) => {
     authWindow.webContents.on("will-redirect", (_e, url) => handleNavigation(url));
     authWindow.webContents.on("will-navigate", (_e, url) => handleNavigation(url));
     authWindow.webContents.on("did-navigate", (_e, url) => handleNavigation(url));
+    authWindow.webContents.on("did-navigate-in-page", (_e, url) => handleNavigation(url));
     authWindow.webContents.on("did-fail-load", (_e, errorCode, errorDesc, validatedURL) => {
       handleNavigation(validatedURL);
       if (!settled && validatedURL && !/^https?:\/\/localhost/i.test(validatedURL) && errorCode !== -3) {

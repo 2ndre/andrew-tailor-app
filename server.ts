@@ -652,7 +652,9 @@ async function startServer() {
       const token = String(req.body?.token || "");
       const repoSlug = String(req.body?.repoSlug || "");
       const runId = Number(req.body?.runId || 0);
-      const result = await getCloudBuildRunDiagnostics({ token, repoSlug, runId });
+      const rawJobId = Number(req.body?.jobId || 0);
+      const jobId = rawJobId > 0 && !Number.isNaN(rawJobId) ? rawJobId : undefined;
+      const result = await getCloudBuildRunDiagnostics({ token, repoSlug, runId, jobId });
       return res.json(result);
     } catch (err: any) {
       return res.status(400).json({
@@ -992,28 +994,36 @@ async function startServer() {
     try {
       const { code, client_id, client_secret, redirect_uri, refresh_token, grant_type, code_verifier } = req.body;
       
-      if (!client_id) {
+      const cleanClientId = typeof client_id === "string" ? client_id.trim() : "";
+      if (!cleanClientId) {
         return res.status(400).json({ error: "missing_parameters", message: "client_id is required." });
       }
 
-      const activeGrantType = grant_type || "authorization_code";
+      const activeGrantType = typeof grant_type === "string" && grant_type.trim()
+        ? grant_type.trim()
+        : "authorization_code";
+      if (activeGrantType !== "authorization_code" && activeGrantType !== "refresh_token") {
+        return res.status(400).json({ error: "unsupported_grant_type", message: "Unsupported grant_type." });
+      }
+
       const desktopClientId =
         process.env.GOOGLE_DESKTOP_OAUTH_CLIENT_ID ||
         "1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com";
       const envClientSecret =
-        client_id === desktopClientId
+        cleanClientId === desktopClientId
           ? process.env.GOOGLE_DESKTOP_OAUTH_CLIENT_SECRET || process.env.GOOGLE_OAUTH_CLIENT_SECRET
           : process.env.GOOGLE_OAUTH_CLIENT_SECRET;
-      const effectiveClientSecret = (client_secret && String(client_secret).trim()) || envClientSecret || "";
+      const effectiveClientSecret = (typeof client_secret === "string" && client_secret.trim()) || envClientSecret || "";
 
       if (activeGrantType === "refresh_token") {
-        if (!refresh_token) {
+        const cleanRefreshToken = typeof refresh_token === "string" ? refresh_token.trim() : "";
+        if (!cleanRefreshToken) {
           return res.status(400).json({ error: "missing_parameters", message: "refresh_token is required for refresh_token flow." });
         }
         const bodyParams = new URLSearchParams({
-          client_id,
+          client_id: cleanClientId,
           grant_type: "refresh_token",
-          refresh_token,
+          refresh_token: cleanRefreshToken,
         });
         if (effectiveClientSecret) {
           bodyParams.append("client_secret", effectiveClientSecret);
@@ -1041,6 +1051,7 @@ async function startServer() {
 
       const redirectUrisToTry: string[] = [
         redirect_uri,
+        "postmessage",
         "https://localhost",
         "https://localhost/",
         "http://localhost",
@@ -1056,12 +1067,13 @@ async function startServer() {
 
       let lastResponseData: any = null;
       let lastStatus = 400;
+      const cleanCode = typeof code === "string" ? code.trim() : String(code);
 
       for (const uri of redirectUrisToTry) {
         const bodyParams = new URLSearchParams({
-          client_id,
+          client_id: cleanClientId,
           grant_type: "authorization_code",
-          code,
+          code: cleanCode,
         });
         if (uri) {
           bodyParams.append("redirect_uri", uri);

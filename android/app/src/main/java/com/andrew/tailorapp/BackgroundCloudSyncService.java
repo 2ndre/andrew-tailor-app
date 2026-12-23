@@ -961,10 +961,14 @@ public class BackgroundCloudSyncService extends JobService {
                 try {
                     JSONObject tokenObj = new JSONObject(freshJson);
                     String newAccess = tokenObj.optString("access_token", "");
+                    String rotatedRefresh = tokenObj.optString("refresh_token", "");
                     long expiresIn = tokenObj.optLong("expires_in", 3599L);
                     if (!newAccess.isEmpty()) {
                         creds.put("accessToken", newAccess);
-                        creds.put("expiresAt", System.currentTimeMillis() + Math.max(60L, expiresIn - 300L) * 1000L);
+                        if (!rotatedRefresh.isEmpty()) {
+                            creds.put("refreshToken", rotatedRefresh);
+                        }
+                        creds.put("expiresAt", System.currentTimeMillis() + Math.max(60L, expiresIn - 480L) * 1000L);
                         prefs.edit().putString("credentials_json", creds.toString()).apply();
                         return new TokenRefreshResult(newAccess, false);
                     }
@@ -972,20 +976,21 @@ public class BackgroundCloudSyncService extends JobService {
             }
         }
 
-        // Fallback: silently refresh Drive access token via Android Google Play Services if user signed in natively
-        if (!explicitlyRevoked) {
-            TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh);
-            if (playRes.token != null && !playRes.token.isEmpty()) {
-                try {
-                    creds.put("accessToken", playRes.token);
-                    creds.put("expiresAt", System.currentTimeMillis() + 50L * 60L * 1000L);
-                    prefs.edit().putString("credentials_json", creds.toString()).apply();
-                } catch (Exception ignored) {}
-                return new TokenRefreshResult(playRes.token, false);
-            }
-            if (playRes.explicitlyRevoked) {
-                explicitlyRevoked = true;
-            }
+        // Always try Android Google Play Services silently before giving up (recovers seamlessly even if a legacy web refresh_token was revoked)
+        TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh);
+        if (playRes.token != null && !playRes.token.isEmpty()) {
+            try {
+                creds.put("accessToken", playRes.token);
+                if (explicitlyRevoked) {
+                    creds.remove("refreshToken");
+                }
+                creds.put("expiresAt", System.currentTimeMillis() + 50L * 60L * 1000L);
+                prefs.edit().putString("credentials_json", creds.toString()).apply();
+            } catch (Exception ignored) {}
+            return new TokenRefreshResult(playRes.token, false);
+        }
+        if (playRes.explicitlyRevoked) {
+            explicitlyRevoked = true;
         }
 
         if (!explicitlyRevoked && !forceRefresh && !accessToken.isEmpty()) {

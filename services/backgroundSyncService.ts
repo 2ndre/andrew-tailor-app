@@ -205,13 +205,17 @@ export const saveSyncAuthStateToIDB = async (
     ...existing,
     ...partial,
     accessToken:
-      partial.accessToken && partial.accessToken.trim()
-        ? partial.accessToken
-        : existing.accessToken,
+      partial.accessToken === null
+        ? null
+        : partial.accessToken && partial.accessToken.trim()
+          ? partial.accessToken
+          : existing.accessToken,
     refreshToken:
-      partial.refreshToken && partial.refreshToken.trim()
-        ? partial.refreshToken.trim()
-        : existing.refreshToken,
+      partial.refreshToken === null
+        ? null
+        : partial.refreshToken && partial.refreshToken.trim()
+          ? partial.refreshToken.trim()
+          : existing.refreshToken,
     clientId:
       partial.clientId && partial.clientId.trim()
         ? partial.clientId.trim()
@@ -229,9 +233,11 @@ export const saveSyncAuthStateToIDB = async (
         ? partial.serverUrls
         : existing.serverUrls,
     expiresAt:
-      partial.accessToken && partial.accessToken.trim()
-        ? partial.expiresAt ?? existing.expiresAt
-        : existing.expiresAt,
+      partial.accessToken === null
+        ? 0
+        : partial.accessToken && partial.accessToken.trim()
+          ? partial.expiresAt ?? existing.expiresAt
+          : existing.expiresAt,
     updatedAt: Date.now(),
   };
 

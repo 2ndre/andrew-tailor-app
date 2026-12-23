@@ -20,12 +20,14 @@ import { useBackButton } from "../hooks/useBackButton";
 import { useAppStore } from "../store/useAppStore";
 import { printDocument, showPrintErrorDialog } from "../services/printService";
 import {
+  formatBarcodeTextHtml,
   generateLinearBarcodeDataUrl,
   getBarcodeDynamicCss,
   getPrintFontsLink,
   resolveFontFamily,
   resolveFontWeight,
   resolveLinearBarcodePayload,
+  splitBarcodeWordsIntoRuns,
 } from "../services/printStylesHelper";
 import {
   getWindowPrintConfig,
@@ -51,6 +53,56 @@ const safeEscapeHtml = (txt: string): string => {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+};
+
+const renderSpacedPreviewText = (rawText: string): React.ReactNode => {
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  return lines.map((line, lineIdx) => {
+    const runs = splitBarcodeWordsIntoRuns(line);
+    const hasTrailingSpace = /[ \t\u00A0]$/.test(line);
+    return (
+      <React.Fragment key={`line-${lineIdx}`}>
+        {lineIdx > 0 && <br />}
+        {runs.map((run, rIdx) => {
+          const isLastRun = rIdx === runs.length - 1 && !hasTrailingSpace;
+          if (run.isLtr && run.words.length > 1) {
+            return (
+              <span
+                key={`run-${rIdx}`}
+                dir="ltr"
+                className={`inline-block align-baseline max-w-full ${isLastRun ? "ml-0" : "ml-[0.3em]"}`}
+                style={{ unicodeBidi: "isolate" }}
+              >
+                {run.words.map((w, wIdx) => {
+                  const isLastWord = wIdx === run.words.length - 1;
+                  const longClass = w.length > 18 ? "inline whitespace-normal break-words" : "inline-block whitespace-nowrap";
+                  return (
+                    <span
+                      key={`w-${wIdx}`}
+                      className={`${longClass} align-baseline max-w-full ${isLastWord ? "mr-0" : "mr-[0.28em]"}`}
+                    >
+                      {w}
+                    </span>
+                  );
+                })}
+              </span>
+            );
+          }
+          const word = run.words[0];
+          const longClass = word.length > 18 ? "inline whitespace-normal break-words" : "inline-block whitespace-nowrap";
+          return (
+            <span
+              key={`run-${rIdx}`}
+              dir={run.isLtr ? "ltr" : undefined}
+              className={`${longClass} align-baseline max-w-full ${isLastRun ? "ml-0" : "ml-[0.3em]"}`}
+            >
+              {word}
+            </span>
+          );
+        })}
+      </React.Fragment>
+    );
+  });
 };
 
 const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
@@ -250,7 +302,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
           ? `${parsedAmount.toLocaleString()} ج.م`
           : "";
       const notesMarkup =
-        showNotes && notes.trim() ? `<div class="notes-value">${safeEscapeHtml(notes)}</div>` : "";
+        showNotes && notes.trim() ? `<div class="notes-value">${formatBarcodeTextHtml(notes.trim())}</div>` : "";
       const logoMarkup =
         showLogo && effectiveLogo
           ? `<div class="logo-wrap"><img src="${effectiveLogo}" class="app-logo-footer" style="width:24px;height:24px;object-fit:contain;background:transparent !important;opacity:1 !important;" alt="Logo" /></div>`
@@ -277,7 +329,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
         singleCardHtml = `
           <div class="label-card qr-layout custom-barcode-normal-card">
             <div class="data-side qr-info">
-              <div class="field-value">${safeEscapeHtml(name.trim())}</div>
+              <div class="field-value">${formatBarcodeTextHtml(name.trim())}</div>
               ${formattedAmount ? `<div class="amount-value">${formattedAmount}</div>` : ""}
               ${notesMarkup}
               ${logoMarkup}
@@ -307,7 +359,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
           <div class="label-card custom-linear-layout">
             <div class="custom-linear-top">
               <div class="custom-linear-info-right">
-                <div class="field-value">${safeEscapeHtml(name.trim())}</div>
+                <div class="field-value">${formatBarcodeTextHtml(name.trim())}</div>
                 ${formattedAmount ? `<div class="amount-value">${formattedAmount}</div>` : ""}
               </div>
               ${
@@ -393,6 +445,12 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
     hapticImpactLight();
     setIsExportingPng(true);
     try {
+      if (document.fonts?.ready) {
+        await Promise.race([
+          document.fonts.ready.catch(() => {}),
+          new Promise((r) => setTimeout(r, 800)),
+        ]);
+      }
       const canvas = await html2canvas(previewStageRef.current, {
         scale: 3,
         backgroundColor: "#ffffff",
@@ -636,7 +694,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                     <div className="flex-1 min-w-0 text-right space-y-1">
                       <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-pre-wrap">
                         {name.trim() ? (
-                          name
+                          renderSpacedPreviewText(name)
                         ) : (
                           <span className="text-slate-300 font-semibold">
                             اكتب اسم الصنف أو البيان
@@ -650,7 +708,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                       )}
                       {showNotes && notes.trim() && (
                         <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-pre-wrap">
-                          {notes}
+                          {renderSpacedPreviewText(notes)}
                         </div>
                       )}
                       {showLogo && (
@@ -685,7 +743,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-pre-wrap">
                           {name.trim() ? (
-                            name
+                            renderSpacedPreviewText(name)
                           ) : (
                             <span className="text-slate-300 font-semibold">
                               اكتب اسم الصنف أو البيان
