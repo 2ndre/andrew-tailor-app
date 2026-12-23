@@ -1,4 +1,4 @@
-const CACHE_NAME = "andrew-app-v42-offline";
+const CACHE_NAME = "andrew-app-v41-offline";
 const EXTERNAL_CACHE_NAME = "andrew-ext-assets-v3";
 const OTA_CACHE_NAME = "andrew-ota-live-v1";
 const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";

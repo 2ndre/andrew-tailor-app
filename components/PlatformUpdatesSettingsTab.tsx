@@ -2839,24 +2839,16 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
                       ٢. الصق رمز الدخول السحابي (GitHub Token) *
                     </label>
-                    {!formData.githubWorkflowToken?.trim() && envInfo?.hasServerCloudToken && (
-                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                        يوجد رمز افتراضي في الخادم
-                      </span>
-                    )}
                   </div>
                   <div className="relative flex items-center">
                     <input
                       ref={tokenInputRef}
                       type={showTokenText ? "text" : "password"}
                       dir="ltr"
+                      autoComplete="off"
                       value={formData.githubWorkflowToken || ""}
                       onChange={(e) => handleTokenInputChange(e.target.value)}
-                      placeholder={
-                        envInfo?.hasServerCloudToken
-                          ? envInfo.serverTokenMasked || "ghp_••••••••••••••••"
-                          : "ghp_xxxxxxxxxxxxxxxxxxxx"
-                      }
+                      placeholder=""
                       className="w-full px-3 py-2.5 pl-16 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
                     />
                     <div className="absolute left-1.5 flex items-center gap-1">
@@ -2885,7 +2877,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     </div>
                   </div>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                    لصق رمز حساب جديد هنا يتجاوز الرمز الافتراضي فوراً (اترك اسم المستودع فارغاً ليُنشأ تلقائياً في الحساب الجديد).
+                    الصق رمز الدخول السحابي هنا (اترك اسم المستودع فارغاً ليُنشأ تلقائياً في الحساب الجديد).
                   </p>
                 </div>
 
