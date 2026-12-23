@@ -28,6 +28,7 @@ import {
   SPLASH_BG_PRESETS,
   ThemeMode,
 } from "../services/appearanceService";
+import { applyGlobalDigitStyle } from "../services/digitShapingService";
 import {
   installOrUpdateScreenAppIcon,
   syncBrandLogoAcrossPlatforms,
@@ -834,6 +835,7 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                     <button
                       type="button"
                       key={fmt.id}
+                      data-no-digit-shape="true"
                       onClick={() => {
                         playClick(formData);
                         hapticImpactLight();
@@ -841,6 +843,8 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                           ...prev,
                           numberFormatStyle: fmt.id,
                         }));
+                        applyGlobalDigitStyle(fmt.id);
+                        onLiveSettingsChange?.({ numberFormatStyle: fmt.id });
                       }}
                       className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all ${
                         isSelected

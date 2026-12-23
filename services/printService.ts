@@ -27,6 +27,11 @@ import { formatArabicError } from "./errorHelper";
 import { generatePrintBlackLogoDataUrl } from "./logoMaskService";
 import { resolveLabelDimensions, ResolvedLabelDimensions, fitBarcodeCardsInDocument } from "./printPaperSizeService";
 import { wrapBarcodeWordSpacingInDocument, wrapBarcodeWordSpacingInHtml } from "./printStylesHelper";
+import {
+  applyDigitShapingToDocument,
+  applyDigitShapingToHtml,
+  getActiveDigitStyle,
+} from "./digitShapingService";
 
 export interface PrintOptions {
   title: string;
@@ -567,6 +572,9 @@ export const renderHtmlToImage = async (
       wrapBarcodeWordSpacingInDocument(doc);
     }
 
+    // Apply active numeral shaping across all printed text while preserving barcodes/QR/URLs
+    applyDigitShapingToDocument(doc, getActiveDigitStyle());
+
     // Fit barcode cards inside exact sticker height before capture (never hides overflowing text)
     if (labelDimsForFit && doc.querySelector(".label-card, .barcode-printing-container")) {
       fitBarcodeCardsInDocument(doc, labelDimsForFit);
@@ -696,6 +704,8 @@ export const renderHtmlToImage = async (
 
         // Guarantee visible word spacing between Arabic names inside html2canvas v1.4.1
         wrapBarcodeWordSpacingInDocument(clonedDoc);
+        // Apply active numeral shaping to cloned raster document
+        applyDigitShapingToDocument(clonedDoc, getActiveDigitStyle());
       },
     });
 
@@ -1149,6 +1159,12 @@ const executePrintDocument = async (options: PrintOptions) => {
   if (preliminaryHasLabelCards) {
     finalHtmlContent = wrapBarcodeWordSpacingInHtml(finalHtmlContent);
   }
+
+  // Apply active numeral shaping (western 0-9 / eastern ٠-٩) across all print outputs & platforms
+  finalHtmlContent = applyDigitShapingToHtml(
+    finalHtmlContent,
+    getActiveDigitStyle(settings?.numberFormatStyle)
+  );
 
   // الكشف التلقائي عن مقاسات الورق الحراري لضمان رندرة وتوليد الصورة مسبقاً لمنع طباعة رموز غريبة أو نصوص مشوهة
   const paper = options.paperSize || settings?.defaultPaperSize || "58mm";

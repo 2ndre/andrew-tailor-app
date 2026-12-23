@@ -33,6 +33,13 @@ import {
   getWindowPrintConfig,
   resolveLabelDimensions,
 } from "../services/printPaperSizeService";
+import {
+  applyDigitShapingToDocument,
+  applyDigitShapingToHtml,
+  getActiveDigitStyle,
+  shapeDigitsText,
+} from "../services/digitShapingService";
+import { formatDigits } from "../types";
 import { playClick, playSuccess } from "../services/audioService";
 import { hapticImpact, hapticImpactLight } from "../services/hapticsService";
 import { generatePrintBlackLogoDataUrl } from "../services/logoMaskService";
@@ -55,7 +62,23 @@ const safeEscapeHtml = (txt: string): string => {
     .replace(/"/g, "&quot;");
 };
 
-const renderSpacedPreviewText = (rawText: string): React.ReactNode => {
+const renderPreviewWordGap = (key: string): React.ReactNode => (
+  <React.Fragment key={key}>
+    <span
+      aria-hidden="true"
+      className="inline-block align-baseline select-none whitespace-pre text-transparent"
+      style={{ width: "0.34em", minWidth: "0.34em", lineHeight: 1 }}
+    >
+      {"\u00A0"}
+    </span>
+    <wbr />
+  </React.Fragment>
+);
+
+const renderSpacedPreviewText = (
+  rawText: string,
+  digitStyle: "western" | "eastern" = "western"
+): React.ReactNode => {
   const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
   return lines.map((line, lineIdx) => {
     const runs = splitBarcodeWordsIntoRuns(line);
@@ -64,40 +87,56 @@ const renderSpacedPreviewText = (rawText: string): React.ReactNode => {
       <React.Fragment key={`line-${lineIdx}`}>
         {lineIdx > 0 && <br />}
         {runs.map((run, rIdx) => {
-          const isLastRun = rIdx === runs.length - 1 && !hasTrailingSpace;
-          if (run.isLtr && run.words.length > 1) {
-            return (
+          const isLastRun = rIdx === runs.length - 1;
+          const node =
+            run.isLtr && run.words.length > 1 ? (
               <span
                 key={`run-${rIdx}`}
                 dir="ltr"
-                className={`inline-block align-baseline max-w-full ${isLastRun ? "ml-0" : "ml-[0.3em]"}`}
+                className="inline-block align-baseline max-w-full"
                 style={{ unicodeBidi: "isolate" }}
               >
                 {run.words.map((w, wIdx) => {
                   const isLastWord = wIdx === run.words.length - 1;
-                  const longClass = w.length > 18 ? "inline whitespace-normal break-words" : "inline-block whitespace-nowrap";
+                  const longClass =
+                    w.length > 18
+                      ? "inline whitespace-normal break-words"
+                      : "inline-block whitespace-nowrap";
                   return (
-                    <span
-                      key={`w-${wIdx}`}
-                      className={`${longClass} align-baseline max-w-full ${isLastWord ? "mr-0" : "mr-[0.28em]"}`}
-                    >
-                      {w}
-                    </span>
+                    <React.Fragment key={`w-${wIdx}`}>
+                      <span className={`${longClass} align-baseline max-w-full`}>
+                        {shapeDigitsText(w, digitStyle)}
+                      </span>
+                      {!isLastWord && renderPreviewWordGap(`lgap-${lineIdx}-${rIdx}-${wIdx}`)}
+                    </React.Fragment>
                   );
                 })}
               </span>
+            ) : (
+              (() => {
+                const word = run.words[0];
+                const longClass =
+                  word.length > 18
+                    ? "inline whitespace-normal break-words"
+                    : "inline-block whitespace-nowrap";
+                return (
+                  <span
+                    key={`run-${rIdx}`}
+                    dir={run.isLtr ? "ltr" : undefined}
+                    className={`${longClass} align-baseline max-w-full`}
+                  >
+                    {shapeDigitsText(word, digitStyle)}
+                  </span>
+                );
+              })()
             );
-          }
-          const word = run.words[0];
-          const longClass = word.length > 18 ? "inline whitespace-normal break-words" : "inline-block whitespace-nowrap";
+
           return (
-            <span
-              key={`run-${rIdx}`}
-              dir={run.isLtr ? "ltr" : undefined}
-              className={`${longClass} align-baseline max-w-full ${isLastRun ? "ml-0" : "ml-[0.3em]"}`}
-            >
-              {word}
-            </span>
+            <React.Fragment key={`frag-${rIdx}`}>
+              {node}
+              {(!isLastRun || hasTrailingSpace) &&
+                renderPreviewWordGap(`gap-${lineIdx}-${rIdx}`)}
+            </React.Fragment>
           );
         })}
       </React.Fragment>
@@ -296,10 +335,11 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
       });
       const fontsLink = getPrintFontsLink();
 
+      const activeDigitStyle = getActiveDigitStyle(settings?.numberFormatStyle);
       const parsedAmount = parseFloat(amount);
       const formattedAmount =
         showAmount && amount.trim() !== "" && !Number.isNaN(parsedAmount)
-          ? `${parsedAmount.toLocaleString()} ج.م`
+          ? `${formatDigits(parsedAmount.toLocaleString("en-US"), activeDigitStyle)} ج.م`
           : "";
       const notesMarkup =
         showNotes && notes.trim() ? `<div class="notes-value">${formatBarcodeTextHtml(notes.trim())}</div>` : "";
@@ -384,7 +424,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
         ? `<div class="sheet-labels-grid">${singleCardHtml}</div>`
         : singleCardHtml;
 
-      return `<!DOCTYPE html>
+      const rawDocHtml = `<!DOCTYPE html>
         <html lang="ar" dir="rtl">
         <head>
           <meta charset="UTF-8">
@@ -396,6 +436,10 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
           ${bodyMarkup}
         </body>
         </html>`;
+      return applyDigitShapingToHtml(
+        rawDocHtml,
+        getActiveDigitStyle(settings?.numberFormatStyle)
+      );
     },
     [
       name,
@@ -456,6 +500,12 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
         backgroundColor: "#ffffff",
         useCORS: true,
         logging: false,
+        onclone: (clonedDoc) => {
+          applyDigitShapingToDocument(
+            clonedDoc,
+            getActiveDigitStyle(settings?.numberFormatStyle)
+          );
+        },
       });
       const dataUrl = canvas.toDataURL("image/png");
       const safeFileBase = (name.trim() || "barcode-label")
@@ -692,9 +742,12 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                 {barcodeType === "qr" ? (
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex-1 min-w-0 text-right space-y-1">
-                      <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-pre-wrap">
+                      <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-normal">
                         {name.trim() ? (
-                          renderSpacedPreviewText(name)
+                          renderSpacedPreviewText(
+                            name,
+                            getActiveDigitStyle(settings?.numberFormatStyle)
+                          )
                         ) : (
                           <span className="text-slate-300 font-semibold">
                             اكتب اسم الصنف أو البيان
@@ -703,12 +756,19 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                       </div>
                       {hasPreviewAmount && (
                         <div className="text-xs font-black text-amber-700 tabular-nums">
-                          {parsedPreviewAmount.toLocaleString()} ج.م
+                          {formatDigits(
+                            parsedPreviewAmount.toLocaleString("en-US"),
+                            getActiveDigitStyle(settings?.numberFormatStyle)
+                          )}{" "}
+                          ج.م
                         </div>
                       )}
                       {showNotes && notes.trim() && (
-                        <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-pre-wrap">
-                          {renderSpacedPreviewText(notes)}
+                        <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-normal">
+                          {renderSpacedPreviewText(
+                            notes,
+                            getActiveDigitStyle(settings?.numberFormatStyle)
+                          )}
                         </div>
                       )}
                       {showLogo && (
@@ -741,9 +801,12 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                   <div className="flex flex-col gap-1.5 text-right">
                     <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-1.5">
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-pre-wrap">
+                        <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-normal">
                           {name.trim() ? (
-                            renderSpacedPreviewText(name)
+                            renderSpacedPreviewText(
+                              name,
+                              getActiveDigitStyle(settings?.numberFormatStyle)
+                            )
                           ) : (
                             <span className="text-slate-300 font-semibold">
                               اكتب اسم الصنف أو البيان
@@ -752,7 +815,11 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                         </div>
                         {hasPreviewAmount && (
                           <div className="text-xs font-black text-amber-700 mt-0.5 tabular-nums">
-                            {parsedPreviewAmount.toLocaleString()} ج.م
+                            {formatDigits(
+                              parsedPreviewAmount.toLocaleString("en-US"),
+                              getActiveDigitStyle(settings?.numberFormatStyle)
+                            )}{" "}
+                            ج.م
                           </div>
                         )}
                       </div>
@@ -779,6 +846,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                           />
                           <div
                             dir="ltr"
+                            data-no-digit-shape="true"
                             className="text-[10px] font-mono font-bold text-slate-900 mt-0.5 truncate max-w-full"
                           >
                             {effectiveLinearValue}
@@ -792,8 +860,11 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                     </div>
 
                     {showNotes && notes.trim() && (
-                      <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-pre-wrap border-t border-slate-100 pt-1">
-                        {notes}
+                      <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-normal border-t border-slate-100 pt-1">
+                        {renderSpacedPreviewText(
+                          notes,
+                          getActiveDigitStyle(settings?.numberFormatStyle)
+                        )}
                       </div>
                     )}
                   </div>

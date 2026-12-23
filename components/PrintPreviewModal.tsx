@@ -50,6 +50,10 @@ import {
   getBarcodeDynamicCss,
   wrapBarcodeWordSpacingInDocument,
 } from "../services/printStylesHelper";
+import {
+  applyDigitShapingToDocument,
+  getActiveDigitStyle,
+} from "../services/digitShapingService";
 
 export type { PaperSize };
 
@@ -768,6 +772,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         wrapBarcodeWordSpacingInDocument(doc);
         fitBarcodeCardsInDocument(doc, dims);
       }
+      applyDigitShapingToDocument(doc, getActiveDigitStyle(appSettings?.numberFormatStyle));
 
       html?.setAttribute("data-capture-mode", "true");
 
@@ -935,6 +940,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           if (isBarcodeDoc) {
             wrapBarcodeWordSpacingInDocument(clonedDoc);
           }
+          applyDigitShapingToDocument(clonedDoc, getActiveDigitStyle(appSettings?.numberFormatStyle));
         },
       });
 
@@ -1974,6 +1980,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           wrapBarcodeWordSpacingInDocument(doc);
           fitBarcodeCardsInDocument(doc, dims);
         }
+        applyDigitShapingToDocument(doc, getActiveDigitStyle(appSettings?.numberFormatStyle));
 
         let resizeTimer: ReturnType<typeof setTimeout> | undefined;
         if (isRoll || isBarcodeDoc) {
@@ -1984,6 +1991,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 wrapBarcodeWordSpacingInDocument(liveDoc);
                 fitBarcodeCardsInDocument(liveDoc, dims);
               }
+              applyDigitShapingToDocument(liveDoc, getActiveDigitStyle(appSettings?.numberFormatStyle));
               const body = liveDoc.body;
               const minSinglePx = isBarcodeDoc ? Math.ceil(dims.labelHeightMm * 3.7795275591) : 120;
               iframeRef.current.style.height = Math.max(minSinglePx, body.scrollHeight + 8) + "px";
@@ -1997,7 +2005,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         };
       }
     }
-  }, [isOpen, htmlContent, paperSize, customW, customH, marginTopMm, marginBottomMm, autoCut]);
+  }, [isOpen, htmlContent, paperSize, customW, customH, marginTopMm, marginBottomMm, autoCut, appSettings?.numberFormatStyle]);
 
   // Direct printing effect
   useEffect(() => {

@@ -45,9 +45,12 @@ export const splitBarcodeWordsIntoRuns = (rawLine: string): BarcodeTextRun[] => 
   return runs;
 };
 
+const BARCODE_WORD_GAP_HTML = `<span class="barcode-word-gap" aria-hidden="true">&nbsp;</span><wbr />`;
+
 /**
- * Converts plain label text into HTML with explicit word-level inline-block spans
- * so spaces between Arabic (and mixed) names never collapse when rasterized or printed.
+ * Converts plain label text into HTML with explicit word-level spans separated by real
+ * non-collapsing space elements (&nbsp; with fixed em width + <wbr />) so spaces between
+ * Arabic and mixed names never collapse in html2canvas, Android WebView, or thermal/vector print.
  */
 export const formatBarcodeTextHtml = (rawText: string): string => {
   if (!rawText) return "";
@@ -67,7 +70,7 @@ export const formatBarcodeTextHtml = (rawText: string): string => {
                 const lastCls = isLastWord ? " barcode-word-last" : "";
                 return `<span class="barcode-word-ltr${longCls}${lastCls}">${escapeBarcodeHtml(w)}</span>`;
               })
-              .join("");
+              .join(BARCODE_WORD_GAP_HTML);
             return `<span class="barcode-ltr-run${isLastRun ? " barcode-word-last" : ""}" dir="ltr">${inner}</span>`;
           }
           const word = run.words[0];
@@ -76,7 +79,7 @@ export const formatBarcodeTextHtml = (rawText: string): string => {
           const dirAttr = run.isLtr ? ' dir="ltr"' : "";
           return `<span class="barcode-word${longCls}${lastCls}"${dirAttr}>${escapeBarcodeHtml(word)}</span>`;
         })
-        .join("");
+        .join(BARCODE_WORD_GAP_HTML);
     })
     .join("<br />");
 };
@@ -86,9 +89,9 @@ const BARCODE_WORD_SPACING_CSS = `
     display: inline-block !important;
     white-space: nowrap !important;
     letter-spacing: normal !important;
-    word-spacing: 0.18em !important;
-    margin-left: 0.3em !important;
-    margin-right: 0 !important;
+    word-spacing: normal !important;
+    margin: 0 !important;
+    padding: 0 !important;
     max-width: 100% !important;
     vertical-align: baseline !important;
   }
@@ -98,16 +101,26 @@ const BARCODE_WORD_SPACING_CSS = `
     white-space: normal !important;
     word-break: break-word !important;
   }
-  .barcode-word.barcode-word-last,
-  .barcode-ltr-run.barcode-word-last {
-    margin-left: 0 !important;
+  .barcode-word-gap {
+    display: inline-block !important;
+    width: 0.34em !important;
+    min-width: 0.34em !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    white-space: pre !important;
+    font-size: inherit !important;
+    line-height: 1 !important;
+    vertical-align: baseline !important;
+    color: transparent !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
   }
   .barcode-ltr-run {
     display: inline-block !important;
     direction: ltr !important;
     unicode-bidi: isolate !important;
-    margin-left: 0.3em !important;
-    margin-right: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
     max-width: 100% !important;
     vertical-align: baseline !important;
   }
@@ -115,20 +128,39 @@ const BARCODE_WORD_SPACING_CSS = `
     display: inline-block !important;
     white-space: nowrap !important;
     letter-spacing: normal !important;
-    margin-right: 0.28em !important;
-    margin-left: 0 !important;
+    word-spacing: normal !important;
+    margin: 0 !important;
+    padding: 0 !important;
     max-width: 100% !important;
     vertical-align: baseline !important;
   }
-  .barcode-word-ltr.barcode-word-last {
-    margin-right: 0 !important;
-  }
 `;
+
+const insertGapNodesBetweenAdjacentSpans = (
+  doc: Document,
+  parent: Element,
+  selector: string
+): void => {
+  const children = Array.from(parent.children).filter((child) => child.matches(selector));
+  if (children.length < 2) return;
+  for (let i = 0; i < children.length - 1; i++) {
+    const current = children[i];
+    const next = children[i + 1];
+    if (current.nextSibling === next) {
+      const gap = doc.createElement("span");
+      gap.className = "barcode-word-gap";
+      gap.setAttribute("aria-hidden", "true");
+      gap.innerHTML = "&nbsp;";
+      parent.insertBefore(gap, next);
+      parent.insertBefore(doc.createElement("wbr"), next);
+    }
+  }
+};
 
 /**
  * Ensures every barcode label text element inside a DOM document (including cloned docs
- * right before html2canvas rasterization) uses explicit word spans so spaces between
- * Arabic words never disappear during thermal or image printing.
+ * right before html2canvas rasterization) uses explicit word spans with real .barcode-word-gap
+ * spacers so spaces between Arabic words never disappear during thermal or image printing.
  */
 export const wrapBarcodeWordSpacingInDocument = (doc: Document): void => {
   try {
@@ -142,7 +174,8 @@ export const wrapBarcodeWordSpacingInDocument = (doc: Document): void => {
         .label-card .qr-name,
         .label-card .name-text {
           letter-spacing: normal !important;
-          word-spacing: 0.18em !important;
+          word-spacing: 0.14em !important;
+          white-space: normal !important;
         }
         ${BARCODE_WORD_SPACING_CSS}
       `;
@@ -154,6 +187,10 @@ export const wrapBarcodeWordSpacingInDocument = (doc: Document): void => {
     );
     targets.forEach((el) => {
       if (el.querySelector(".barcode-word, .barcode-ltr-run, .barcode-word-ltr")) {
+        insertGapNodesBetweenAdjacentSpans(doc, el, ".barcode-word, .barcode-ltr-run");
+        el.querySelectorAll(".barcode-ltr-run").forEach((runEl) => {
+          insertGapNodesBetweenAdjacentSpans(doc, runEl, ".barcode-word-ltr");
+        });
         return;
       }
       const rawText = el.textContent || "";
@@ -540,14 +577,14 @@ export const getBarcodeDynamicCss = (
       color: #000000 !important;
       line-height: 1.3 !important;
       letter-spacing: normal !important;
-      word-spacing: 0.18em !important;
+      word-spacing: 0.14em !important;
       padding: 0 !important;
       margin: 0 !important;
       text-align: right !important;
       direction: rtl !important;
       width: 100% !important;
       display: block !important;
-      white-space: pre-wrap !important;
+      white-space: normal !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
@@ -579,12 +616,12 @@ export const getBarcodeDynamicCss = (
       color: #000000 !important;
       line-height: 1.28 !important;
       letter-spacing: normal !important;
-      word-spacing: 0.18em !important;
+      word-spacing: 0.14em !important;
       padding: 0 !important;
       margin: 0 !important;
       text-align: right !important;
       direction: rtl !important;
-      white-space: pre-wrap !important;
+      white-space: normal !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
@@ -634,12 +671,12 @@ export const getBarcodeDynamicCss = (
     .linear-layout .field-value {
       text-align: center !important;
       font-size: ${dims.namePt}pt !important;
-      white-space: pre-wrap !important;
+      white-space: normal !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
       letter-spacing: normal !important;
-      word-spacing: 0.18em !important;
+      word-spacing: 0.14em !important;
     }
     .linear-layout .amount-value {
       text-align: center !important;
@@ -738,12 +775,12 @@ export const getBarcodeDynamicCss = (
       text-align: right !important;
       direction: rtl !important;
       width: 100% !important;
-      white-space: pre-wrap !important;
+      white-space: normal !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
       letter-spacing: normal !important;
-      word-spacing: 0.18em !important;
+      word-spacing: 0.14em !important;
       text-rendering: auto !important;
     }
     .custom-linear-info-right .amount-value {
@@ -824,13 +861,13 @@ export const getBarcodeDynamicCss = (
       color: #000000 !important;
       text-align: center !important;
       direction: rtl !important;
-      white-space: pre-wrap !important;
+      white-space: normal !important;
       word-break: break-word !important;
       overflow: visible !important;
       text-overflow: clip !important;
       width: 100% !important;
       letter-spacing: normal !important;
-      word-spacing: 0.18em !important;
+      word-spacing: 0.14em !important;
       text-rendering: auto !important;
     }
 

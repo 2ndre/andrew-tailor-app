@@ -212,6 +212,7 @@ import {
   applyThemeAndDensity,
   subscribeSystemThemeChanges,
 } from "../services/appearanceService";
+import { applyGlobalDigitStyle } from "../services/digitShapingService";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -1180,6 +1181,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     ) {
       applyThemeAndDensity(settings.theme, settings.uiDensity);
     }
+    if (formData.numberFormatStyle !== settings.numberFormatStyle) {
+      applyGlobalDigitStyle(settings.numberFormatStyle || "western");
+    }
     onClose();
   };
 
@@ -1221,6 +1225,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
             formData.uiDensity !== settings.uiDensity
           ) {
             applyThemeAndDensity(settings.theme, settings.uiDensity);
+          }
+          if (formData.numberFormatStyle !== settings.numberFormatStyle) {
+            applyGlobalDigitStyle(settings.numberFormatStyle || "western");
           }
           onClose();
         }
@@ -1269,10 +1276,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     applyThemeAndDensity(formData.theme, formData.uiDensity);
+    applyGlobalDigitStyle(formData.numberFormatStyle || "western");
     return subscribeSystemThemeChanges(formData.theme, () => {
       applyThemeAndDensity(formData.theme, formData.uiDensity);
     });
-  }, [isOpen, formData.theme, formData.uiDensity]);
+  }, [isOpen, formData.theme, formData.uiDensity, formData.numberFormatStyle]);
 
   const handlePasteLink = async () => {
     try {

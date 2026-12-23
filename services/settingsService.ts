@@ -1,4 +1,5 @@
 import { AppSettings } from '../types';
+import { syncStoredDigitStyle } from './digitShapingService';
 
 const SETTINGS_KEY = 'andrew_tailor_settings';
 
@@ -279,6 +280,7 @@ export const loadSettings = (): AppSettings => {
   }
 };
 
-export const saveSettings = (settings: AppSettings) => { 
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); 
+export const saveSettings = (settings: AppSettings) => {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  syncStoredDigitStyle(settings.numberFormatStyle);
 };

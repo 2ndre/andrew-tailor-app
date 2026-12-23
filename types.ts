@@ -781,7 +781,17 @@ export interface DriveFile {
 export function formatDigits(num: number | string | undefined | null, style: 'western' | 'eastern' = 'western'): string {
   if (num === undefined || num === null) return '';
   const str = String(num);
-  if (style !== 'eastern') return str;
-  const easternDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-  return str.replace(/[0-9]/g, (w) => easternDigits[+w]);
+  if (style === 'eastern') {
+    const easternDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+    return str.replace(/[0-9\u06F0-\u06F9]/g, (w) => {
+      const code = w.charCodeAt(0);
+      if (code >= 48 && code <= 57) return easternDigits[code - 48];
+      return easternDigits[code - 0x06f0];
+    });
+  }
+  return str.replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (w) => {
+    const code = w.charCodeAt(0);
+    if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
+    return String(code - 0x06f0);
+  });
 }

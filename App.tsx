@@ -153,6 +153,7 @@ import {
   applyThemeAndDensity,
   subscribeSystemThemeChanges,
 } from "./services/appearanceService";
+import { applyGlobalDigitStyle } from "./services/digitShapingService";
 import { playClick, playSuccess, playError } from "./services/audioService";
 import {
   hapticImpactLight,
@@ -1321,18 +1322,19 @@ const App: React.FC = () => {
     { priority: 1 },
   );
 
-  // Apply Theme & Density Classes across Web, PWA, Electron, Android & iOS
+  // Apply Theme, Density & Global Digit Shaping across Web, PWA, Electron, Android & iOS
   useEffect(() => {
     const syncAppearance = () => {
       applyThemeAndDensity(
         appSettings.theme || "light",
         appSettings.uiDensity
       );
+      applyGlobalDigitStyle(appSettings.numberFormatStyle || "western");
     };
 
     syncAppearance();
     return subscribeSystemThemeChanges(appSettings.theme, syncAppearance);
-  }, [appSettings.theme, appSettings.uiDensity]);
+  }, [appSettings.theme, appSettings.uiDensity, appSettings.numberFormatStyle]);
 
   // Update isMobile on resize
   useEffect(() => {
