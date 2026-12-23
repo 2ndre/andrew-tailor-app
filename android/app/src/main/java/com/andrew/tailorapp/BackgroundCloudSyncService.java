@@ -213,19 +213,24 @@ public class BackgroundCloudSyncService extends JobService {
     }
 
     public static void scheduleImmediateSync(Context context, boolean wifiOnlySync) {
+        scheduleImmediateSync(context, wifiOnlySync, 1500L);
+    }
+
+    public static void scheduleImmediateSync(Context context, boolean wifiOnlySync, long delayMs) {
         JobScheduler scheduler = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler == null) return;
 
         int networkType = wifiOnlySync ? JobInfo.NETWORK_TYPE_UNMETERED : JobInfo.NETWORK_TYPE_ANY;
+        long safeDelay = Math.max(1000L, Math.min(delayMs, 30L * 60L * 1000L));
         ComponentName componentName = new ComponentName(context, BackgroundCloudSyncService.class);
         JobInfo.Builder builder = new JobInfo.Builder(IMMEDIATE_JOB_ID, componentName)
                 .setRequiredNetworkType(networkType)
-                .setMinimumLatency(300)
-                .setBackoffCriteria(15L * 1000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                .setMinimumLatency(safeDelay)
+                .setBackoffCriteria(30L * 1000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .setPersisted(true);
 
         scheduler.schedule(builder.build());
-        Log.d(TAG, "Scheduled immediate background cloud sync (waits for network connectivity)");
+        Log.d(TAG, "Scheduled immediate background cloud sync in " + (safeDelay / 1000L) + "s");
     }
 
     public static boolean isPeriodicJobScheduled(Context context) {
@@ -352,6 +357,84 @@ public class BackgroundCloudSyncService extends JobService {
 
     private boolean isWorkCancelled(CancelCheck cancelCheck) {
         return isCancelled || (cancelCheck != null && cancelCheck.isCancelled());
+    }
+
+    private boolean handleSessionRefreshFailure(
+            Context context,
+            SharedPreferences prefs,
+            ProgressCallback callback,
+            boolean showProgress,
+            boolean wifiOnly,
+            boolean explicitlyRevoked,
+            String revokedMsg
+    ) {
+        if (explicitlyRevoked) {
+            prefs.edit()
+                    .putBoolean("deferred_sync_due", true)
+                    .putLong("deferred_sync_at", System.currentTimeMillis())
+                    .putString("deferred_reason", "auth-revoked")
+                    .putBoolean("force_sync_now", false)
+                    .putInt("session_retry_count", 0)
+                    .apply();
+            notifyProgress(
+                    context,
+                    callback,
+                    showProgress,
+                    0,
+                    "⚠️ تعذرت المزامنة السحابية",
+                    revokedMsg,
+                    false,
+                    true,
+                    false
+            );
+            return false;
+        }
+
+        int retryCount = prefs.getInt("session_retry_count", 0) + 1;
+        if (retryCount >= 3) {
+            prefs.edit()
+                    .putBoolean("deferred_sync_due", true)
+                    .putLong("deferred_sync_at", System.currentTimeMillis())
+                    .putString("deferred_reason", "auth-needs-app")
+                    .putBoolean("force_sync_now", false)
+                    .putInt("session_retry_count", retryCount)
+                    .apply();
+            notifyProgress(
+                    context,
+                    callback,
+                    showProgress,
+                    0,
+                    "⚠️ يلزم فتح التطبيق لتجديد الجلسة",
+                    "عاد الإنترنت لكن تعذر تجديد جلسة Google Drive في الخلفية — افتح التطبيق لاستكمال المزامنة فوراً.",
+                    false,
+                    true,
+                    false
+            );
+            return false;
+        }
+
+        long backoffMs = 25_000L * retryCount;
+        prefs.edit()
+                .putBoolean("deferred_sync_due", true)
+                .putLong("deferred_sync_at", System.currentTimeMillis())
+                .putString("deferred_reason", "session-retry")
+                .putBoolean("force_sync_now", true)
+                .putInt("session_retry_count", retryCount)
+                .apply();
+        notifyProgress(
+                context,
+                callback,
+                showProgress,
+                15,
+                "⏳ أندرو • جاري تجديد جلسة السحابة",
+                "عاد الإنترنت — إعادة محاولة تجديد الجلسة تلقائياً خلال ثوانٍ (" + retryCount + "/3)...",
+                false,
+                false,
+                true
+        );
+        scheduleImmediateSync(context, wifiOnly, backoffMs);
+        // Return false so JobScheduler does not add a duplicate tight retry loop on top of scheduleImmediateSync
+        return false;
     }
 
     private boolean executeSyncTaskInternal(
@@ -481,39 +564,15 @@ public class BackgroundCloudSyncService extends JobService {
             TokenRefreshResult initialTokenRes = ensureValidTokenWithStatus(context, creds, prefs, false);
             String token = initialTokenRes.token;
             if (token == null || token.isEmpty()) {
-                prefs.edit()
-                        .putBoolean("deferred_sync_due", true)
-                        .putLong("deferred_sync_at", System.currentTimeMillis())
-                        .putString("deferred_reason", initialTokenRes.explicitlyRevoked ? "auth-revoked" : "session-retry")
-                        .putBoolean("force_sync_now", !initialTokenRes.explicitlyRevoked)
-                        .apply();
-                if (initialTokenRes.explicitlyRevoked) {
-                    notifyProgress(
-                            context,
-                            callback,
-                            showProgress,
-                            0,
-                            "⚠️ تعذرت المزامنة السحابية",
-                            "يرجى إعادة تفويض حساب Google Drive من إعدادات السحابة.",
-                            false,
-                            true,
-                            false
-                    );
-                    return false;
-                }
-                notifyProgress(
+                return handleSessionRefreshFailure(
                         context,
+                        prefs,
                         callback,
                         showProgress,
-                        0,
-                        "⏳ أندرو • بانتظار تجديد الجلسة",
-                        "سيتم إعادة محاولة المزامنة السحابية تلقائياً فور استقرار الاتصال أو فتح التطبيق.",
-                        false,
-                        false,
-                        true
+                        wifiOnly,
+                        initialTokenRes.explicitlyRevoked,
+                        "يرجى إعادة تفويض حساب Google Drive من إعدادات السحابة."
                 );
-                scheduleImmediateSync(context, wifiOnly);
-                return true;
             }
 
             if (isWorkCancelled(cancelCheck)) return true;
@@ -537,39 +596,15 @@ public class BackgroundCloudSyncService extends JobService {
                 TokenRefreshResult retryRes = ensureValidTokenWithStatus(context, creds, prefs, true);
                 token = retryRes.token;
                 if (token == null || token.isEmpty()) {
-                    prefs.edit()
-                            .putBoolean("deferred_sync_due", true)
-                            .putLong("deferred_sync_at", System.currentTimeMillis())
-                            .putString("deferred_reason", retryRes.explicitlyRevoked ? "auth-revoked" : "session-retry")
-                            .putBoolean("force_sync_now", !retryRes.explicitlyRevoked)
-                            .apply();
-                    if (retryRes.explicitlyRevoked) {
-                        notifyProgress(
-                                context,
-                                callback,
-                                showProgress,
-                                0,
-                                "⚠️ تعذرت المزامنة السحابية",
-                                "يرجى إعادة تفويض حساب Google Drive من إعدادات السحابة.",
-                                false,
-                                true,
-                                false
-                        );
-                        return false;
-                    }
-                    notifyProgress(
+                    return handleSessionRefreshFailure(
                             context,
+                            prefs,
                             callback,
                             showProgress,
-                            0,
-                            "⏳ أندرو • بانتظار تجديد الجلسة",
-                            "عاد الإنترنت — جاري انتظار استقرار الشبكة لتجديد جلسة السحابة تلقائياً دون فقدان الربط.",
-                            false,
-                            false,
-                            true
+                            wifiOnly,
+                            retryRes.explicitlyRevoked,
+                            "يرجى إعادة تفويض حساب Google Drive من إعدادات السحابة."
                     );
-                    scheduleImmediateSync(context, wifiOnly);
-                    return true;
                 }
                 existingFileId = findExistingBackupFileId(token, cancelCheck);
             }
@@ -623,39 +658,15 @@ public class BackgroundCloudSyncService extends JobService {
                 TokenRefreshResult retryRes = ensureValidTokenWithStatus(context, creds, prefs, true);
                 String refreshed = retryRes.token;
                 if (refreshed == null || refreshed.isEmpty()) {
-                    prefs.edit()
-                            .putBoolean("deferred_sync_due", true)
-                            .putLong("deferred_sync_at", System.currentTimeMillis())
-                            .putString("deferred_reason", retryRes.explicitlyRevoked ? "auth-revoked" : "session-retry")
-                            .putBoolean("force_sync_now", !retryRes.explicitlyRevoked)
-                            .apply();
-                    if (retryRes.explicitlyRevoked) {
-                        notifyProgress(
-                                context,
-                                callback,
-                                showProgress,
-                                0,
-                                "⚠️ تعذرت المزامنة السحابية",
-                                "تعذر تجديد تصريح Google Drive، يرجى فتح التطبيق.",
-                                false,
-                                true,
-                                false
-                        );
-                        return false;
-                    }
-                    notifyProgress(
+                    return handleSessionRefreshFailure(
                             context,
+                            prefs,
                             callback,
                             showProgress,
-                            0,
-                            "⏳ أندرو • بانتظار تجديد الجلسة",
-                            "سيتم استكمال الرفع تلقائياً فور استقرار الاتصال وتجديد الجلسة.",
-                            false,
-                            false,
-                            true
+                            wifiOnly,
+                            retryRes.explicitlyRevoked,
+                            "تعذر تجديد تصريح Google Drive، يرجى فتح التطبيق."
                     );
-                    scheduleImmediateSync(context, wifiOnly);
-                    return true;
                 }
                 uploadStatus = uploadDriveFileResilient(context, callback, cancelCheck, refreshed, existingFileId, mergedJson, showProgress);
             }
@@ -666,6 +677,8 @@ public class BackgroundCloudSyncService extends JobService {
                         .putBoolean("pending_upload", false)
                         .putBoolean("deferred_sync_due", false)
                         .putLong("deferred_sync_at", 0L)
+                        .putString("deferred_reason", "")
+                        .putInt("session_retry_count", 0)
                         .putBoolean("force_sync_now", false)
                         .putBoolean("js_sync_active", false)
                         .remove("pending_snapshot")
@@ -856,19 +869,32 @@ public class BackgroundCloudSyncService extends JobService {
             }
 
             Method getToken = authUtilClass.getMethod("getToken", Context.class, Account.class, String.class);
-            String scope = "oauth2:https://www.googleapis.com/auth/drive.file";
-            Object freshToken = getToken.invoke(null, context, account, scope);
-            if (freshToken instanceof String && !((String) freshToken).isEmpty()) {
-                return new TokenRefreshResult((String) freshToken, false);
-            }
-        } catch (InvocationTargetException ite) {
-            Throwable cause = ite.getCause();
-            if (cause != null) {
-                String causeName = cause.getClass().getSimpleName();
-                Log.w(TAG, "Native GoogleAuthUtil token refresh failed: " + causeName + " - " + cause.getMessage());
-                if (causeName.contains("UserRecoverableAuthException")) {
-                    return new TokenRefreshResult(null, true);
+            String[] scopesToTry = new String[] {
+                "oauth2:https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile",
+                "oauth2:https://www.googleapis.com/auth/drive.file"
+            };
+            boolean sawRecoverable = false;
+            for (String scope : scopesToTry) {
+                try {
+                    Object freshToken = getToken.invoke(null, context, account, scope);
+                    if (freshToken instanceof String && !((String) freshToken).isEmpty()) {
+                        return new TokenRefreshResult((String) freshToken, false);
+                    }
+                } catch (InvocationTargetException ite) {
+                    Throwable cause = ite.getCause();
+                    if (cause != null) {
+                        String causeName = cause.getClass().getSimpleName();
+                        Log.w(TAG, "Native GoogleAuthUtil token refresh failed (" + scope + "): " + causeName + " - " + cause.getMessage());
+                        if (causeName.contains("UserRecoverableAuthException")) {
+                            sawRecoverable = true;
+                        }
+                    }
+                } catch (Throwable inner) {
+                    Log.d(TAG, "Native GoogleAuthUtil scope error: " + inner.getMessage());
                 }
+            }
+            if (sawRecoverable) {
+                return new TokenRefreshResult(null, true);
             }
         } catch (Throwable t) {
             Log.d(TAG, "Native GoogleAuthUtil reflection unavailable: " + t.getMessage());
@@ -976,24 +1002,38 @@ public class BackgroundCloudSyncService extends JobService {
             }
         }
 
-        // Always try Android Google Play Services silently before giving up (recovers seamlessly even if a legacy web refresh_token was revoked)
-        TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh);
-        if (playRes.token != null && !playRes.token.isEmpty()) {
-            try {
-                creds.put("accessToken", playRes.token);
-                if (explicitlyRevoked) {
-                    creds.remove("refreshToken");
+        // Try Android Google Play Services silently (with one brief settle retry if network just reconnected)
+        for (int playAttempt = 0; playAttempt < 2; playAttempt++) {
+            TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh || playAttempt > 0);
+            if (playRes.token != null && !playRes.token.isEmpty()) {
+                try {
+                    creds.put("accessToken", playRes.token);
+                    if (explicitlyRevoked) {
+                        creds.remove("refreshToken");
+                    }
+                    creds.put("expiresAt", System.currentTimeMillis() + 50L * 60L * 1000L);
+                    prefs.edit()
+                            .putString("credentials_json", creds.toString())
+                            .putInt("session_retry_count", 0)
+                            .apply();
+                } catch (Exception ignored) {}
+                return new TokenRefreshResult(playRes.token, false);
+            }
+            if (playRes.explicitlyRevoked) {
+                explicitlyRevoked = true;
+                break;
+            }
+            if (playAttempt == 0 && isNetworkAvailable(context)) {
+                try {
+                    Thread.sleep(2500L);
+                } catch (InterruptedException ignored) {
+                    break;
                 }
-                creds.put("expiresAt", System.currentTimeMillis() + 50L * 60L * 1000L);
-                prefs.edit().putString("credentials_json", creds.toString()).apply();
-            } catch (Exception ignored) {}
-            return new TokenRefreshResult(playRes.token, false);
-        }
-        if (playRes.explicitlyRevoked) {
-            explicitlyRevoked = true;
+            }
         }
 
-        if (!explicitlyRevoked && !forceRefresh && !accessToken.isEmpty()) {
+        boolean tokenStillFresh = expiresAt > System.currentTimeMillis() + 30000L;
+        if (!explicitlyRevoked && !forceRefresh && !accessToken.isEmpty() && tokenStillFresh) {
             return new TokenRefreshResult(accessToken, false);
         }
         return new TokenRefreshResult(null, explicitlyRevoked);

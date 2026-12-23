@@ -18,7 +18,6 @@ import {
   PackageCheck,
   Clock,
   XCircle,
-  ArrowUpCircle,
   ChevronDown,
   ChevronUp,
   Lock,
@@ -57,11 +56,11 @@ import {
   GithubOtaCheckResult,
   InstalledOtaRecord,
   MultiPlatformVersionSnapshot,
+  CloudBuildCleanupScope,
   RuntimePlatformKind,
-  VersionBumpKind,
-  bumpAllPlatformVersionsApi,
   cancelCloudBuildRunApi,
   checkGithubForAppUpdate,
+  cleanupCloudBuildHistoryApi,
   clearAppUpdateProgress,
   deleteAndroidKeystoreApi,
   downloadAndInstallGithubUpdate,
@@ -266,9 +265,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [downloadingLocalTarget, setDownloadingLocalTarget] = useState<DownloadPackageTargetId | null>(null);
 
   const [versionSnapshot, setVersionSnapshot] = useState<MultiPlatformVersionSnapshot | null>(null);
-  const [bumpType, setBumpType] = useState<VersionBumpKind>("patch");
-  const [autoBumpOnBuild, setAutoBumpOnBuild] = useState<boolean>(true);
-  const [isBumpingVersion, setIsBumpingVersion] = useState<boolean>(false);
+  const [cleaningScope, setCleaningScope] = useState<CloudBuildCleanupScope | null>(null);
   const [isFixingActions, setIsFixingActions] = useState<boolean>(false);
   const [isTogglingVisibility, setIsTogglingVisibility] = useState<boolean>(false);
 
@@ -790,32 +787,103 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     });
   };
 
-  const handleBumpAllVersionsNow = async () => {
-    setIsBumpingVersion(true);
-    setBuildBanner(null);
-    try {
-      const snap = await bumpAllPlatformVersionsApi(bumpType);
-      setVersionSnapshot(snap);
-      setBuildBanner({
-        ok: true,
-        text: `تمت ترقية الإصدار الموحد لجميع المنصات إلى v${snap.version} (Build #${snap.buildCode}).`,
-      });
-      await loadEnvironmentAndStatus();
-    } catch (err: any) {
-      setBuildBanner({
-        ok: false,
-        text: err?.message || "تعذر ترقية الإصدارات.",
-      });
-    } finally {
-      setIsBumpingVersion(false);
-    }
+  const handleCleanupCloudBuilds = (scope: CloudBuildCleanupScope) => {
+    const token = formData.githubWorkflowToken?.trim() || "";
+    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
+    const title =
+      scope === "artifacts"
+        ? "تنظيف حزم البناء الاحتياطية"
+        : scope === "android_runs"
+          ? "تنظيف عمليات Build Android APK & OTA"
+          : "تنظيف الكل والبدء من جديد";
+    const message =
+      scope === "artifacts"
+        ? "سيتم حذف جميع حزم البناء الاحتياطية (Artifacts ZIP) من GitHub ومن التطبيق لتحرير المساحة وإزالة الملفات القديمة المتداخلة."
+        : scope === "android_runs"
+          ? "سيتم إيقاف وحذف جميع عمليات Build Android APK & OTA Package والوسوم المرتبطة بها (build-android-*) من GitHub ومن التطبيق."
+          : "سيتم حذف جميع عمليات البناء (بما فيها Build Android APK & OTA Package)، وجميع الملفات الجاهزة والإصدارات القديمة المتداخلة، وحزم البناء الاحتياطية (Artifacts ZIP) من GitHub ومن التطبيق للبدء من جديد بترقيم نظيف. لن تتأثر بيانات العملاء أو الطلبات أو كود المشروع أو مفتاح التوقيع.";
+
+    showDialog({
+      title,
+      message,
+      variant: "danger",
+      confirmText: scope === "all" ? "تنظيف الكل والبدء من جديد" : "تأكيد التنظيف",
+      cancelText: "إلغاء",
+      onConfirm: async () => {
+        hideDialog();
+        setCleaningScope(scope);
+        setBuildBanner(null);
+        try {
+          const result = await cleanupCloudBuildHistoryApi({
+            token,
+            repoSlug,
+            scope,
+          });
+
+          if (scope === "all") {
+            setCloudStatus((prev) =>
+              prev ? { ...prev, runs: [], artifacts: [], releaseAssets: [] } : prev
+            );
+            setGithubUpdateResult(null);
+            setUpdateCheckError("");
+            setBuildLogs("");
+            setShowBuildLogs(false);
+            setDiagResultMap({});
+            setDiagErrorMap({});
+            setSelectedDiagJobIdMap({});
+            setOpenDiagRunId(null);
+            runProgressHighWaterRef.current = {};
+            updatePreference({ lastUpdateCheckAt: undefined });
+          } else if (scope === "artifacts") {
+            setCloudStatus((prev) => (prev ? { ...prev, artifacts: [] } : prev));
+          } else if (scope === "android_runs") {
+            const androidRunIds = new Set(
+              (cloudStatus?.runs || [])
+                .filter((r) => matchRunPlatform(r, "android"))
+                .map((r) => r.id)
+            );
+            setCloudStatus((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    runs: prev.runs.filter((r) => !androidRunIds.has(r.id)),
+                  }
+                : prev
+            );
+            if (openDiagRunId && androidRunIds.has(openDiagRunId)) {
+              setOpenDiagRunId(null);
+            }
+            setDiagResultMap((prev) => {
+              const next = { ...prev };
+              for (const id of androidRunIds) delete next[id];
+              return next;
+            });
+          }
+
+          setBuildBanner({ ok: result.ok, text: result.message });
+          await loadEnvironmentAndStatus();
+          if (hasCloudRepo) {
+            await refreshCloudBuildStatus(true);
+          }
+          setTimeout(() => scrollElementIntoView(buildBannerRef.current), 100);
+        } catch (err: any) {
+          setBuildBanner({
+            ok: false,
+            text: err?.message || "تعذر تنظيف عمليات البناء والملفات.",
+          });
+          setTimeout(() => scrollElementIntoView(buildBannerRef.current), 100);
+        } finally {
+          setCleaningScope(null);
+        }
+      },
+    });
   };
 
   const handleRunBuild = async (target: BuildTargetId) => {
     setRunningTarget(target);
     setBuildBanner(null);
     const shouldBump =
-      autoBumpOnBuild && (target === "web" || target === "android_apk" || target === "windows_exe");
+      target === "web" || target === "android_apk" || target === "windows_exe";
     const targetName =
       target === "web"
         ? "نسخة الويب و PWA"
@@ -841,7 +909,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     try {
       const result: BuildRunResult = await runBackendBuild(target, {
         bumpVersion: shouldBump,
-        bumpType,
+        bumpType: "patch",
       });
       setBuildLogs(result.logs || "");
       setBuildBanner({ ok: result.success, text: result.messageAr });
@@ -1068,10 +1136,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
     setCloudTriggeringTarget(target);
     setBuildBanner(null);
+    const shouldAutoBump = target !== "sync_only";
     emitAppUpdateProgress({
       active: true,
       mode: "build",
-      stage: autoBumpOnBuild ? "bump_version" : "building",
+      stage: shouldAutoBump ? "bump_version" : "building",
       title: "إطلاق البناء السحابي",
       message: "جاري مزامنة الكود وتشغيل خادم البناء السحابي...",
       percent: 32,
@@ -1087,8 +1156,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         repoSlug: effectiveRepoSlug,
         target,
         autoCreateRepo: true,
-        bumpVersion: autoBumpOnBuild,
-        bumpType,
+        bumpVersion: shouldAutoBump,
+        bumpType: "patch",
       });
 
       if (res.repoSlug && res.repoSlug !== formData.githubRepoSlug) {
@@ -2298,6 +2367,19 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                 )}
                 <button
                   type="button"
+                  disabled={Boolean(cleaningScope) || cloudStatusLoading}
+                  onClick={() => handleCleanupCloudBuilds("all")}
+                  className="px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800/70 flex items-center gap-1 disabled:opacity-50"
+                >
+                  {cleaningScope === "all" ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Trash2 size={12} />
+                  )}
+                  <span>تنظيف الكل والبدء من جديد</span>
+                </button>
+                <button
+                  type="button"
                   disabled={cloudStatusLoading}
                   onClick={() => void refreshCloudBuildStatus(false)}
                   className="text-slate-700 dark:text-slate-200 hover:text-amber-600 flex items-center gap-1 disabled:opacity-50"
@@ -2381,9 +2463,24 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
             {/* Downloadable Workflow Artifacts (ZIP fallback builds) */}
             {availableArtifacts.length > 0 && (
               <div className="space-y-2">
-                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                  <Archive size={13} className="text-sky-600 dark:text-sky-400" />
-                  <span>حزم البناء الاحتياطية (Artifacts ZIP):</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <Archive size={13} className="text-sky-600 dark:text-sky-400" />
+                    <span>حزم البناء الاحتياطية (Artifacts ZIP):</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(cleaningScope)}
+                    onClick={() => handleCleanupCloudBuilds("artifacts")}
+                    className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/30 hover:bg-red-100 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800/60 text-[10px] font-bold flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {cleaningScope === "artifacts" ? (
+                      <Loader2 size={11} className="animate-spin" />
+                    ) : (
+                      <Trash2 size={11} />
+                    )}
+                    <span>تنظيف الحزم</span>
+                  </button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {availableArtifacts.slice(0, 4).map((art) => (
@@ -2426,6 +2523,22 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     سجل مهام البناء السحابي:
                   </div>
                   <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold">
+                    {cloudStatus.runs.some((r) => matchRunPlatform(r, "android")) && (
+                      <button
+                        type="button"
+                        disabled={Boolean(cleaningScope)}
+                        onClick={() => handleCleanupCloudBuilds("android_runs")}
+                        title="حذف عمليات Build Android APK & OTA Package والوسوم المرتبطة بها"
+                        className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/30 hover:bg-red-100 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800/60 flex items-center gap-1 disabled:opacity-50 ml-1"
+                      >
+                        {cleaningScope === "android_runs" ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={11} />
+                        )}
+                        <span>تنظيف Android</span>
+                      </button>
+                    )}
                     {(
                       [
                         { id: "all", label: "الكل", count: runFilterCounts.all },
@@ -3181,34 +3294,15 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
               )}
             </div>
 
-            {/* Sub-section C: Unified Versioning */}
+            {/* Sub-section C: Automatic Unified Versioning (Read-only) */}
             <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
                 <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  إدارة رقم الإصدار الموحّد في جميع المنصات
+                  رقم الإصدار الموحّد في جميع المنصات (تلقائي)
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <select
-                    value={bumpType}
-                    onChange={(e) => setBumpType(e.target.value as VersionBumpKind)}
-                    className="min-h-[38px] px-2.5 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-100 outline-none"
-                  >
-                    <option value="patch">ترقية فرعية (+0.0.1)</option>
-                    <option value="minor">إصدار ميزات (+0.1.0)</option>
-                    <option value="major">إصدار رئيسي (+1.0.0)</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    disabled={isBumpingVersion || Boolean(runningTarget)}
-                    onClick={() => void handleBumpAllVersionsNow()}
-                    className="min-h-[38px] px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-amber-600 dark:hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {isBumpingVersion ? <Loader2 size={14} className="animate-spin" /> : <ArrowUpCircle size={14} />}
-                    <span>ترقية الإصدار للكل الآن</span>
-                  </button>
-                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  يُرفع رقم الإصدار ويُوحَّد تلقائياً مع كل بناء جديد دون الحاجة لأي تدخل يدوي.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
@@ -3239,18 +3333,6 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                   </span>
                 </div>
               </div>
-
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoBumpOnBuild}
-                  onChange={(e) => setAutoBumpOnBuild(e.target.checked)}
-                  className="w-4 h-4 accent-amber-600"
-                />
-                <span>ترقية رقم الإصدار تلقائياً مع كل تحديث أو بناء جديد</span>
-              </label>
-
-              {/* Inline build logs moved next to status banner above for instant visibility */}
             </div>
           </div>
         )}

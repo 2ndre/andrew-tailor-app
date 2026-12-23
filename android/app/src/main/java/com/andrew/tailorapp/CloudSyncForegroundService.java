@@ -439,11 +439,11 @@ public class CloudSyncForegroundService extends Service {
                     () -> isServiceCancelled
                 );
                 if (needsReschedule) {
-                    BackgroundCloudSyncService.scheduleImmediateSync(getApplicationContext(), wifiOnly);
+                    BackgroundCloudSyncService.scheduleImmediateSync(getApplicationContext(), wifiOnly, 15_000L);
                 }
             } catch (Exception e) {
                 Log.e(TAG, "Headless foreground sync failed", e);
-                BackgroundCloudSyncService.scheduleImmediateSync(getApplicationContext(), wifiOnly);
+                BackgroundCloudSyncService.scheduleImmediateSync(getApplicationContext(), wifiOnly, 15_000L);
             } finally {
                 releaseWakeLock();
                 isNativeSyncRunning.set(false);

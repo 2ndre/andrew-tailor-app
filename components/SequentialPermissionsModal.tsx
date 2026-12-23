@@ -93,7 +93,7 @@ export const SequentialPermissionsModal: React.FC<
     setShowStallFallback(false);
     const timer = setTimeout(() => {
       setShowStallFallback(true);
-    }, 4000);
+    }, 3500);
     return () => clearTimeout(timer);
   }, [isRunning, activeIndex]);
 
@@ -523,10 +523,20 @@ export const SequentialPermissionsModal: React.FC<
 
                   <div className="shrink-0">
                     {state === "active" ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
-                        <RefreshCw size={12} className="animate-spin" />
-                        <span>جاري الطلب...</span>
-                      </span>
+                      showStallFallback ? (
+                        <button
+                          onClick={() => void handleSkipStep(idx)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-bold transition"
+                        >
+                          <SkipForward size={12} />
+                          <span>تخطي</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
+                          <RefreshCw size={12} className="animate-spin" />
+                          <span>جاري الطلب...</span>
+                        </span>
+                      )
                     ) : state === "granted" ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
                         <CheckCircle2 size={13} />

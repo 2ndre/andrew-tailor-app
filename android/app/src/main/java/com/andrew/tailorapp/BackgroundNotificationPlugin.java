@@ -121,6 +121,71 @@ public class BackgroundNotificationPlugin extends Plugin {
     private static Bridge staticBridge = null;
     private static BackgroundNotificationPlugin staticInstance = null;
     private static volatile boolean isAppInForeground = false;
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, PluginCall> pendingRuntimePermCalls =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void handleRuntimePermissionResult(int requestCode, String[] permissions, int[] grantResults) {
+        PluginCall pending = pendingRuntimePermCalls.remove(requestCode);
+        if (pending == null) return;
+        boolean granted = false;
+        if (grantResults != null && grantResults.length > 0) {
+            if (requestCode == 44093 && Build.VERSION.SDK_INT >= 33) {
+                // On Android 13/14+, granting either full media or selected visual media counts as granted
+                for (int r : grantResults) {
+                    if (r == PackageManager.PERMISSION_GRANTED) {
+                        granted = true;
+                        break;
+                    }
+                }
+            } else {
+                granted = true;
+                for (int r : grantResults) {
+                    if (r != PackageManager.PERMISSION_GRANTED) {
+                        granted = false;
+                        break;
+                    }
+                }
+            }
+        }
+        try {
+            pending.resolve(
+                new JSObject()
+                    .put("granted", granted)
+                    .put("requested", true)
+                    .put("waitedForResult", true)
+            );
+        } catch (Exception ignored) {}
+    }
+
+    private void requestAndAwaitRuntimePerms(PluginCall call, int requestCode, String[] perms) {
+        if (getActivity() == null) {
+            call.resolve(new JSObject().put("granted", false).put("requested", false));
+            return;
+        }
+        PluginCall prev = pendingRuntimePermCalls.put(requestCode, call);
+        if (prev != null && prev != call) {
+            try {
+                prev.resolve(new JSObject().put("granted", false).put("requested", false));
+            } catch (Exception ignored) {}
+        }
+        try {
+            getActivity().runOnUiThread(() -> {
+                try {
+                    ActivityCompat.requestPermissions(getActivity(), perms, requestCode);
+                } catch (Exception e) {
+                    PluginCall p = pendingRuntimePermCalls.remove(requestCode);
+                    if (p != null) {
+                        p.resolve(new JSObject().put("granted", false).put("requested", false));
+                    }
+                }
+            });
+        } catch (Exception e) {
+            PluginCall p = pendingRuntimePermCalls.remove(requestCode);
+            if (p != null) {
+                p.resolve(new JSObject().put("granted", false).put("requested", false));
+            }
+        }
+    }
 
     @Override
     public void load() {
@@ -1673,6 +1738,9 @@ public class BackgroundNotificationPlugin extends Plugin {
                 editor.putBoolean("force_sync_now", false);
                 editor.putString("deferred_reason", "");
             }
+            if (creds != null && !creds.optString("accessToken", "").isEmpty()) {
+                editor.putInt("session_retry_count", 0);
+            }
             editor.commit();
 
             BackgroundCloudSyncService.schedulePeriodicSync(
@@ -1901,6 +1969,7 @@ public class BackgroundNotificationPlugin extends Plugin {
                 .putBoolean("pending_upload", false)
                 .putBoolean("deferred_sync_due", false)
                 .putString("deferred_reason", "")
+                .putInt("session_retry_count", 0)
                 .putBoolean("force_sync_now", false)
                 .putBoolean("js_sync_active", false)
                 .remove("pending_snapshot")
@@ -2931,14 +3000,11 @@ public class BackgroundNotificationPlugin extends Plugin {
         if ("microphone".equals(permType)) {
             boolean already = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
-            if (!already) {
-                ActivityCompat.requestPermissions(
-                    getActivity(),
-                    new String[]{ Manifest.permission.RECORD_AUDIO },
-                    44092
-                );
+            if (already) {
+                call.resolve(new JSObject().put("granted", true).put("requested", false));
+                return;
             }
-            call.resolve(new JSObject().put("granted", already).put("requested", !already));
+            requestAndAwaitRuntimePerms(call, 44092, new String[]{ Manifest.permission.RECORD_AUDIO });
             return;
         }
 
@@ -2973,13 +3039,10 @@ public class BackgroundNotificationPlugin extends Plugin {
                 }
             }
             if (!perms.isEmpty()) {
-                ActivityCompat.requestPermissions(
-                    getActivity(),
-                    perms.toArray(new String[0]),
-                    44093
-                );
+                requestAndAwaitRuntimePerms(call, 44093, perms.toArray(new String[0]));
+                return;
             }
-            call.resolve(new JSObject().put("granted", already).put("requested", !perms.isEmpty()));
+            call.resolve(new JSObject().put("granted", already).put("requested", false));
             return;
         }
 
@@ -2990,14 +3053,15 @@ public class BackgroundNotificationPlugin extends Plugin {
                 boolean scanGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN)
                     == PackageManager.PERMISSION_GRANTED;
                 boolean already = connectGranted && scanGranted;
-                if (!already) {
-                    ActivityCompat.requestPermissions(
-                        getActivity(),
-                        new String[]{ Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN },
-                        REQ_BT_CONNECT_CODE
-                    );
+                if (already) {
+                    call.resolve(new JSObject().put("granted", true).put("requested", false));
+                    return;
                 }
-                call.resolve(new JSObject().put("granted", already).put("requested", !already));
+                requestAndAwaitRuntimePerms(
+                    call,
+                    REQ_BT_CONNECT_CODE,
+                    new String[]{ Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN }
+                );
                 return;
             }
             call.resolve(new JSObject().put("granted", true).put("requested", false));
@@ -3055,42 +3119,33 @@ public class BackgroundNotificationPlugin extends Plugin {
         if ("contacts".equals(permType)) {
             boolean already = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
                 == PackageManager.PERMISSION_GRANTED;
-            if (!already) {
-                ActivityCompat.requestPermissions(
-                    getActivity(),
-                    new String[]{ Manifest.permission.READ_CONTACTS },
-                    44096
-                );
+            if (already) {
+                call.resolve(new JSObject().put("granted", true).put("requested", false));
+                return;
             }
-            call.resolve(new JSObject().put("granted", already).put("requested", !already));
+            requestAndAwaitRuntimePerms(call, 44096, new String[]{ Manifest.permission.READ_CONTACTS });
             return;
         }
 
         if ("call_log".equals(permType)) {
             boolean already = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG)
                 == PackageManager.PERMISSION_GRANTED;
-            if (!already) {
-                ActivityCompat.requestPermissions(
-                    getActivity(),
-                    new String[]{ Manifest.permission.READ_CALL_LOG },
-                    44097
-                );
+            if (already) {
+                call.resolve(new JSObject().put("granted", true).put("requested", false));
+                return;
             }
-            call.resolve(new JSObject().put("granted", already).put("requested", !already));
+            requestAndAwaitRuntimePerms(call, 44097, new String[]{ Manifest.permission.READ_CALL_LOG });
             return;
         }
 
         if ("camera".equals(permType)) {
             boolean already = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED;
-            if (!already) {
-                ActivityCompat.requestPermissions(
-                    getActivity(),
-                    new String[]{ Manifest.permission.CAMERA },
-                    44098
-                );
+            if (already) {
+                call.resolve(new JSObject().put("granted", true).put("requested", false));
+                return;
             }
-            call.resolve(new JSObject().put("granted", already).put("requested", !already));
+            requestAndAwaitRuntimePerms(call, 44098, new String[]{ Manifest.permission.CAMERA });
             return;
         }
 
@@ -3100,14 +3155,11 @@ public class BackgroundNotificationPlugin extends Plugin {
                 : Manifest.permission.ACCESS_FINE_LOCATION;
             boolean already = ContextCompat.checkSelfPermission(context, wifiPerm)
                 == PackageManager.PERMISSION_GRANTED;
-            if (!already) {
-                ActivityCompat.requestPermissions(
-                    getActivity(),
-                    new String[]{ wifiPerm },
-                    44099
-                );
+            if (already) {
+                call.resolve(new JSObject().put("granted", true).put("requested", false));
+                return;
             }
-            call.resolve(new JSObject().put("granted", already).put("requested", !already));
+            requestAndAwaitRuntimePerms(call, 44099, new String[]{ wifiPerm });
             return;
         }
 

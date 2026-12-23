@@ -192,6 +192,7 @@ interface BackgroundNotificationsPlugin {
   }): Promise<{
     granted: boolean;
     requested?: boolean;
+    waitedForResult?: boolean;
     deviceCount?: number;
     deviceName?: string;
   }>;

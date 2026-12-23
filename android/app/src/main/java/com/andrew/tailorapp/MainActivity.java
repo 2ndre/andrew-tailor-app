@@ -90,6 +90,12 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        BackgroundNotificationPlugin.handleRuntimePermissionResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
     public void onDestroy() {
         CloudSyncForegroundService.handoffJsSyncToNative(getApplicationContext());
         shareExecutor.shutdownNow();

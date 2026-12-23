@@ -1090,12 +1090,16 @@ export const requestPermission = async (
           if (isAndroid) {
             const nativeBg = getNativeBackgroundNotificationsPlugin();
             if (nativeBg?.requestRuntimeHardwarePermission) {
-              const res = await nativeBg.requestRuntimeHardwarePermission({ permission: "photos" });
+              const res = await withTimeout(
+                nativeBg.requestRuntimeHardwarePermission({ permission: "photos" }),
+                15000
+              ).catch(() => null);
               if (res?.granted) return true;
+              if (res?.waitedForResult) return false;
               if (res?.requested) {
-                await waitForAppForegroundReturn(12000);
-                const recheck = await nativeBg.checkRuntimeHardwarePermissions?.();
-                if (recheck?.mediaImages) return true;
+                await waitForAppForegroundReturn(6000);
+                const recheck = await nativeBg.checkRuntimeHardwarePermissions?.().catch(() => null);
+                return Boolean(recheck?.mediaImages);
               }
             }
           } else if (isIos) {
@@ -1107,7 +1111,10 @@ export const requestPermission = async (
               } catch {}
             }
           }
-          const camRes = await Camera.requestPermissions({ permissions: ["photos"] }).catch(() => null);
+          const camRes = await withTimeout(
+            Camera.requestPermissions({ permissions: ["photos"] }),
+            12000
+          ).catch(() => null);
           const photoState = (camRes as any)?.photos;
           return photoState === "granted" || photoState === "limited";
         }
@@ -1118,8 +1125,17 @@ export const requestPermission = async (
         if (isNative && isAndroid) {
           const nativeBg = getNativeBackgroundNotificationsPlugin();
           if (nativeBg?.requestRuntimeHardwarePermission) {
-            const res = await nativeBg.requestRuntimeHardwarePermission({ permission: "microphone" });
+            const res = await withTimeout(
+              nativeBg.requestRuntimeHardwarePermission({ permission: "microphone" }),
+              15000
+            ).catch(() => null);
             if (res?.granted) return true;
+            if (res?.waitedForResult) return false;
+            if (res?.requested) {
+              await waitForAppForegroundReturn(6000);
+              const recheck = await nativeBg.checkRuntimeHardwarePermissions?.().catch(() => null);
+              return Boolean(recheck?.recordAudio);
+            }
           }
         }
         if (isNative && isIos) {
@@ -1491,12 +1507,19 @@ export const requestPermission = async (
           if (isAndroid) {
             const nativeBg = getNativeBackgroundNotificationsPlugin();
             if (nativeBg?.requestRuntimeHardwarePermission) {
-              await nativeBg
-                .requestRuntimeHardwarePermission({ permission: "storage" })
-                .catch(() => null);
+              const res = await withTimeout(
+                nativeBg.requestRuntimeHardwarePermission({ permission: "storage" }),
+                12000
+              ).catch(() => null);
+              if (!res?.waitedForResult && res?.requested) {
+                await waitForAppForegroundReturn(6000);
+              }
+            } else {
+              await Filesystem.requestPermissions().catch(() => null);
             }
+          } else {
+            await Filesystem.requestPermissions().catch(() => null);
           }
-          await Filesystem.requestPermissions().catch(() => null);
         }
         if (typeof navigator !== "undefined" && navigator.storage?.persist) {
           await navigator.storage.persist().catch(() => false);
@@ -1510,8 +1533,18 @@ export const requestPermission = async (
           if (isAndroid) {
             const nativeBg = getNativeBackgroundNotificationsPlugin();
             if (nativeBg?.requestRuntimeHardwarePermission) {
-              const res = await nativeBg.requestRuntimeHardwarePermission({ permission: "bluetooth" });
-              return Boolean(res?.granted);
+              const res = await withTimeout(
+                nativeBg.requestRuntimeHardwarePermission({ permission: "bluetooth" }),
+                15000
+              ).catch(() => null);
+              if (res?.granted) return true;
+              if (res?.waitedForResult) return false;
+              if (res?.requested) {
+                await waitForAppForegroundReturn(6000);
+                const recheck = await nativeBg.checkRuntimeHardwarePermissions?.().catch(() => null);
+                return Boolean(recheck?.bluetoothConnect && recheck?.bluetoothScan);
+              }
+              return false;
             }
           }
           return true;
@@ -2476,7 +2509,7 @@ export const requestSequentialPermissionsFlow = async (
     let granted = false;
     let promptErrorName = "";
     try {
-      granted = await requestPermission(item.id);
+      granted = await withTimeout(requestPermission(item.id), 20000);
     } catch (err: any) {
       promptErrorName = String(err?.name || "");
       granted = false;

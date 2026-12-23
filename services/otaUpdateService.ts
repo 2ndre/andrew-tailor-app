@@ -14,7 +14,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.7";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.5";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -3136,6 +3136,293 @@ export async function cancelCloudBuildRunApi(options: {
   return data;
 }
 
+export type CloudBuildCleanupScope =
+  | "all"
+  | "artifacts"
+  | "runs"
+  | "releases"
+  | "android_runs";
+
+export interface CloudBuildCleanupResult {
+  ok: boolean;
+  repoSlug: string;
+  scope: CloudBuildCleanupScope;
+  deletedRuns: number;
+  deletedArtifacts: number;
+  deletedReleases: number;
+  deletedTags: number;
+  deletedLocalFiles: number;
+  errors: string[];
+  message: string;
+}
+
+async function runBatchConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  let idx = 0;
+  const workers = Array.from(
+    { length: Math.min(Math.max(1, concurrency), items.length) },
+    async () => {
+      while (idx < items.length) {
+        const current = items[idx++];
+        await fn(current);
+      }
+    }
+  );
+  await Promise.all(workers);
+}
+
+async function cleanupCloudBuildDirect(
+  token: string,
+  repoSlug: string,
+  scope: CloudBuildCleanupScope
+): Promise<CloudBuildCleanupResult> {
+  const cleanSlug = normalizeGithubRepoSlugClient(repoSlug);
+  if (!cleanSlug.includes("/") || !token.trim()) {
+    throw new Error("يرجى إدخال رمز GitHub Token وتحديد المستودع أولاً.");
+  }
+
+  const headers = buildGithubApiHeaders(token.trim());
+  const errors: string[] = [];
+  let deletedRuns = 0;
+  let deletedArtifacts = 0;
+  let deletedReleases = 0;
+  let deletedTags = 0;
+  const pushErr = (msg: string) => {
+    if (errors.length < 5 && msg) errors.push(msg);
+  };
+
+  if (scope === "all" || scope === "artifacts") {
+    const artifactIds: number[] = [];
+    for (let page = 1; page <= 5; page++) {
+      const res = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/actions/artifacts?per_page=100&page=${page}`,
+        { headers }
+      ).catch(() => null);
+      if (!res || !res.ok) {
+        if (res) pushErr(`تعذر قراءة حزم البناء (${res.status}).`);
+        break;
+      }
+      const data = await res.json().catch(() => null);
+      const list = Array.isArray(data?.artifacts) ? data.artifacts : [];
+      if (list.length === 0) break;
+      for (const a of list) {
+        if (a?.id) artifactIds.push(Number(a.id));
+      }
+      if (list.length < 100) break;
+    }
+
+    await runBatchConcurrency(artifactIds, 4, async (artId) => {
+      const delRes = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/actions/artifacts/${artId}`,
+        { method: "DELETE", headers }
+      ).catch(() => null);
+      if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
+        deletedArtifacts++;
+      } else if (delRes) {
+        pushErr(`تعذر حذف الحزمة #${artId} (${delRes.status}).`);
+      }
+    });
+  }
+
+  if (scope === "all" || scope === "runs" || scope === "android_runs") {
+    const runsToDelete: Array<{ id: number; status: string }> = [];
+    for (let page = 1; page <= 5; page++) {
+      const res = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/actions/runs?per_page=100&page=${page}`,
+        { headers }
+      ).catch(() => null);
+      if (!res || !res.ok) {
+        if (res) pushErr(`تعذر قراءة سجل العمليات (${res.status}).`);
+        break;
+      }
+      const data = await res.json().catch(() => null);
+      const list = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+      if (list.length === 0) break;
+      for (const r of list) {
+        if (!r?.id) continue;
+        if (scope === "android_runs") {
+          const hint = `${r.path || ""} ${r.name || ""} ${r.display_title || ""}`.toLowerCase();
+          if (
+            !hint.includes("android") &&
+            !hint.includes("apk") &&
+            !hint.includes("android-build")
+          ) {
+            continue;
+          }
+        }
+        runsToDelete.push({ id: Number(r.id), status: String(r.status || "") });
+      }
+      if (list.length < 100) break;
+    }
+
+    const activeRuns = runsToDelete.filter((r) => r.status !== "completed");
+    if (activeRuns.length > 0) {
+      await runBatchConcurrency(activeRuns, 4, async (run) => {
+        await fetch(
+          `https://api.github.com/repos/${cleanSlug}/actions/runs/${run.id}/cancel`,
+          { method: "POST", headers }
+        ).catch(() => null);
+        await fetch(
+          `https://api.github.com/repos/${cleanSlug}/actions/runs/${run.id}/force-cancel`,
+          { method: "POST", headers }
+        ).catch(() => null);
+      });
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+
+    await runBatchConcurrency(runsToDelete, 4, async (run) => {
+      const delRes = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/actions/runs/${run.id}`,
+        { method: "DELETE", headers }
+      ).catch(() => null);
+      if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
+        deletedRuns++;
+      } else if (delRes) {
+        pushErr(`تعذر حذف العملية #${run.id} (${delRes.status}).`);
+      }
+    });
+  }
+
+  if (scope === "all" || scope === "releases") {
+    const releaseIds: number[] = [];
+    for (let page = 1; page <= 5; page++) {
+      const res = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/releases?per_page=100&page=${page}`,
+        { headers }
+      ).catch(() => null);
+      if (!res || !res.ok) {
+        if (res) pushErr(`تعذر قراءة الإصدارات (${res.status}).`);
+        break;
+      }
+      const list = await res.json().catch(() => null);
+      if (!Array.isArray(list) || list.length === 0) break;
+      for (const rel of list) {
+        if (rel?.id) releaseIds.push(Number(rel.id));
+      }
+      if (list.length < 100) break;
+    }
+
+    await runBatchConcurrency(releaseIds, 4, async (relId) => {
+      const delRes = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/releases/${relId}`,
+        { method: "DELETE", headers }
+      ).catch(() => null);
+      if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
+        deletedReleases++;
+      } else if (delRes) {
+        pushErr(`تعذر حذف الإصدار #${relId} (${delRes.status}).`);
+      }
+    });
+  }
+
+  if (scope === "all" || scope === "releases" || scope === "android_runs") {
+    const tagsToDelete: string[] = [];
+    for (let page = 1; page <= 5; page++) {
+      const res = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/tags?per_page=100&page=${page}`,
+        { headers }
+      ).catch(() => null);
+      if (!res || !res.ok) break;
+      const list = await res.json().catch(() => null);
+      if (!Array.isArray(list) || list.length === 0) break;
+      for (const t of list) {
+        const name = String(t?.name || "").trim();
+        if (!name) continue;
+        if (scope === "android_runs") {
+          if (/^build-android-/i.test(name)) tagsToDelete.push(name);
+        } else if (
+          /^v\d+\.\d+\.\d+/i.test(name) ||
+          /^build-(android|windows|ios|all)-/i.test(name)
+        ) {
+          tagsToDelete.push(name);
+        }
+      }
+      if (list.length < 100) break;
+    }
+
+    await runBatchConcurrency(tagsToDelete, 4, async (tagName) => {
+      const delRes = await fetch(
+        `https://api.github.com/repos/${cleanSlug}/git/refs/tags/${encodeURIComponent(tagName)}`,
+        { method: "DELETE", headers }
+      ).catch(() => null);
+      if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
+        deletedTags++;
+      }
+    });
+  }
+
+  const parts: string[] = [];
+  if (deletedRuns > 0) parts.push(`${deletedRuns} عملية بناء`);
+  if (deletedArtifacts > 0) parts.push(`${deletedArtifacts} حزمة احتياطية`);
+  if (deletedReleases > 0) parts.push(`${deletedReleases} إصدار`);
+  if (deletedTags > 0) parts.push(`${deletedTags} وسم`);
+
+  return {
+    ok: errors.length === 0 || parts.length > 0,
+    repoSlug: cleanSlug,
+    scope,
+    deletedRuns,
+    deletedArtifacts,
+    deletedReleases,
+    deletedTags,
+    deletedLocalFiles: 0,
+    errors,
+    message:
+      parts.length > 0
+        ? `تم التنظيف بنجاح من GitHub: حذف ${parts.join(" و ")}.`
+        : errors.length > 0
+          ? `تعذر إكمال التنظيف بالكامل: ${errors[0]}`
+          : "لا توجد ملفات أو عمليات قديمة للحذف — المستودع نظيف بالفعل وجاهز للبدء من جديد.",
+  };
+}
+
+export async function cleanupCloudBuildHistoryApi(options: {
+  token?: string;
+  repoSlug: string;
+  scope?: CloudBuildCleanupScope;
+}): Promise<CloudBuildCleanupResult> {
+  const cleanToken = options.token?.trim() || "";
+  const cleanSlug = options.repoSlug?.trim() || "";
+  const scope: CloudBuildCleanupScope = options.scope || "all";
+  const isStandaloneApp = Capacitor.isNativePlatform() || isElectron();
+
+  if (isStandaloneApp && cleanToken && cleanSlug) {
+    return cleanupCloudBuildDirect(cleanToken, cleanSlug, scope);
+  }
+
+  try {
+    const res = await fetchApiWithFallback(
+      "/api/cloud-build/cleanup",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: cleanToken,
+          repoSlug: cleanSlug,
+          scope,
+        }),
+      },
+      120000
+    );
+    const data = await res.json().catch(() => null);
+    if (res.ok && data) {
+      return data as CloudBuildCleanupResult;
+    }
+    if (cleanToken && cleanSlug) {
+      return cleanupCloudBuildDirect(cleanToken, cleanSlug, scope);
+    }
+    throw new Error(data?.message || "تعذر تنظيف عمليات البناء والملفات.");
+  } catch (err: any) {
+    if (cleanToken && cleanSlug) {
+      return cleanupCloudBuildDirect(cleanToken, cleanSlug, scope);
+    }
+    throw err;
+  }
+}
+
 export async function fetchCloudBuildRunDiagnostics(options: {
   token?: string;
   repoSlug: string;
@@ -3568,45 +3855,75 @@ export async function checkGithubForAppUpdate(options?: {
       throw new Error("تعذر تحديد اسم المستودع على GitHub.");
     }
     const relRes = await githubDirectJsonRequest<any[]>(
-      `https://api.github.com/repos/${normSlug}/releases?per_page=5`,
+      `https://api.github.com/repos/${normSlug}/releases?per_page=10`,
       buildGithubApiHeaders(cleanToken),
       15000
     );
     if (!relRes.ok) {
       throw new Error(`تعذر الوصول إلى إصدارات GitHub (${relRes.status}).`);
     }
-    const rawRels = (Array.isArray(relRes.data) ? relRes.data : []).filter((r: any) => !r.draft);
-    const firstRel = rawRels[0] || null;
+    const getRelEffectiveTs = (rel: any): number => {
+      let maxTs = Date.parse(String(rel?.published_at || rel?.created_at || "")) || 0;
+      const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+      for (const a of assets) {
+        const aTs = Date.parse(String(a?.updated_at || a?.created_at || "")) || 0;
+        if (aTs > maxTs) maxTs = aTs;
+      }
+      return maxTs;
+    };
+    const rawRels = (Array.isArray(relRes.data) ? relRes.data : [])
+      .filter((r: any) => !r.draft)
+      .sort((a: any, b: any) => getRelEffectiveTs(b) - getRelEffectiveTs(a));
+    const mapAsset = (r: any, a: any): CloudReleaseAssetInfo => {
+      const n = String(a?.name || "");
+      return {
+        id: Number(a.id),
+        name: n,
+        sizeInBytes: Number(a.size || 0),
+        createdAt: String(a.updated_at || a.created_at || r.published_at || ""),
+        tagName: String(r.tag_name || ""),
+        browserDownloadUrl: String(a.browser_download_url || ""),
+        apiUrl: String(a.url || ""),
+        platformKind: n.toLowerCase().endsWith(".apk")
+          ? "android"
+          : n.toLowerCase().endsWith(".exe")
+            ? "windows"
+            : n.toLowerCase().endsWith(".ipa")
+              ? "ios"
+              : "ota",
+      };
+    };
     const findAsset = (pred: (n: string) => boolean): CloudReleaseAssetInfo | null => {
       for (const r of rawRels) {
         for (const a of r.assets || []) {
           const n = String(a?.name || "");
           if (pred(n.toLowerCase())) {
-            return {
-              id: Number(a.id),
-              name: n,
-              sizeInBytes: Number(a.size || 0),
-              createdAt: String(a.updated_at || a.created_at || r.published_at || ""),
-              tagName: String(r.tag_name || ""),
-              browserDownloadUrl: String(a.browser_download_url || ""),
-              apiUrl: String(a.url || ""),
-              platformKind: n.toLowerCase().endsWith(".apk")
-                ? "android"
-                : n.toLowerCase().endsWith(".exe")
-                  ? "windows"
-                  : n.toLowerCase().endsWith(".ipa")
-                    ? "ios"
-                    : "ota",
-            };
+            return mapAsset(r, a);
           }
         }
       }
       return null;
     };
 
-    const otaReleaseAsset = findAsset((n) => n === "andrew_app_update_package.zip");
-    const metaReleaseAsset = otaReleaseAsset
-      ? findAsset((n) => n === "andrew_app_update_meta.json")
+    const otaRel = rawRels.find((r: any) =>
+      (r.assets || []).some((a: any) => String(a?.name || "").toLowerCase() === "andrew_app_update_package.zip")
+    ) || null;
+    const firstRel = otaRel || rawRels[0] || null;
+    const otaReleaseAsset = otaRel
+      ? (() => {
+          const a = (otaRel.assets || []).find(
+            (x: any) => String(x?.name || "").toLowerCase() === "andrew_app_update_package.zip"
+          );
+          return a ? mapAsset(otaRel, a) : null;
+        })()
+      : null;
+    const metaReleaseAsset = otaRel
+      ? (() => {
+          const a = (otaRel.assets || []).find(
+            (x: any) => String(x?.name || "").toLowerCase() === "andrew_app_update_meta.json"
+          );
+          return a ? mapAsset(otaRel, a) : null;
+        })()
       : null;
 
     let remoteMeta: OtaUpdateMeta | null = null;
@@ -3628,7 +3945,7 @@ export async function checkGithubForAppUpdate(options?: {
     const tagName = String(firstRel?.tag_name || otaReleaseAsset?.tagName || "");
     const tagVer = tagName.replace(/^v/i, "").match(/\d+\.\d+\.\d+/)?.[0] || "";
     const publishedAt =
-      remoteMeta?.publishedAt || String(firstRel?.published_at || otaReleaseAsset?.createdAt || "");
+      remoteMeta?.publishedAt || String(otaReleaseAsset?.createdAt || firstRel?.published_at || "");
 
     if (!remoteMeta && otaReleaseAsset) {
       remoteMeta = {
@@ -3701,7 +4018,15 @@ export async function checkGithubForAppUpdate(options?: {
     isAlreadyInstalled = true;
   } else {
     const semverDiff = compareSemver(remoteVer, effectiveCurrentVer);
-    if (semverDiff < 0) {
+    const currentBuildMs = installedOta?.installedAt
+      ? Date.parse(installedOta.installedAt)
+      : FACTORY_BUILT_AT_MS;
+    const isStrictlyNewerTimestamp =
+      !Number.isNaN(remotePubMs) &&
+      remotePubMs > 0 &&
+      currentBuildMs > 0 &&
+      remotePubMs > currentBuildMs + 300_000;
+    if (semverDiff < 0 && !isStrictlyNewerTimestamp) {
       isAlreadyInstalled = true;
     } else if (
       remoteAssetPkgId &&

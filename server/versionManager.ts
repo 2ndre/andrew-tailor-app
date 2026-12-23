@@ -304,6 +304,7 @@ export function applyMultiPlatformVersion(
 export function bumpAllPlatformVersions(
   options: {
     bumpType?: VersionBumpKind;
+    minBaseVersion?: string;
     cwd?: string;
   } = {}
 ): MultiPlatformVersionSnapshot {
@@ -315,6 +316,7 @@ export function bumpAllPlatformVersions(
     current.platforms.web,
     current.platforms.androidVersion,
     current.platforms.iosVersion,
+    ...(options.minBaseVersion ? [options.minBaseVersion] : []),
   ];
   let highest = parseSemver(current.version);
   for (const c of candidates) {

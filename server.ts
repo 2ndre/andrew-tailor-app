@@ -32,6 +32,8 @@ import {
   checkGithubOtaUpdates,
   cancelCloudBuildRun,
   getCloudBuildRunDiagnostics,
+  cleanupCloudBuildHistory,
+  CloudBuildCleanupScope,
 } from "./server/platformBuilder.js";
 import {
   getAndroidKeystoreStatus,
@@ -660,6 +662,32 @@ async function startServer() {
       return res.status(400).json({
         ok: false,
         message: err?.message || "تعذر قراءة سجل أخطاء البناء السحابي.",
+      });
+    }
+  });
+
+  const ALLOWED_CLEANUP_SCOPES = new Set<CloudBuildCleanupScope>([
+    "all",
+    "artifacts",
+    "runs",
+    "releases",
+    "android_runs",
+  ]);
+
+  app.post("/api/cloud-build/cleanup", async (req, res) => {
+    try {
+      const token = String(req.body?.token || "");
+      const repoSlug = String(req.body?.repoSlug || "");
+      const rawScope = String(req.body?.scope || "all") as CloudBuildCleanupScope;
+      const scope: CloudBuildCleanupScope = ALLOWED_CLEANUP_SCOPES.has(rawScope)
+        ? rawScope
+        : "all";
+      const result = await cleanupCloudBuildHistory({ token, repoSlug, scope });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({
+        ok: false,
+        message: err?.message || "تعذر تنظيف عمليات البناء والملفات.",
       });
     }
   });
