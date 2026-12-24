@@ -423,9 +423,20 @@ export async function syncAndroidKeystoreToGithub(options: {
     "User-Agent": "Andrew-Tailor-Cloud-Builder",
   };
 
-  const pkRes = await fetch(`https://api.github.com/repos/${cleanSlug}/actions/secrets/public-key`, {
-    headers,
-  });
+  const fetchWithTimeout = async (url: string, init: RequestInit): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const pkRes = await fetchWithTimeout(
+    `https://api.github.com/repos/${cleanSlug}/actions/secrets/public-key`,
+    { headers }
+  );
   const pkJson = (await pkRes.json().catch(() => null)) as { key_id?: string; key?: string; message?: string } | null;
   if (!pkRes.ok || !pkJson?.key_id || !pkJson?.key) {
     throw new Error(
@@ -449,7 +460,7 @@ export async function syncAndroidKeystoreToGithub(options: {
     const encBytes = sodium.crypto_box_seal(binSec, binKey);
     const encryptedValue = sodium.to_base64(encBytes, sodium.base64_variants.ORIGINAL);
 
-    const putRes = await fetch(
+    const putRes = await fetchWithTimeout(
       `https://api.github.com/repos/${cleanSlug}/actions/secrets/${encodeURIComponent(secretName)}`,
       {
         method: "PUT",

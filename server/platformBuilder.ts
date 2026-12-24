@@ -582,17 +582,15 @@ export async function runAllowlistedBuild(
       if (options.bumpVersion === true) {
         performVersionBump();
       }
-      if (!env.distReady || options.bumpVersion === true) {
-        const built = await buildWebCore();
-        if (!built) {
-          return {
-            success: false,
-            target,
-            durationMs: Date.now() - startedAt,
-            logs: logs.join("\n"),
-            messageAr: "فشل بناء ملفات الويب قبل المزامنة مع أندرويد.",
-          };
-        }
+      const built = await buildWebCore();
+      if (!built) {
+        return {
+          success: false,
+          target,
+          durationMs: Date.now() - startedAt,
+          logs: logs.join("\n"),
+          messageAr: "فشل بناء ملفات الويب قبل المزامنة مع أندرويد.",
+        };
       }
       logs.push(">> Syncing built bundle into Android Capacitor project (npx cap copy android)...");
       const capRes = await runProcess(npxCmd, ["cap", "copy", "android"], cwd, 120000);
@@ -618,8 +616,9 @@ export async function runAllowlistedBuild(
       if (!env.hasGradleWrapper) missingTools.push("Gradle Wrapper");
 
       if (missingTools.length > 0) {
-        if (!env.distReady) {
-          await buildWebCore();
+        const built = await buildWebCore();
+        if (!built) {
+          logs.push(">> Warning: fresh web build failed; attempting copy with existing dist/ assets.");
         }
         const capRes = await runProcess(npxCmd, ["cap", "copy", "android"], cwd, 120000);
         if (capRes.output) logs.push(capRes.output);
@@ -1145,32 +1144,45 @@ export async function createPlatformDownloadArtifact(
         "name: Build iOS App Archive (macOS)",
         "on:",
         "  workflow_dispatch:",
+        "  push:",
+        "    tags:",
+        "      - 'build-ios-*'",
+        "permissions:",
+        "  contents: write",
+        "concurrency:",
+        "  group: ios-build-${{ github.ref }}",
+        "  cancel-in-progress: true",
         "jobs:",
         "  build:",
         "    runs-on: macos-latest",
+        "    timeout-minutes: 45",
         "    steps:",
         "      - uses: actions/checkout@v4",
         "      - uses: actions/setup-node@v4",
         "        with:",
         "          node-version: 20",
-        "      - run: npm install --legacy-peer-deps",
+        "          cache: 'npm'",
+        "      - run: npm install --legacy-peer-deps --no-audit --no-fund",
         "      - run: npm run lint",
         "      - run: npm run build",
         "      - run: |",
         "          if [ ! -d \"ios\" ]; then npx cap add ios; fi",
-        "          npx cap copy ios",
-        "          cd ios/App && pod install --repo-update",
+        "          npx cap sync ios || npx cap copy ios",
+        "          cd ios/App && pod install || pod install --repo-update",
         "      - name: Build Unsigned iOS Archive",
         "        run: |",
         "          mkdir -p build",
         "          cd ios/App",
-        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath ../../build/Andrew-Tailor.xcarchive archive IPHONEOS_DEPLOYMENT_TARGET=13.0 DEVELOPMENT_TEAM=\"\" CODE_SIGN_IDENTITY=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
+        "          if [ ! -d \"App.xcworkspace\" ]; then echo \"::error::App.xcworkspace not found\"; exit 1; fi",
+        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath ../../build/Andrew-Tailor.xcarchive archive IPHONEOS_DEPLOYMENT_TARGET=13.0 ONLY_ACTIVE_ARCH=NO DEVELOPMENT_TEAM=\"\" CODE_SIGN_IDENTITY=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
         "      - name: Package IPA Payload",
         "        run: |",
         "          APP_VER=$(node -e \"console.log(require('./package.json').version || '3.2.5')\")",
-        "          mkdir -p build/Payload",
-        "          cp -R build/Andrew-Tailor.xcarchive/Products/Applications/*.app build/Payload/",
-        "          cd build && zip -r \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
+        "          APP_BUNDLE=$(find build/Andrew-Tailor.xcarchive/Products/Applications -maxdepth 1 -name \"*.app\" | head -n 1)",
+        "          if [ -z \"$APP_BUNDLE\" ] || [ ! -d \"$APP_BUNDLE\" ]; then echo \"::error::Built .app bundle not found\"; exit 1; fi",
+        "          rm -rf build/Payload && mkdir -p build/Payload",
+        "          cp -R \"$APP_BUNDLE\" build/Payload/",
+        "          cd build && zip -qry \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
         "",
       ].join("\n")
     );
@@ -1239,16 +1251,24 @@ function collectCleanProjectSourceFiles(
         }
         recurse(fullPath);
       } else if (entry.isFile()) {
+        const baseLower = entry.name.toLowerCase();
+        const isSecretEnvFile =
+          baseLower === ".env" ||
+          (baseLower.startsWith(".env.") && baseLower !== ".env.example");
         if (
-          relPosix === ".env" ||
-          relPosix === ".env.local" ||
+          isSecretEnvFile ||
           relPosix === "webPushSubscriptions.json" ||
           relPosix === "android/local.properties" ||
-          relPosix.endsWith(".map") ||
-          relPosix.endsWith(".iml") ||
-          relPosix.endsWith(".keystore") ||
-          relPosix.endsWith(".jks") ||
-          relPosix.endsWith(".p12") ||
+          baseLower.endsWith(".map") ||
+          baseLower.endsWith(".iml") ||
+          baseLower.endsWith(".keystore") ||
+          baseLower.endsWith(".jks") ||
+          baseLower.endsWith(".p12") ||
+          baseLower.endsWith(".p8") ||
+          baseLower.endsWith(".pem") ||
+          baseLower.endsWith(".key") ||
+          baseLower.endsWith(".mobileprovision") ||
+          baseLower.endsWith(".certsigningrequest") ||
           isUnusedAistudioAttachment(relPosix)
         ) {
           continue;
@@ -1322,6 +1342,44 @@ interface GhApiResult<T = any> {
   rateLimitResetUnix: number | null;
   rateLimitRemaining: number | null;
   rateLimitLimit: number | null;
+}
+
+function isAllowedGithubDownloadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "github.com" ||
+      host.endsWith(".github.com") ||
+      host === "githubusercontent.com" ||
+      host.endsWith(".githubusercontent.com") ||
+      host.endsWith(".blob.core.windows.net") ||
+      host.endsWith(".s3.amazonaws.com") ||
+      host.endsWith(".amazonaws.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeDownloadFilename(name: string, fallback: string): string {
+  const base = path.basename(String(name || "")).replace(/[\r\n"<>|:*?\\]/g, "_").trim();
+  return base || fallback;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 30000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function ghApiRequest<T = any>(
@@ -1618,7 +1676,7 @@ function createGitAskPassEnv(token: string, tmpBase: string): {
   if (process.platform === "win32") {
     fs.writeFileSync(
       askPassPath,
-      `@echo off\r\nif "%~1"=="" goto tok\r\necho %~1 | findstr /I "Username" >nul && (echo x-access-token& exit /b 0)\r\n:tok\r\necho ${token}\r\n`,
+      `@echo off\r\nsetlocal DisableDelayedExpansion\r\nif "%~1"=="" goto tok\r\necho %~1 | findstr /I "Username" >nul && (echo x-access-token& exit /b 0)\r\n:tok\r\necho %ANDREW_GH_SYNC_TOKEN%\r\n`,
       "utf8"
     );
   } else {
@@ -2328,16 +2386,12 @@ export async function syncProjectAndTriggerCloudBuild(options: {
         }
 
         const rawErr = String((dispRes.data as any)?.message || dispRes.rawText || "");
-        // If Actions is disabled on a private repo (or status 403/422 with Actions error), auto-heal by making it Public!
+        // Retry after explicitly enabling Actions permissions (never silently change repo visibility from private to public)
         if (
           (dispRes.status === 403 || dispRes.status === 422) &&
-          (rawErr.toLowerCase().includes("action") || rawErr.toLowerCase().includes("disabled") || repoRes.data?.private)
+          (rawErr.toLowerCase().includes("action") || rawErr.toLowerCase().includes("disabled"))
         ) {
           try {
-            await ghApiRequest(token, `/repos/${cleanSlug}`, {
-              method: "PATCH",
-              body: JSON.stringify({ private: false }),
-            });
             await ghApiRequest(token, `/repos/${cleanSlug}/actions/permissions`, {
               method: "PUT",
               body: JSON.stringify({ enabled: true, allowed_actions: "all" }),
@@ -2646,14 +2700,16 @@ export async function downloadCloudReleaseAssetPayload(options: {
 
   let metaData: { name?: string; content_type?: string; browser_download_url?: string } | null = null;
   try {
-    const mRes = await fetch(apiUrl, { method: "GET", headers: metaHeaders });
+    const mRes = await fetchWithTimeout(apiUrl, { method: "GET", headers: metaHeaders }, 30000);
     if (mRes.ok) {
       metaData = (await mRes.json().catch(() => null)) as any;
     }
   } catch {}
 
-  const resolvedName =
-    metaData?.name || options.fallbackFilename || `andrew-release-asset-${options.assetId}`;
+  const resolvedName = sanitizeDownloadFilename(
+    metaData?.name || options.fallbackFilename || "",
+    `andrew-release-asset-${Number(options.assetId)}`
+  );
 
   const downloadHeaders: Record<string, string> = {
     Accept: "application/octet-stream",
@@ -2664,28 +2720,40 @@ export async function downloadCloudReleaseAssetPayload(options: {
     downloadHeaders.Authorization = `Bearer ${token}`;
   }
 
-  const initRes = await fetch(apiUrl, {
-    method: "GET",
-    redirect: "manual",
-    headers: downloadHeaders,
-  });
+  const initRes = await fetchWithTimeout(
+    apiUrl,
+    {
+      method: "GET",
+      redirect: "manual",
+      headers: downloadHeaders,
+    },
+    120000
+  );
 
   let binRes: Response;
   if (initRes.status >= 300 && initRes.status < 400) {
     const location = initRes.headers.get("location");
-    if (!location) {
-      throw new Error("تعذر الحصول على رابط تنزيل الملف من صفحة الإصدارات.");
+    if (!location || !isAllowedGithubDownloadUrl(location)) {
+      throw new Error("تعذر التحقق من أمان رابط تنزيل الملف من خادم الإصدارات.");
     }
-    binRes = await fetch(location, { method: "GET" });
+    binRes = await fetchWithTimeout(location, { method: "GET" }, 120000);
   } else {
     binRes = initRes;
   }
 
-  if (!binRes.ok && metaData?.browser_download_url) {
-    binRes = await fetch(metaData.browser_download_url, {
-      method: "GET",
-      headers: { "User-Agent": "Andrew-Tailor-Cloud-Builder" },
-    });
+  if (
+    !binRes.ok &&
+    metaData?.browser_download_url &&
+    isAllowedGithubDownloadUrl(metaData.browser_download_url)
+  ) {
+    binRes = await fetchWithTimeout(
+      metaData.browser_download_url,
+      {
+        method: "GET",
+        headers: { "User-Agent": "Andrew-Tailor-Cloud-Builder" },
+      },
+      120000
+    );
   }
 
   if (!binRes.ok) {
@@ -2725,24 +2793,28 @@ export async function downloadCloudBuildArtifactPayload(options: {
   const cleanSlug = validateRepoSlugOrThrow(options.repoSlug);
   const artifactUrl = `https://api.github.com/repos/${cleanSlug}/actions/artifacts/${Number(options.artifactId)}/zip`;
 
-  const initRes = await fetch(artifactUrl, {
-    method: "GET",
-    redirect: "manual",
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "Andrew-Tailor-Cloud-Builder",
+  const initRes = await fetchWithTimeout(
+    artifactUrl,
+    {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Andrew-Tailor-Cloud-Builder",
+      },
     },
-  });
+    120000
+  );
 
   let zipRes: Response;
   if (initRes.status >= 300 && initRes.status < 400) {
     const location = initRes.headers.get("location");
-    if (!location) {
-      throw new Error("تعذر الحصول على رابط تنزيل الملف من خادم البناء.");
+    if (!location || !isAllowedGithubDownloadUrl(location)) {
+      throw new Error("تعذر التحقق من أمان رابط تنزيل الحزمة من خادم البناء.");
     }
-    zipRes = await fetch(location, { method: "GET" });
+    zipRes = await fetchWithTimeout(location, { method: "GET" }, 120000);
   } else {
     zipRes = initRes;
   }
@@ -2766,7 +2838,10 @@ export async function downloadCloudBuildArtifactPayload(options: {
 
       if (installerEntry) {
         const [entryName, entryBytes] = installerEntry;
-        const baseName = path.basename(entryName);
+        const baseName = sanitizeDownloadFilename(
+          entryName,
+          `andrew-cloud-artifact-${Number(options.artifactId)}`
+        );
         const lower = baseName.toLowerCase();
         const contentType = lower.endsWith(".apk")
           ? "application/vnd.android.package-archive"
@@ -3048,7 +3123,7 @@ export async function checkGithubOtaUpdates(options: {
   }
 
   const fetchGh = async <T = any>(apiPath: string) => {
-    const res = await fetch(`https://api.github.com${apiPath}`, { headers });
+    const res = await fetchWithTimeout(`https://api.github.com${apiPath}`, { headers }, 30000);
     const text = await res.text();
     let data: T | null = null;
     try {
@@ -3473,25 +3548,46 @@ function diagnoseCloudBuildFailureAr(options: {
   }
 
   if (
+    lower.includes("app.xcworkspace not found") ||
+    lower.includes("built .app bundle not found") ||
     lower.includes("xcodebuild") ||
     lower.includes("pod install") ||
     lower.includes("cocoapods") ||
+    lower.includes("cdn: trunk") ||
     lower.includes("iphoneos")
   ) {
     return {
       diagnosisTitleAr: "فشل بناء حزمة الآيفون (iOS IPA)",
       diagnosisAr:
-        "حدث خطأ على خادم macOS أثناء تحديث CocoaPods أو أرشفة المشروع عبر Xcode.",
+        "حدث خطأ على خادم macOS أثناء تحديث مستودع CocoaPods أو إنشاء ملف الأرشيف (.app) عبر Xcode.",
       solutionAr:
-        "راجع السطور الأخيرة في السجل؛ وإذا كان الخطأ مؤقتاً في شبكة CocoaPods فاضغط زر «إعادة» ليعيد المحاولة.",
+        "إذا كان السبب انقطاع شبكة CocoaPods CDN أو عدم العثور على App.xcworkspace، اضغط زر «إعادة» ليُعاد التثبيت بوضع repo-update.",
     };
   }
 
-  if (lower.includes("npm err") || lower.includes("npm error") || lower.includes("eresolve")) {
+  if (
+    lower.includes("gh release create") ||
+    (lower.includes("release") && lower.includes("already exists"))
+  ) {
+    return {
+      diagnosisTitleAr: "تعارض في نشر الإصدار (Release Tag)",
+      diagnosisAr:
+        "كان الإصدار يحمل نفس رقم النسخة أثناء النشر المتزامن لأكثر من منصة على GitHub Releases.",
+      solutionAr:
+        "تم تفعيل التحديث الآمن (--clobber) في ملفات البناء؛ يمكنك رفع رقم الإصدار أو الضغط على «إعادة» لنشر الملفات مباشرة.",
+    };
+  }
+
+  if (
+    lower.includes("npm err") ||
+    lower.includes("npm error") ||
+    lower.includes("eresolve") ||
+    lower.includes("lockfile")
+  ) {
     return {
       diagnosisTitleAr: "تعذر تثبيت مكتبات المشروع (npm)",
       diagnosisAr:
-        "واجهت بيئة البناء مشكلة أثناء تثبيت حزم package.json أو تنزيلها من الخادم.",
+        "واجهت بيئة البناء مشكلة أثناء تثبيت حزم package.json أو عدم توافق ملف القفل (lockfile) مع الحزم الحالية.",
       solutionAr:
         "اضغط زر «إعادة» للتأكد من أنه ليس انقطاعاً مؤقتاً في الشبكة، أو راجع الحزمة المذكورة في السجل.",
     };
@@ -3598,7 +3694,7 @@ export async function getCloudBuildRunDiagnostics(options: {
   let cleanLog = "";
   if (targetJob?.id) {
     try {
-      const logInitRes = await fetch(
+      const logInitRes = await fetchWithTimeout(
         `https://api.github.com/repos/${cleanSlug}/actions/jobs/${targetJob.id}/logs`,
         {
           method: "GET",
@@ -3609,14 +3705,15 @@ export async function getCloudBuildRunDiagnostics(options: {
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "Andrew-Tailor-Cloud-Builder",
           },
-        }
+        },
+        30000
       );
 
       let finalLogRes: Response | null = null;
       if (logInitRes.status >= 300 && logInitRes.status < 400) {
         const loc = logInitRes.headers.get("location");
-        if (loc) {
-          finalLogRes = await fetch(loc, { method: "GET" });
+        if (loc && isAllowedGithubDownloadUrl(loc)) {
+          finalLogRes = await fetchWithTimeout(loc, { method: "GET" }, 30000);
         }
       } else if (logInitRes.ok) {
         finalLogRes = logInitRes;

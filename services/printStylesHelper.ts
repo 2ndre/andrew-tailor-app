@@ -63,7 +63,9 @@ export const formatBarcodeTextHtml = (rawText: string): string => {
       return runs
         .map((run, rIdx) => {
           const isLastRun = rIdx === runs.length - 1;
-          const rtlMarginStyle = isLastRun ? "margin:0;" : `margin:0 0 0 ${BARCODE_WORD_GAP_EM};`;
+          const rtlMarginStyle = isLastRun
+            ? "margin:0 !important;"
+            : `margin:0 0 0 ${BARCODE_WORD_GAP_EM} !important;`;
           if (run.isLtr && run.words.length > 1) {
             const inner = run.words
               .map((w, wIdx) => {
@@ -72,15 +74,15 @@ export const formatBarcodeTextHtml = (rawText: string): string => {
                 const longCls = isLong ? " barcode-word-long" : "";
                 const lastCls = isLastWord ? " barcode-word-last" : "";
                 const ltrMarginStyle = isLastWord
-                  ? "margin:0;"
-                  : `margin:0 ${BARCODE_WORD_GAP_EM} 0 0;`;
+                  ? "margin:0 !important;"
+                  : `margin:0 ${BARCODE_WORD_GAP_EM} 0 0 !important;`;
                 const displayStyle = isLong
-                  ? "display:inline;white-space:normal;"
-                  : "display:inline-block;white-space:nowrap;";
-                return `<span class="barcode-word-ltr${longCls}${lastCls}" style="${displayStyle}${ltrMarginStyle}padding:0;vertical-align:baseline;">${escapeBarcodeHtml(w)}</span>`;
+                  ? "display:inline !important;white-space:normal !important;"
+                  : "display:inline-block !important;white-space:nowrap !important;";
+                return `<span class="barcode-word-ltr${longCls}${lastCls}" style="${displayStyle}${ltrMarginStyle}padding:0 !important;vertical-align:baseline !important;">${escapeBarcodeHtml(w)}</span>`;
               })
               .join("");
-            return `<span class="barcode-ltr-run${isLastRun ? " barcode-word-last" : ""}" dir="ltr" style="display:inline-block;direction:ltr;unicode-bidi:isolate;${rtlMarginStyle}padding:0;vertical-align:baseline;">${inner}</span>`;
+            return `<span class="barcode-ltr-run${isLastRun ? " barcode-word-last" : ""}" dir="ltr" style="display:inline-block !important;direction:ltr !important;unicode-bidi:isolate !important;${rtlMarginStyle}padding:0 !important;vertical-align:baseline !important;">${inner}</span>`;
           }
           const word = run.words[0];
           const isLong = word.length > 18;
@@ -88,9 +90,9 @@ export const formatBarcodeTextHtml = (rawText: string): string => {
           const lastCls = isLastRun ? " barcode-word-last" : "";
           const dirAttr = run.isLtr ? ' dir="ltr"' : "";
           const displayStyle = isLong
-            ? "display:inline;white-space:normal;"
-            : "display:inline-block;white-space:nowrap;";
-          return `<span class="barcode-word${longCls}${lastCls}"${dirAttr} style="${displayStyle}${rtlMarginStyle}padding:0;vertical-align:baseline;">${escapeBarcodeHtml(word)}</span>`;
+            ? "display:inline !important;white-space:normal !important;"
+            : "display:inline-block !important;white-space:nowrap !important;";
+          return `<span class="barcode-word${longCls}${lastCls}"${dirAttr} style="${displayStyle}${rtlMarginStyle}padding:0 !important;vertical-align:baseline !important;">${escapeBarcodeHtml(word)}</span>`;
         })
         .join("");
     })
@@ -186,24 +188,24 @@ const applyExplicitWordMargins = (
       const isLast = idx === group.length - 1;
       el.classList.toggle("barcode-word-last", isLast);
       if (isLast) {
-        el.style.marginLeft = "0";
-        el.style.marginRight = "0";
+        el.style.setProperty("margin-left", "0", "important");
+        el.style.setProperty("margin-right", "0", "important");
       } else if (isLtrGroup) {
-        el.style.marginLeft = "0";
-        el.style.marginRight = BARCODE_WORD_GAP_EM;
+        el.style.setProperty("margin-left", "0", "important");
+        el.style.setProperty("margin-right", BARCODE_WORD_GAP_EM, "important");
       } else {
-        el.style.marginLeft = BARCODE_WORD_GAP_EM;
-        el.style.marginRight = "0";
+        el.style.setProperty("margin-left", BARCODE_WORD_GAP_EM, "important");
+        el.style.setProperty("margin-right", "0", "important");
       }
-      el.style.padding = "0";
-      el.style.verticalAlign = "baseline";
+      el.style.setProperty("padding", "0", "important");
+      el.style.setProperty("vertical-align", "baseline", "important");
       if (el.classList.contains("barcode-word-long")) {
-        el.style.display = "inline";
-        el.style.whiteSpace = "normal";
+        el.style.setProperty("display", "inline", "important");
+        el.style.setProperty("white-space", "normal", "important");
       } else {
-        el.style.display = "inline-block";
+        el.style.setProperty("display", "inline-block", "important");
         if (!el.classList.contains("barcode-ltr-run")) {
-          el.style.whiteSpace = "nowrap";
+          el.style.setProperty("white-space", "nowrap", "important");
         }
       }
     });

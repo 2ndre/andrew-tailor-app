@@ -9,9 +9,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 35
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
@@ -26,7 +31,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Type check
         run: npm run lint
@@ -66,5 +71,8 @@ jobs:
               gh release upload $tag @exes --clobber
             } else {
               gh release create $tag @exes --title "Andrew Tailor $tag" --notes "ملفات تثبيت ويندوز EXE" --latest
+              if ($LASTEXITCODE -ne 0) {
+                gh release upload $tag @exes --clobber
+              }
             }
           }

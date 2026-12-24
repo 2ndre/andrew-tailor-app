@@ -9,10 +9,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-all-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   android:
     name: Android APK & OTA
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -22,18 +27,19 @@ jobs:
           node-version: 20
           cache: 'npm'
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: Type check
         run: npm run lint
       - name: Build Web App
         run: npm run build
       - name: Copy Assets to Capacitor Android
         run: npx cap copy android
-      - name: Set up JDK 17
+      - name: Set up JDK 17 & Gradle cache
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '17'
+          cache: 'gradle'
       - name: Prepare Gradle wrapper
         run: |
           rm -f android/local.properties
@@ -60,17 +66,24 @@ jobs:
             echo "APK_SRC=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "APK_SIGNED=false" >> "$GITHUB_ENV"
           fi
+      - name: Clean temporary keystore file
+        if: always()
+        run: rm -f /tmp/andrew-release.keystore
       - name: Prepare Clean APK & Drive OTA Zip
         shell: bash
         run: |
-          rm -f /tmp/andrew-release.keystore
           APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
           mkdir -p build_out
+          APK_PATH="${APK_SRC:-android/app/build/outputs/apk/debug/app-debug.apk}"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::APK file not found at $APK_PATH"
+            exit 1
+          fi
           APK_OUT_NAME="Andrew-Tailor-v${APP_VER}.apk"
           if [ "${APK_SIGNED:-false}" = "true" ]; then
             APK_OUT_NAME="Andrew-Tailor-v${APP_VER}-Signed.apk"
           fi
-          cp "${APK_SRC:-android/app/build/outputs/apk/debug/app-debug.apk}" "build_out/${APK_OUT_NAME}"
+          cp "$APK_PATH" "build_out/${APK_OUT_NAME}"
           node -e '
             const fs = require("fs");
             const path = require("path");
@@ -132,6 +145,7 @@ jobs:
   windows:
     name: Windows EXE
     runs-on: windows-latest
+    timeout-minutes: 35
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -143,7 +157,7 @@ jobs:
           node-version: 20
           cache: 'npm'
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: Type check
         run: npm run lint
       - name: Build Web App
@@ -166,6 +180,7 @@ jobs:
   ios:
     name: iOS IPA
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -175,7 +190,7 @@ jobs:
           node-version: 20
           cache: 'npm'
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: Type check
         run: npm run lint
       - name: Build Web App
@@ -187,12 +202,17 @@ jobs:
           if [ ! -d "ios" ]; then
             npx cap add ios
           fi
-          npx cap copy ios
-          cd ios/App && pod install --repo-update
+          npx cap sync ios || npx cap copy ios
+          cd ios/App
+          pod install || pod install --repo-update
       - name: Build Unsigned iOS Archive
         run: |
           mkdir -p build
           cd ios/App
+          if [ ! -d "App.xcworkspace" ]; then
+            echo "::error::App.xcworkspace not found after CocoaPods install"
+            exit 1
+          fi
           xcodebuild \
             -workspace App.xcworkspace \
             -scheme App \
@@ -201,6 +221,7 @@ jobs:
             -archivePath ../../build/Andrew-Tailor.xcarchive \
             archive \
             IPHONEOS_DEPLOYMENT_TARGET=13.0 \
+            ONLY_ACTIVE_ARCH=NO \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
@@ -208,9 +229,15 @@ jobs:
       - name: Package IPA Payload
         run: |
           APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
+          APP_BUNDLE=$(find build/Andrew-Tailor.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_BUNDLE" ] || [ ! -d "$APP_BUNDLE" ]; then
+            echo "::error::Built .app bundle not found in xcarchive"
+            exit 1
+          fi
+          rm -rf build/Payload
           mkdir -p build/Payload
-          cp -R build/Andrew-Tailor.xcarchive/Products/Applications/*.app build/Payload/
-          cd build && zip -r "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa" Payload
+          cp -R "$APP_BUNDLE" build/Payload/
+          cd build && zip -qry "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa" Payload
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -223,6 +250,7 @@ jobs:
     needs: [android, windows, ios]
     if: always() && (needs.android.result == 'success' || needs.windows.result == 'success' || needs.ios.result == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - name: Checkout repository
@@ -237,12 +265,16 @@ jobs:
         run: |
           APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
           TAG="v${APP_VER}"
+          rm -rf release_flat
           mkdir -p release_flat
-          find release_assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.ipa" -o -name "Andrew_App_Update_Package.zip" -o -name "Andrew_App_Update_Meta.json" \) -exec cp {} release_flat/ \;
+          find release_assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.ipa" -o -name "Andrew_App_Update_Package.zip" -o -name "Andrew_App_Update_Meta.json" \) -print0 | while IFS= read -r -d '' file; do
+            cp "$file" release_flat/
+          done
           if [ -n "$(ls -A release_flat)" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" release_flat/* --clobber
             else
-              gh release create "$TAG" release_flat/* --title "Andrew Tailor $TAG" --notes "إصدار موحّد لجميع المنصات (APK / EXE / IPA)" --latest
+              gh release create "$TAG" release_flat/* --title "Andrew Tailor $TAG" --notes "إصدار موحّد لجميع المنصات (APK / EXE / IPA)" --latest \
+                || gh release upload "$TAG" release_flat/* --clobber
             fi
           fi
