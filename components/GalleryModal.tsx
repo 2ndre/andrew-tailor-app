@@ -1437,10 +1437,10 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                       type="button"
                       onClick={() => {
                         playClick();
-                        hapticImpactLight();
                         if (selectionMode) {
                           toggleSelectItem(item.id);
                         } else {
+                          // Opening photo in viewer does not trigger vibration
                           setViewerIndex(idx);
                         }
                       }}

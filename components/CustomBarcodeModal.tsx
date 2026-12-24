@@ -20,6 +20,7 @@ import { useBackButton } from "../hooks/useBackButton";
 import { useAppStore } from "../store/useAppStore";
 import { printDocument, showPrintErrorDialog } from "../services/printService";
 import {
+  BARCODE_WORD_GAP_EM,
   formatBarcodeTextHtml,
   generateLinearBarcodeDataUrl,
   getBarcodeDynamicCss,
@@ -62,19 +63,6 @@ const safeEscapeHtml = (txt: string): string => {
     .replace(/"/g, "&quot;");
 };
 
-const renderPreviewWordGap = (key: string): React.ReactNode => (
-  <React.Fragment key={key}>
-    <span
-      aria-hidden="true"
-      className="inline-block align-baseline select-none whitespace-pre text-transparent"
-      style={{ width: "0.34em", minWidth: "0.34em", lineHeight: 1 }}
-    >
-      {"\u00A0"}
-    </span>
-    <wbr />
-  </React.Fragment>
-);
-
 const renderSpacedPreviewText = (
   rawText: string,
   digitStyle: "western" | "eastern" = "western"
@@ -88,13 +76,18 @@ const renderSpacedPreviewText = (
         {lineIdx > 0 && <br />}
         {runs.map((run, rIdx) => {
           const isLastRun = rIdx === runs.length - 1;
-          const node =
-            run.isLtr && run.words.length > 1 ? (
+          const rtlMarginStyle: React.CSSProperties =
+            isLastRun && !hasTrailingSpace
+              ? { marginLeft: 0, marginRight: 0 }
+              : { marginLeft: BARCODE_WORD_GAP_EM, marginRight: 0 };
+
+          if (run.isLtr && run.words.length > 1) {
+            return (
               <span
                 key={`run-${rIdx}`}
                 dir="ltr"
                 className="inline-block align-baseline max-w-full"
-                style={{ unicodeBidi: "isolate" }}
+                style={{ unicodeBidi: "isolate", ...rtlMarginStyle }}
               >
                 {run.words.map((w, wIdx) => {
                   const isLastWord = wIdx === run.words.length - 1;
@@ -103,40 +96,36 @@ const renderSpacedPreviewText = (
                       ? "inline whitespace-normal break-words"
                       : "inline-block whitespace-nowrap";
                   return (
-                    <React.Fragment key={`w-${wIdx}`}>
-                      <span className={`${longClass} align-baseline max-w-full`}>
-                        {shapeDigitsText(w, digitStyle)}
-                      </span>
-                      {!isLastWord && renderPreviewWordGap(`lgap-${lineIdx}-${rIdx}-${wIdx}`)}
-                    </React.Fragment>
+                    <span
+                      key={`w-${wIdx}`}
+                      className={`${longClass} align-baseline max-w-full`}
+                      style={{
+                        marginLeft: 0,
+                        marginRight: isLastWord ? 0 : BARCODE_WORD_GAP_EM,
+                      }}
+                    >
+                      {shapeDigitsText(w, digitStyle)}
+                    </span>
                   );
                 })}
               </span>
-            ) : (
-              (() => {
-                const word = run.words[0];
-                const longClass =
-                  word.length > 18
-                    ? "inline whitespace-normal break-words"
-                    : "inline-block whitespace-nowrap";
-                return (
-                  <span
-                    key={`run-${rIdx}`}
-                    dir={run.isLtr ? "ltr" : undefined}
-                    className={`${longClass} align-baseline max-w-full`}
-                  >
-                    {shapeDigitsText(word, digitStyle)}
-                  </span>
-                );
-              })()
             );
+          }
 
+          const word = run.words[0];
+          const longClass =
+            word.length > 18
+              ? "inline whitespace-normal break-words"
+              : "inline-block whitespace-nowrap";
           return (
-            <React.Fragment key={`frag-${rIdx}`}>
-              {node}
-              {(!isLastRun || hasTrailingSpace) &&
-                renderPreviewWordGap(`gap-${lineIdx}-${rIdx}`)}
-            </React.Fragment>
+            <span
+              key={`run-${rIdx}`}
+              dir={run.isLtr ? "ltr" : undefined}
+              className={`${longClass} align-baseline max-w-full`}
+              style={rtlMarginStyle}
+            >
+              {shapeDigitsText(word, digitStyle)}
+            </span>
           );
         })}
       </React.Fragment>
@@ -183,9 +172,9 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
   }, [settings?.barcodeElementWidthScale]);
 
   const linearHeightPx = useMemo(() => {
-    const mm = Number(settings?.barcodeElementHeightMm ?? 12);
-    if (Number.isNaN(mm)) return 88;
-    return Math.min(120, Math.max(76, Math.round(mm * 7.2)));
+    const mm = Number(settings?.barcodeElementHeightMm ?? 10);
+    if (Number.isNaN(mm)) return 72;
+    return Math.min(120, Math.max(58, Math.round(mm * 7.2)));
   }, [settings?.barcodeElementHeightMm]);
 
   const defaultPaper =
@@ -634,6 +623,57 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
 
   const fontFamily = resolveFontFamily(settings?.barcodeFontFamily);
   const fontWeight = resolveFontWeight(settings?.barcodeFontWeight);
+  const notesFontWeight = fontWeight <= 500 ? 500 : fontWeight >= 900 ? 800 : 600;
+  const amountFontWeight = Math.max(700, fontWeight);
+  const previewNameFontSize =
+    settings?.barcodeFontSize === "small"
+      ? "11px"
+      : settings?.barcodeFontSize === "large"
+      ? "14px"
+      : settings?.barcodeFontSize === "xlarge"
+      ? "16px"
+      : "12.5px";
+  const previewAmountFontSize =
+    settings?.barcodeFontSize === "small"
+      ? "10.5px"
+      : settings?.barcodeFontSize === "large"
+      ? "13px"
+      : settings?.barcodeFontSize === "xlarge"
+      ? "14.5px"
+      : "12px";
+  const previewNotesFontSize =
+    settings?.barcodeFontSize === "small"
+      ? "9.5px"
+      : settings?.barcodeFontSize === "large"
+      ? "11.5px"
+      : settings?.barcodeFontSize === "xlarge"
+      ? "12.5px"
+      : "10.5px";
+  const previewBorderCss =
+    settings?.barcodeBorderThickness === "thin"
+      ? "1px solid #000000"
+      : settings?.barcodeBorderThickness === "medium"
+      ? "2px solid #000000"
+      : settings?.barcodeBorderThickness === "thick"
+      ? "3px solid #000000"
+      : settings?.barcodeBorderThickness === "dashed"
+      ? "1px dashed #000000"
+      : "1px solid #cbd5e1";
+  const previewQrContrast =
+    settings?.barcodeGraphicsContrast === "ultra_sharp"
+      ? "contrast(140%)"
+      : settings?.barcodeGraphicsContrast === "high_black"
+      ? "contrast(115%)"
+      : "none";
+  const previewLinearContrast =
+    settings?.barcodeGraphicsContrast === "ultra_sharp"
+      ? "contrast(160%)"
+      : settings?.barcodeGraphicsContrast === "high_black"
+      ? "contrast(125%)"
+      : "none";
+  const previewPadX = `${Math.max(4, Math.min(20, Math.round(labelDims.padXmm * 3.78)))}px`;
+  const previewPadTop = `${Math.max(4, Math.min(20, Math.round(labelDims.padTopMm * 3.78)))}px`;
+  const previewPadBottom = `${Math.max(4, Math.min(20, Math.round(labelDims.padBottomMm * 3.78)))}px`;
   const parsedPreviewAmount = parseFloat(amount);
   const hasPreviewAmount =
     showAmount && amount.trim() !== "" && !Number.isNaN(parsedPreviewAmount);
@@ -736,13 +776,27 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
             <div className="bg-slate-200/60 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-col items-center gap-2">
               <div
                 ref={previewStageRef}
-                className="w-full max-w-[340px] bg-white text-slate-950 rounded-xl border border-slate-300 shadow-sm p-3.5 transition-all select-none overflow-hidden"
-                style={{ fontFamily, fontWeight }}
+                className="w-full max-w-[340px] bg-white text-slate-950 rounded-xl shadow-sm transition-all select-none overflow-hidden"
+                style={{
+                  fontFamily,
+                  fontWeight,
+                  border: previewBorderCss,
+                  paddingTop: previewPadTop,
+                  paddingBottom: previewPadBottom,
+                  paddingLeft: previewPadX,
+                  paddingRight: previewPadX,
+                }}
               >
                 {barcodeType === "qr" ? (
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex-1 min-w-0 text-right space-y-1">
-                      <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-normal">
+                      <div
+                        className="text-slate-950 break-words leading-snug whitespace-normal"
+                        style={{
+                          fontSize: previewNameFontSize,
+                          fontWeight,
+                        }}
+                      >
                         {name.trim() ? (
                           renderSpacedPreviewText(
                             name,
@@ -755,7 +809,13 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                         )}
                       </div>
                       {hasPreviewAmount && (
-                        <div className="text-xs font-black text-amber-700 tabular-nums">
+                        <div
+                          className="text-amber-700 tabular-nums"
+                          style={{
+                            fontSize: previewAmountFontSize,
+                            fontWeight: amountFontWeight,
+                          }}
+                        >
                           {formatDigits(
                             parsedPreviewAmount.toLocaleString("en-US"),
                             getActiveDigitStyle(settings?.numberFormatStyle)
@@ -764,7 +824,13 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                         </div>
                       )}
                       {showNotes && notes.trim() && (
-                        <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-normal">
+                        <div
+                          className="text-slate-600 break-words leading-tight whitespace-normal"
+                          style={{
+                            fontSize: previewNotesFontSize,
+                            fontWeight: notesFontWeight,
+                          }}
+                        >
                           {renderSpacedPreviewText(
                             notes,
                             getActiveDigitStyle(settings?.numberFormatStyle)
@@ -788,6 +854,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                           src={qrCodeUrl}
                           alt="QR Preview"
                           className="w-24 h-24 sm:w-28 sm:h-28 object-contain"
+                          style={{ filter: previewQrContrast }}
                           referrerPolicy="no-referrer"
                         />
                       ) : (
@@ -801,7 +868,13 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                   <div className="flex flex-col gap-1.5 text-right">
                     <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-1.5">
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-black text-slate-950 break-words leading-snug whitespace-normal">
+                        <div
+                          className="text-slate-950 break-words leading-snug whitespace-normal"
+                          style={{
+                            fontSize: previewNameFontSize,
+                            fontWeight,
+                          }}
+                        >
                           {name.trim() ? (
                             renderSpacedPreviewText(
                               name,
@@ -814,7 +887,13 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                           )}
                         </div>
                         {hasPreviewAmount && (
-                          <div className="text-xs font-black text-amber-700 mt-0.5 tabular-nums">
+                          <div
+                            className="text-amber-700 mt-0.5 tabular-nums"
+                            style={{
+                              fontSize: previewAmountFontSize,
+                              fontWeight: amountFontWeight,
+                            }}
+                          >
                             {formatDigits(
                               parsedPreviewAmount.toLocaleString("en-US"),
                               getActiveDigitStyle(settings?.numberFormatStyle)
@@ -841,6 +920,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                             className="w-full h-14 sm:h-16 max-w-full object-contain"
                             style={{
                               imageRendering: "pixelated",
+                              filter: previewLinearContrast,
                             }}
                             referrerPolicy="no-referrer"
                           />
@@ -860,7 +940,13 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
                     </div>
 
                     {showNotes && notes.trim() && (
-                      <div className="text-[10.5px] font-bold text-slate-600 break-words leading-tight whitespace-normal border-t border-slate-100 pt-1">
+                      <div
+                        className="text-slate-600 break-words leading-tight whitespace-normal border-t border-slate-100 pt-1"
+                        style={{
+                          fontSize: previewNotesFontSize,
+                          fontWeight: notesFontWeight,
+                        }}
+                      >
                         {renderSpacedPreviewText(
                           notes,
                           getActiveDigitStyle(settings?.numberFormatStyle)

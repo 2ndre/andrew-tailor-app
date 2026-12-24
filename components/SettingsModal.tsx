@@ -348,11 +348,10 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    const normalizedId = googleDrive.normalizeClientIdForPlatform(formData.googleDriveClientId);
     const isDesktopId =
-      formData.googleDriveClientId ===
-        "1093799974528-9fqdjinp0nm8vdkkm3at3pmetfa39176.apps.googleusercontent.com" ||
-      formData.googleDriveClientId ===
-        "1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com";
+      normalizedId === googleDrive.DESKTOP_CLIENT_ID ||
+      normalizedId === googleDrive.LEGACY_DESKTOP_CLIENT_ID;
     googleDrive
       .hasClientSecretAvailable(isDesktopId ? "desktop" : "web", formData.googleDriveClientSecret)
       .then(setServerHasOAuthSecret)
@@ -1001,7 +1000,10 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
         // Check if clipboard contains a valid Google Auth indicator
         if (
           text &&
-          (text.includes("code=") || text.includes("access_token="))
+          (text.includes("code=") ||
+            text.includes("access_token=") ||
+            text.includes("andrew://") ||
+            text.includes("andrewtailor://"))
         ) {
           // Prevent loop if already pasted
           if (text === manualLink) return;
@@ -4683,18 +4685,17 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                               اختر طريقة الربط التي تناسبك وسجل دخولك لجوجل:
                             </p>
                             {(() => {
+                              const platformCfg = googleDrive.getPlatformDefaultConfig();
+                              const authClientId = googleDrive.normalizeClientIdForPlatform(
+                                formData.googleDriveClientId,
+                                platformCfg.platform
+                              );
                               const isDesktopId =
-                                formData.googleDriveClientId ===
-                                  "1093799974528-9fqdjinp0nm8vdkkm3at3pmetfa39176.apps.googleusercontent.com" ||
-                                formData.googleDriveClientId ===
-                                  "1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com";
-
-                              const manualRedirectUri = isDesktopId
-                                ? "http://localhost"
-                                : "https://localhost";
-                              const authClientId =
-                                formData.googleDriveClientId ||
-                                "1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com";
+                                authClientId === googleDrive.DESKTOP_CLIENT_ID ||
+                                authClientId === googleDrive.LEGACY_DESKTOP_CLIENT_ID;
+                              const manualRedirectUri =
+                                formData.googleDriveRedirectUri?.trim() ||
+                                (isDesktopId ? "http://localhost" : "https://localhost");
 
                               const directAuthLink = googleDrive.buildGoogleOAuthUrl({
                                 clientId: authClientId,
@@ -4807,13 +4808,14 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
 
                                   <p className="text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100/50 dark:bg-slate-900/40 p-2.5 rounded-xl leading-relaxed">
                                     <strong>ملاحظة للمصادقة المعتمدة:</strong>{" "}
-                                    بعد الضغط على فتح الرابط لإحدى الطريقتين
+                                    بعد الضغط على فتح الرابط
                                     والموافقة على الأذونات في جوجل، ستتحول
-                                    الصفحة إلى رابط غير موجود أو فارغ يبدأ بـ{" "}
-                                    <code>https://localhost/...</code> (هذا
-                                    طبيعي ومؤشر نجاح!)، يرجى{" "}
+                                    الصفحة إلى رابط محلي مثل{" "}
+                                    <code dir="ltr">https://localhost/...</code>{" "}
+                                    أو <code dir="ltr">http://localhost/...</code>{" "}
+                                    (هذا طبيعي ومؤشر نجاح!)، يرجى{" "}
                                     <strong>نسخ عنوان الصفحة بالكامل</strong> من
-                                    متصفحك وصقه بالأسفل في الخطوة رقم 2.
+                                    متصفحك ولصقه بالأسفل في الخطوة رقم 2.
                                   </p>
                                 </div>
                               );
@@ -5233,13 +5235,31 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                 {cloudDiagnosticsResult.driveAccess ? "مفعّل" : "بحاجة لتحديث"}
                               </div>
                               <div>
-                                • إرسال بريد Gmail:{" "}
+                                • إرسال بريد Gmail (gmail.send):{" "}
                                 {cloudDiagnosticsResult.gmailAccess ? "مفعّل" : "بحاجة لتحديث"}
                               </div>
                               <div>
                                 • الحساب:{" "}
                                 {cloudDiagnosticsResult.user?.email || "غير محدد"}
                               </div>
+                              {Array.isArray(cloudDiagnosticsResult.grantedScopes) &&
+                                cloudDiagnosticsResult.grantedScopes.length > 0 && (
+                                  <div>
+                                    • الأذونات الممنوحة:{" "}
+                                    {cloudDiagnosticsResult.grantedScopes.length} صلاحيات موثقة
+                                  </div>
+                                )}
+                              {typeof cloudDiagnosticsResult.tokenExpiresAt === "number" &&
+                                cloudDiagnosticsResult.tokenExpiresAt > Date.now() && (
+                                  <div>
+                                    • صلاحية الرمز الحالي: نشط (حتى{" "}
+                                    {new Date(cloudDiagnosticsResult.tokenExpiresAt).toLocaleTimeString("ar-EG", {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}
+                                    )
+                                  </div>
+                                )}
                             </div>
                           )}
                         </div>
@@ -5321,8 +5341,16 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                               googleDrive.updateCredentials(
                                 updated.googleDriveClientId,
                                 updated.googleDriveClientSecret,
-                                updated.googleDriveRedirectUri
+                                updated.googleDriveRedirectUri,
+                                updated.googleDriveProxyUrl
                               );
+                              googleDrive
+                                .hasClientSecretAvailable(
+                                  activePreset.id === "desktop" ? "desktop" : "web",
+                                  updated.googleDriveClientSecret
+                                )
+                                .then(setServerHasOAuthSecret)
+                                .catch(() => {});
                               setFormData(updated);
                               if (onInstantSave) onInstantSave(updated);
                               showDialog({
@@ -5414,54 +5442,154 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                           سيتجاوز التطبيق الإعدادات الأصلية القديمة (strings.xml) ويفتح متصفح آمن مباشرة، مما يجعل الربط يعمل بشكل ديناميكي وفعال 100%!
                         </p>
                       </div>
-                      <input
-                        type="text"
-                        placeholder="Client ID (يفضل وضع Web Client ID)"
-                        value={formData.googleDriveClientId}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            googleDriveClientId: e.target.value,
-                          })
-                        }
-                        className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Client Secret"
-                        value={formData.googleDriveClientSecret}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            googleDriveClientSecret: e.target.value,
-                          })
-                        }
-                        className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white"
-                      />
-                      <input
-                        type="text"
-                        placeholder={`Redirect URI (تلقائي: ${window.location.origin}/)`}
-                        value={formData.googleDriveRedirectUri}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            googleDriveRedirectUri: e.target.value,
-                          })
-                        }
-                        className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white"
-                      />
-                      <input
-                        type="text"
-                        placeholder={`رابط سيرفر ${formData.appName || "أندرو"} السحابي (Proxy URL)`}
-                        value={formData.googleDriveProxyUrl || ""}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            googleDriveProxyUrl: e.target.value,
-                          })
-                        }
-                        className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white"
-                      />
+                      {(() => {
+                        const platformDefault = googleDrive.getPlatformDefaultConfig();
+                        return (
+                          <div className="space-y-3">
+                            <div>
+                              <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                معرف العميل (Google OAuth Client ID)
+                              </label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                placeholder={platformDefault.clientId}
+                                value={formData.googleDriveClientId}
+                                onChange={(e) =>
+                                  setFormData({
+                                    ...formData,
+                                    googleDriveClientId: e.target.value,
+                                  })
+                                }
+                                className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white text-left"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                المفتاح السري الاختياري (Client Secret - يُدار تلقائياً بالسيرفر عند تركه فارغاً)
+                              </label>
+                              <input
+                                type="password"
+                                dir="ltr"
+                                placeholder="اختياري (متوفر عبر سيرفر المزامنة)"
+                                value={formData.googleDriveClientSecret}
+                                onChange={(e) =>
+                                  setFormData({
+                                    ...formData,
+                                    googleDriveClientSecret: e.target.value,
+                                  })
+                                }
+                                className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white text-left"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                رابط إعادة التوجيه (Redirect URI)
+                              </label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                placeholder={platformDefault.redirectUri || `${window.location.origin}/`}
+                                value={formData.googleDriveRedirectUri}
+                                onChange={(e) =>
+                                  setFormData({
+                                    ...formData,
+                                    googleDriveRedirectUri: e.target.value,
+                                  })
+                                }
+                                className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white text-left"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                رابط سيرفر المزامنة الوسيط (Proxy / Backend URL)
+                              </label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                placeholder="https://..."
+                                value={formData.googleDriveProxyUrl || ""}
+                                onChange={(e) =>
+                                  setFormData({
+                                    ...formData,
+                                    googleDriveProxyUrl: e.target.value,
+                                  })
+                                }
+                                className="w-full p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none font-mono text-xs text-slate-800 dark:text-white text-left"
+                              />
+                            </div>
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playClick(formData);
+                                  const normalizedId = googleDrive.normalizeClientIdForPlatform(
+                                    formData.googleDriveClientId,
+                                    platformDefault.platform
+                                  );
+                                  const updated = {
+                                    ...formData,
+                                    googleDriveClientId: normalizedId,
+                                    googleDriveClientSecret: formData.googleDriveClientSecret?.trim() || "",
+                                    googleDriveRedirectUri:
+                                      formData.googleDriveRedirectUri?.trim() ||
+                                      platformDefault.redirectUri,
+                                    googleDriveProxyUrl: formData.googleDriveProxyUrl?.trim() || "",
+                                  };
+                                  googleDrive.setConfig(
+                                    updated.googleDriveClientId,
+                                    updated.googleDriveApiKey || "",
+                                    updated.googleDriveClientSecret,
+                                    updated.googleDriveRedirectUri,
+                                    updated.googleDriveProxyUrl
+                                  );
+                                  setFormData(updated);
+                                  if (onInstantSave) onInstantSave(updated);
+                                  showDialog({
+                                    title: "تم حفظ إعدادات المطور",
+                                    message: "تم تطبيق وحفظ مفاتيح Google Cloud والوسيط فوراً على جميع خدمات السحابة.",
+                                    variant: "success",
+                                  });
+                                }}
+                                className="flex-1 min-w-[160px] py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-xs"
+                              >
+                                <Check size={14} />
+                                <span>تطبيق وحفظ إعدادات المطور</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playClick(formData);
+                                  const updated = {
+                                    ...formData,
+                                    googleDriveClientId: platformDefault.clientId,
+                                    googleDriveClientSecret: platformDefault.clientSecret,
+                                    googleDriveRedirectUri: platformDefault.redirectUri,
+                                  };
+                                  googleDrive.setConfig(
+                                    updated.googleDriveClientId,
+                                    updated.googleDriveApiKey || "",
+                                    updated.googleDriveClientSecret,
+                                    updated.googleDriveRedirectUri,
+                                    updated.googleDriveProxyUrl
+                                  );
+                                  setFormData(updated);
+                                  if (onInstantSave) onInstantSave(updated);
+                                  showDialog({
+                                    title: "تمت الاستعادة",
+                                    message: `تمت استعادة الإعدادات الرسمية لمنصة (${platformDefault.platformName}).`,
+                                    variant: "success",
+                                  });
+                                }}
+                                className="py-2.5 px-4 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-amber-400 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                              >
+                                <RefreshCw size={14} />
+                                <span>استعادة الإعدادات الافتراضية</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>

@@ -34,6 +34,8 @@ jobs:
 
       - name: Prepare & Sync iOS Project
         run: |
+          xcodebuild -version || true
+          pod --version || true
           if [ ! -d "ios" ]; then
             npx cap add ios
           fi
@@ -42,6 +44,7 @@ jobs:
 
       - name: Build Unsigned iOS Archive
         run: |
+          mkdir -p build
           cd ios/App
           xcodebuild \
             -workspace App.xcworkspace \
@@ -51,13 +54,14 @@ jobs:
             -archivePath ../../build/Andrew-Tailor.xcarchive \
             archive \
             IPHONEOS_DEPLOYMENT_TARGET=13.0 \
+            DEVELOPMENT_TEAM="" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Package IPA Payload
         run: |
-          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.1')")
+          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
           echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
           mkdir -p build/Payload
           cp -R build/Andrew-Tailor.xcarchive/Products/Applications/*.app build/Payload/

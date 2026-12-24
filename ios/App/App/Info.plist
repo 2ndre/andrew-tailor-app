@@ -123,6 +123,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>andrewtailor</string>
+				<string>andrew</string>
 			</array>
 		</dict>
 	</array>

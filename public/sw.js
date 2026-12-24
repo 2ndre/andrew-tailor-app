@@ -1164,13 +1164,22 @@ async function handleBackgroundCloudSync(messageType, forceSync = false) {
         await markSwSyncDeferred(cfg, "auth_retry");
         return;
       }
-      syncedContent = await uploadSnapshotViaDrive(token, activePayload.json, progressCb);
+      try {
+        syncedContent = await uploadSnapshotViaDrive(token, activePayload.json, progressCb);
+      } catch (retryErr) {
+        if (retryErr && retryErr.message === "UNAUTHORIZED") {
+          await markSwSyncDeferred(cfg, "auth_retry");
+        } else {
+          await markSwSyncDeferred(cfg, "network_retry");
+        }
+        return;
+      }
     } else if (err && err.message === "UNAUTHORIZED") {
       await markSwSyncDeferred(cfg, "auth_retry");
       return;
     } else {
       await markSwSyncDeferred(cfg, "network_retry");
-      throw err;
+      return;
     }
   }
 

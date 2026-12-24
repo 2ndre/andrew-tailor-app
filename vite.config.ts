@@ -15,7 +15,7 @@ function readCurrentAppVersion(): string {
       return parsed.version.trim();
     }
   } catch {}
-  return "3.2.2";
+  return "3.2.5";
 }
 
 // https://vitejs.dev/config/

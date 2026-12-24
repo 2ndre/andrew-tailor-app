@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           rm -f /tmp/andrew-release.keystore
-          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.1')")
+          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
           mkdir -p build_out
           APK_OUT_NAME="Andrew-Tailor-v${APP_VER}.apk"
           if [ "${APK_SIGNED:-false}" = "true" ]; then
@@ -98,8 +98,8 @@ jobs:
             const publishedAt = new Date().toISOString();
             const meta = {
               schemaVersion: 1,
-              appVersion: pkg.version || "3.2.1",
-              buildId: `${pkg.version || "3.2.1"}+${publishedAt.replace(/[-:T.Z]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`,
+              appVersion: pkg.version || "3.2.5",
+              buildId: `${pkg.version || "3.2.5"}+${publishedAt.replace(/[-:T.Z]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`,
               publishedAt,
               releaseNotes: "تحديث تلقائي مبني من السحابة",
               filesCount: Object.keys(zipMap).length,
@@ -201,12 +201,13 @@ jobs:
             -archivePath ../../build/Andrew-Tailor.xcarchive \
             archive \
             IPHONEOS_DEPLOYMENT_TARGET=13.0 \
+            DEVELOPMENT_TEAM="" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
       - name: Package IPA Payload
         run: |
-          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.1')")
+          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
           mkdir -p build/Payload
           cp -R build/Andrew-Tailor.xcarchive/Products/Applications/*.app build/Payload/
           cd build && zip -r "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa" Payload
@@ -234,7 +235,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.1')")
+          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
           TAG="v${APP_VER}"
           mkdir -p release_flat
           find release_assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.ipa" -o -name "Andrew_App_Update_Package.zip" -o -name "Andrew_App_Update_Meta.json" \) -exec cp {} release_flat/ \;

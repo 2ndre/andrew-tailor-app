@@ -123,37 +123,41 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
       };
     }
 
-      // Map Android or default IDs to Web Client ID for browser authorization flow
-      let effectiveClientId = clientId || "1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com";
-      if (effectiveClientId.includes("j6i5smgghkvtadjrtqobj88bhci7esi8")) {
-        effectiveClientId = "1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com";
-      }
+    // Map legacy IDs to normalized platform Web Client ID for browser authorization flow
+    const effectiveClientId = googleDrive.normalizeClientIdForPlatform(
+      clientId,
+      Capacitor.getPlatform() === "ios" ? "ios" : "web"
+    );
 
-      const effectiveRedirect = redirectUri || "https://localhost";
-      Promise.all([
-        googleDrive.getLastConnectedEmail().catch(() => null),
-        googleDrive.hasClientSecretAvailable(undefined, clientSecret).catch(() => false),
-      ])
-        .then(([lastEmail, hasSecret]) => {
-          const url = googleDrive.buildGoogleOAuthUrl({
+    const effectiveRedirect = redirectUri || "https://localhost";
+    Promise.all([
+      googleDrive.getLastConnectedEmail().catch(() => null),
+      googleDrive.hasClientSecretAvailable(undefined, clientSecret).catch(() => false),
+      googleDrive.preparePkcePair().catch(() => null),
+    ])
+      .then(([lastEmail, hasSecret, pkce]) => {
+        if (cancelled) return;
+        const url = googleDrive.buildGoogleOAuthUrl({
+          clientId: effectiveClientId,
+          redirectUri: effectiveRedirect,
+          loginHint: lastEmail,
+          forceConsent: false,
+          responseType: hasSecret ? "code" : "token",
+          codeChallenge: hasSecret ? pkce?.challenge : undefined,
+        });
+        setAuthUrl(url);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAuthUrl(
+          googleDrive.buildGoogleOAuthUrl({
             clientId: effectiveClientId,
             redirectUri: effectiveRedirect,
-            loginHint: lastEmail,
             forceConsent: false,
-            responseType: hasSecret ? "code" : "token",
-          });
-          setAuthUrl(url);
-        })
-        .catch(() => {
-          setAuthUrl(
-            googleDrive.buildGoogleOAuthUrl({
-              clientId: effectiveClientId,
-              redirectUri: effectiveRedirect,
-              forceConsent: false,
-              responseType: clientSecret?.trim() ? "code" : "token",
-            })
-          );
-        });
+            responseType: clientSecret?.trim() ? "code" : "token",
+          })
+        );
+      });
 
     // Auto check clipboard immediately
     checkClipboardForAuthCode();
@@ -219,6 +223,9 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
         (text.includes("access_token=") ||
           text.includes("code=") ||
           text.includes("localhost") ||
+          text.includes("127.0.0.1") ||
+          text.includes("andrew://") ||
+          text.includes("andrewtailor://") ||
           text.startsWith("4/") ||
           text.startsWith("ya29."))
       ) {
@@ -338,7 +345,7 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
               <Cloud size={28} />
             </div>
             <div>
-              <h3 className="text-xl font-black">الربط السحابي الذكي (أندرويد والويب)</h3>
+              <h3 className="text-xl font-black">الربط السحابي الذكي (الجوال والويب)</h3>
               <p className="text-xs text-amber-100 font-medium mt-0.5">
                 مزامنة تلقائية دائمة مع Google Drive & Gmail
               </p>
@@ -490,7 +497,7 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
                   rows={3}
                   value={pastedCodeOrUrl}
                   onChange={(e) => setPastedCodeOrUrl(e.target.value)}
-                  placeholder="https://localhost/?code=4/0A... أو الصق الرمز المباشر هنا"
+                  placeholder="https://localhost/?code=4/0A... أو andrew://oauth2redirect?code=..."
                   className="w-full p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-2xl font-mono text-xs text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-amber-500 transition-all text-left"
                   dir="ltr"
                 />

@@ -443,8 +443,8 @@ export const resolveLabelDimensions = (
   const scale = Math.max(0.68, Math.min(1.45, Math.min(wRatio * 0.95 + 0.05, hRatio * 0.95 + 0.05)));
 
   const parsedSideMargin = parseFloat(String(effectiveSettings?.barcodeSideMargins || "1.2"));
-  const defaultPadX = Math.max(0.8, Math.min(3, isNaN(parsedSideMargin) ? 1.2 : parsedSideMargin));
-  const padXmm = Math.max(0.8, Math.min(4, defaultPadX * Math.min(1.4, wRatio)));
+  const defaultPadX = Math.max(0, Math.min(5, isNaN(parsedSideMargin) ? 1.2 : parsedSideMargin));
+  const padXmm = Math.max(0, Math.min(5, defaultPadX * Math.min(1.4, wRatio)));
 
   // Do NOT reuse tsplBarcodeGap (physical gap BETWEEN stickers) as top padding INSIDE the label,
   // otherwise text & barcode are pushed down toward the bottom edge and code-text gets clipped.
@@ -454,15 +454,15 @@ export const resolveLabelDimensions = (
       : typeof effectiveSettings?.barcodeTopMarginMm === "number"
       ? effectiveSettings.barcodeTopMarginMm
       : 0.7;
-  const padTopMm = Math.max(0.4, Math.min(Math.max(1.6, cardH * 0.1), rawTopPad));
+  const padTopMm = Math.max(0, Math.min(Math.max(4.0, cardH * 0.14), rawTopPad));
 
   const rawBottomPad =
     typeof marginBottomOverride === "number"
       ? marginBottomOverride
       : typeof effectiveSettings?.barcodeBottomMarginMm === "number"
       ? effectiveSettings.barcodeBottomMarginMm
-      : 0.85;
-  const padBottomMm = Math.max(0.6, Math.min(Math.max(2.0, cardH * 0.12), rawBottomPad));
+      : 1.35;
+  const padBottomMm = Math.max(0, Math.min(Math.max(4.0, cardH * 0.15), rawBottomPad));
 
   const innerW = Math.max(12, cardW - padXmm * 2);
   const innerH = Math.max(10, cardH - padTopMm - padBottomMm);
@@ -481,10 +481,10 @@ export const resolveLabelDimensions = (
   const requestedBarHeightMm =
     typeof effectiveSettings?.barcodeElementHeightMm === "number"
       ? effectiveSettings.barcodeElementHeightMm
-      : 10.5;
+      : 10;
   const maxSafeBarHeightMm = Math.max(6.0, Math.min(innerH * 0.52, remainingBarSpaceMm));
   const barcodeHeightMm = Number(
-    Math.max(6.0, Math.min(maxSafeBarHeightMm, Math.max(7.5, requestedBarHeightMm) * Math.min(1.25, hRatio))).toFixed(2)
+    Math.max(6.0, Math.min(maxSafeBarHeightMm, Math.max(6.0, requestedBarHeightMm) * Math.min(1.25, hRatio))).toFixed(2)
   );
   const barcodeWidthMm = Number(Math.max(14, innerW * 0.98).toFixed(2));
 
@@ -862,15 +862,18 @@ export const getPaperAdaptiveStyles = (
       object-fit: contain !important;
     }
 
-    /* Typography scaled to label box (solid black + crisp Arabic spacing & line-height) */
+    /* Typography scaled to label box (explicit span margins handle Arabic word spacing) */
     .label-card .field-value {
       font-size: ${dims.namePt}pt !important;
-      font-weight: 800 !important;
+      font-weight: ${(() => {
+        const fw = effectiveSettings?.barcodeFontWeight;
+        return fw === "normal" ? 500 : fw === "bolder" || fw === "black" ? 900 : 700;
+      })()} !important;
       color: #000000 !important;
       line-height: 1.3 !important;
       letter-spacing: normal !important;
-      word-spacing: 0.18em !important;
-      white-space: pre-wrap !important;
+      word-spacing: normal !important;
+      white-space: normal !important;
       max-height: none !important;
       overflow: visible !important;
       text-overflow: clip !important;
@@ -878,7 +881,10 @@ export const getPaperAdaptiveStyles = (
     }
     .label-card .amount-value {
       font-size: ${dims.pricePt}pt !important;
-      font-weight: 900 !important;
+      font-weight: ${(() => {
+        const fw = effectiveSettings?.barcodeFontWeight;
+        return fw === "bolder" || fw === "black" ? 900 : 700;
+      })()} !important;
       color: #000000 !important;
       line-height: 1.28 !important;
       letter-spacing: normal !important;
@@ -891,12 +897,15 @@ export const getPaperAdaptiveStyles = (
     .label-card .notes-value,
     .label-card .linear-meta {
       font-size: ${dims.notesPt}pt !important;
-      font-weight: 800 !important;
+      font-weight: ${(() => {
+        const fw = effectiveSettings?.barcodeFontWeight;
+        return fw === "normal" ? 500 : fw === "bolder" || fw === "black" ? 800 : 600;
+      })()} !important;
       color: #000000 !important;
       line-height: 1.28 !important;
       letter-spacing: normal !important;
-      word-spacing: 0.18em !important;
-      white-space: pre-wrap !important;
+      word-spacing: normal !important;
+      white-space: normal !important;
       overflow: visible !important;
       text-overflow: clip !important;
       text-rendering: auto !important;

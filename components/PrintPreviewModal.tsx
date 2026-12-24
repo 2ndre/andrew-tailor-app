@@ -47,7 +47,9 @@ import {
   PaperSize,
 } from "../services/printPaperSizeService";
 import {
+  PRINT_GOOGLE_FONTS_URL,
   getBarcodeDynamicCss,
+  resolveFontFamily,
   wrapBarcodeWordSpacingInDocument,
 } from "../services/printStylesHelper";
 import {
@@ -1289,7 +1291,7 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             const fontsLink = doc.createElement("link");
             fontsLink.id = "google-fonts-link";
             fontsLink.rel = "stylesheet";
-            fontsLink.href = "https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&family=Almarai:wght@400;700;800&family=Amiri:wght@400;700&family=Cairo:wght@400;500;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap";
+            fontsLink.href = PRINT_GOOGLE_FONTS_URL;
             doc.head.appendChild(fontsLink);
           }
         }
@@ -1376,17 +1378,9 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         }
 
         if (ff) {
-          const familyMap: Record<string, string> = {
-            cairo: "'Cairo', 'Almarai', 'Tajawal', 'Noto Sans Arabic', Tahoma, 'Segoe UI', Arial, sans-serif",
-            tajawal: "'Tajawal', 'Cairo', 'Almarai', 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif",
-            almarai: "'Almarai', 'Cairo', 'Tajawal', 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif",
-            alexandria: "'Alexandria', 'Cairo', 'Tajawal', 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif",
-            amiri: "'Amiri', 'Cairo', 'Tajawal', 'Noto Sans Arabic', serif",
-            arial: "Arial, 'Cairo', 'Tajawal', 'Noto Sans Arabic', 'Helvetica Neue', sans-serif",
-            courier: "'Cairo', 'Almarai', 'Tajawal', 'Noto Sans Arabic', Tahoma, Arial, sans-serif",
-            monospace: "'Cairo', 'Almarai', 'Tajawal', 'Noto Sans Arabic', Tahoma, Arial, sans-serif"
-          };
-          fontStyle += `body, p, span, td, th, div, pre, a, h1, h2, h3, h4, h5, h6, input, button, select, label { font-family: ${familyMap[ff] || "'Cairo', 'Almarai', 'Tajawal', 'Noto Sans Arabic', Tahoma, sans-serif"} !important; }`;
+          const resolvedFamily = resolveFontFamily(ff);
+          fontStyle += `body, p, span:not(.code-text), td, th, div:not(.code-text), pre, a, h1, h2, h3, h4, h5, h6, input, button, select, label { font-family: ${resolvedFamily} !important; }`;
+          fontStyle += `.code-text { font-family: 'Courier New', Courier, monospace !important; }`;
         }
 
         // Custom Font Size (Only for documents/invoices, not compact barcode stickers)
@@ -1538,11 +1532,18 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     overflow-y: visible !important;
                     text-overflow: clip !important;
                 }
+                .label-card .field-value, .label-card .notes-value, .label-card .qr-name, .label-card .name-text {
+                    white-space: normal !important;
+                    letter-spacing: normal !important;
+                    word-spacing: normal !important;
+                }
+                ${!isBarcodeDoc ? `
                 .field-value, .notes-value, .qr-name, .name-text {
                     white-space: pre-wrap !important;
                     letter-spacing: normal !important;
-                    word-spacing: 0.18em !important;
+                    word-spacing: 0.14em !important;
                 }
+                ` : ""}
                 ${!isBarcodeDoc ? `
                 .container, .print-page, .label-layout, .label-wrapper, .label-card, .label-container, .qr-container {
                     width: 100% !important;
@@ -1912,8 +1913,8 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     width: 100% !important;
                     height: auto !important;
                     max-height: none !important;
-                    padding-top: ${barcodeGap}mm !important;
-                    padding-bottom: max(5px, ${dims.padBottomMm}mm) !important;
+                    padding-top: ${dims.padTopMm}mm !important;
+                    padding-bottom: max(0px, ${dims.padBottomMm}mm) !important;
                     padding-left: ${sideMargins} !important;
                     padding-right: ${sideMargins} !important;
                     margin: 0 !important;

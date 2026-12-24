@@ -56,8 +56,10 @@ import {
   GithubOtaCheckResult,
   InstalledOtaRecord,
   MultiPlatformVersionSnapshot,
+  VersionBumpKind,
   CloudBuildCleanupScope,
   RuntimePlatformKind,
+  bumpAllPlatformVersionsApi,
   cancelCloudBuildRunApi,
   checkGithubForAppUpdate,
   cleanupCloudBuildHistoryApi,
@@ -88,7 +90,7 @@ import {
   triggerArtifactDownload,
   verifyCloudBuildCredentials,
 } from "../services/otaUpdateService";
-import { openExternalUrl } from "../services/platformService";
+import { copyTextSafely, openExternalUrl } from "../services/platformService";
 import { PWAInstallButton } from "./PWAInstallButton";
 
 interface PlatformUpdatesSettingsTabProps {
@@ -268,6 +270,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [downloadingLocalTarget, setDownloadingLocalTarget] = useState<DownloadPackageTargetId | null>(null);
 
   const [versionSnapshot, setVersionSnapshot] = useState<MultiPlatformVersionSnapshot | null>(null);
+  const [bumpingVersion, setBumpingVersion] = useState<VersionBumpKind | null>(null);
+  const [versionBanner, setVersionBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [cleaningScope, setCleaningScope] = useState<CloudBuildCleanupScope | null>(null);
   const [isFixingActions, setIsFixingActions] = useState<boolean>(false);
   const [isTogglingVisibility, setIsTogglingVisibility] = useState<boolean>(false);
@@ -1436,11 +1440,32 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     ]
       .filter(Boolean)
       .join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextSafely(text);
+    if (ok) {
       setCopiedLogRunId(runId);
       setTimeout(() => setCopiedLogRunId((cur) => (cur === runId ? null : cur)), 2200);
-    } catch {}
+    }
+  };
+
+  const handleBumpUnifiedVersion = async (bumpType: VersionBumpKind) => {
+    setBumpingVersion(bumpType);
+    setVersionBanner(null);
+    try {
+      const nextSnap = await bumpAllPlatformVersionsApi(bumpType);
+      setVersionSnapshot(nextSnap);
+      await loadEnvironmentAndStatus();
+      setVersionBanner({
+        ok: true,
+        text: `تمت ترقية الإصدار الموحّد في جميع البيئات إلى v${formatDigits(nextSnap.version, digitStyle)} (#${formatDigits(nextSnap.buildCode, digitStyle)} · SW v${formatDigits(nextSnap.swCacheVersion, digitStyle)}).`,
+      });
+    } catch (err: any) {
+      setVersionBanner({
+        ok: false,
+        text: err?.message || "تعذر ترقية رقم الإصدار الموحّد عبر الخادم المحلي.",
+      });
+    } finally {
+      setBumpingVersion(null);
+    }
   };
 
   // Feature 2 Handlers: Android Release Keystore Manager
@@ -1849,9 +1874,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard.writeText(updateCheckError).then(() => {
-                      setCopiedUpdateErr(true);
-                      setTimeout(() => setCopiedUpdateErr(false), 1800);
+                    void copyTextSafely(updateCheckError).then((ok) => {
+                      if (ok) {
+                        setCopiedUpdateErr(true);
+                        setTimeout(() => setCopiedUpdateErr(false), 1800);
+                      }
                     });
                   }}
                   className="px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-800 border border-red-200 dark:border-red-800 text-[10px] font-bold flex items-center gap-1 shrink-0"
@@ -1911,7 +1938,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       {installingGithubUpdate ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
                       <span>
                         {githubUpdateResult.hasUpdate
-                          ? `تثبيت التحديث الآن (v${githubUpdateResult.latestVersion || effectiveCurrentVersion})`
+                          ? `تثبيت التحديث الآن (v${formatDigits(githubUpdateResult.latestVersion || effectiveCurrentVersion, digitStyle)})`
                           : "إعادة تثبيت نفس الإصدار"}
                       </span>
                     </button>
@@ -2093,9 +2120,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard.writeText(buildBanner.text).then(() => {
-                        setCopiedBannerMsg(true);
-                        setTimeout(() => setCopiedBannerMsg(false), 1800);
+                      void copyTextSafely(buildBanner.text).then((ok) => {
+                        if (ok) {
+                          setCopiedBannerMsg(true);
+                          setTimeout(() => setCopiedBannerMsg(false), 1800);
+                        }
                       });
                     }}
                     className="px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-[10px] font-bold flex items-center gap-1"
@@ -3263,9 +3292,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       <button
                         type="button"
                         onClick={() => {
-                          void navigator.clipboard.writeText(keystoreStatus.sha1).then(() => {
-                            setCopiedSha1(true);
-                            setTimeout(() => setCopiedSha1(false), 2000);
+                          void copyTextSafely(keystoreStatus.sha1).then((ok) => {
+                            if (ok) {
+                              setCopiedSha1(true);
+                              setTimeout(() => setCopiedSha1(false), 2000);
+                            }
                           });
                         }}
                         className="text-[10px] font-bold text-amber-700 dark:text-amber-400 hover:text-amber-600 flex items-center gap-1 shrink-0"
@@ -3283,9 +3314,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       <button
                         type="button"
                         onClick={() => {
-                          void navigator.clipboard.writeText(keystoreStatus.sha256).then(() => {
-                            setCopiedSha(true);
-                            setTimeout(() => setCopiedSha(false), 2000);
+                          void copyTextSafely(keystoreStatus.sha256).then((ok) => {
+                            if (ok) {
+                              setCopiedSha(true);
+                              setTimeout(() => setCopiedSha(false), 2000);
+                            }
                           });
                         }}
                         className="text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-600 flex items-center gap-1 shrink-0"
@@ -3424,18 +3457,63 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
               )}
             </div>
 
-            {/* Sub-section C: Automatic Unified Versioning (Read-only) */}
+            {/* Sub-section C: Unified Multi-Platform Versioning & Manual Bump */}
             <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
-              <div className="space-y-0.5">
-                <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  رقم الإصدار الموحّد في جميع المنصات (تلقائي)
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs md:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <span>رقم الإصدار الموحّد في جميع المنصات</span>
+                    <span className="text-[10px] font-mono text-amber-700 dark:text-amber-400" dir="ltr">
+                      (SW v{formatDigits(versionSnapshot?.swCacheVersion ?? 40, digitStyle)})
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    يُوحَّد ويُرفع تلقائياً مع كل بناء، كما يمكنك ترقية الرقم يدوياً قبل المزامنة إلى GitHub.
+                  </p>
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  يُرفع رقم الإصدار ويُوحَّد تلقائياً مع كل بناء جديد دون الحاجة لأي تدخل يدوي.
-                </p>
+
+                {envInfo && (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {(
+                      [
+                        { id: "patch", label: "فرعي +0.0.1" },
+                        { id: "minor", label: "متوسط +0.1.0" },
+                        { id: "major", label: "رئيسي +1.0.0" },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.id}
+                        type="button"
+                        disabled={Boolean(bumpingVersion) || Boolean(runningTarget) || Boolean(cloudTriggeringTarget)}
+                        onClick={() => void handleBumpUnifiedVersion(btn.id)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/30 hover:border-amber-300 text-[10px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 disabled:opacity-50 transition tabular-nums"
+                      >
+                        {bumpingVersion === btn.id ? (
+                          <Loader2 size={11} className="animate-spin text-amber-600" />
+                        ) : (
+                          <RefreshCw size={11} className="text-amber-600" />
+                        )}
+                        <span>{formatDigits(btn.label, digitStyle)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+              {versionBanner && (
+                <div
+                  className={`p-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-2 ${
+                    versionBanner.ok
+                      ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                      : "bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200"
+                  }`}
+                >
+                  {versionBanner.ok ? <CheckCircle2 size={14} className="shrink-0" /> : <AlertTriangle size={14} className="shrink-0" />}
+                  <span>{versionBanner.text}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums text-slate-600 dark:text-slate-300 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40">
                 <div>
                   <span className="block text-slate-400">الويب / PWA</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
@@ -3464,6 +3542,48 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                 </div>
               </div>
             </div>
+
+            {/* Sub-section D: Direct Offline Source & Platform Package Exports */}
+            {envInfo && (
+              <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-2.5">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Archive size={14} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>تصدير حزم المشاريع محلياً (ZIP)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    تنزيل حزم الكود والملفات الجاهزة لكل بيئة للبناء المحلي في Android Studio أو Xcode أو Electron.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                  {(
+                    [
+                      { id: "android_zip", label: "مشروع أندرويد" },
+                      { id: "ios_zip", label: "مشروع آيفون" },
+                      { id: "windows_zip", label: "مشروع ويندوز" },
+                      { id: "web_zip", label: "حزمة الويب" },
+                      { id: "full_source_zip", label: "الكود الكامل" },
+                    ] as const
+                  ).map((pkg) => (
+                    <button
+                      key={pkg.id}
+                      type="button"
+                      disabled={Boolean(downloadingLocalTarget)}
+                      onClick={() => void handleLocalPackageDownload(pkg.id)}
+                      className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/30 hover:border-sky-300 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50 transition whitespace-nowrap"
+                    >
+                      {downloadingLocalTarget === pkg.id ? (
+                        <Loader2 size={13} className="animate-spin text-sky-600 shrink-0" />
+                      ) : (
+                        <Download size={13} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                      )}
+                      <span>{pkg.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>

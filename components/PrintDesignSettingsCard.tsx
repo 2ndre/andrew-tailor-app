@@ -36,11 +36,17 @@ import {
 } from "../services/hapticsService";
 import { useHorizontalSwipe } from "../hooks/useHorizontalSwipe";
 import {
+  BARCODE_WORD_GAP_EM,
   resolveFontFamily,
   resolveFontWeight,
   generateLinearBarcodeDataUrl,
   resolveLinearBarcodePayload,
+  splitBarcodeWordsIntoRuns,
 } from "../services/printStylesHelper";
+import {
+  getActiveDigitStyle,
+  shapeDigitsText,
+} from "../services/digitShapingService";
 import { savePaperSize, saveWindowPrintConfig } from "../services/printPaperSizeService";
 import { Logo } from "./Logo";
 import { useBarcodeScanner } from "../hooks/useBarcodeScanner";
@@ -458,6 +464,11 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
       ? formData.barcodeElementWidthScale
       : 1.0;
   const barcodeQrSize = formData.barcodeQrSize || "standard";
+  const barcodeTopMm =
+    typeof formData.barcodeTopMarginMm === "number"
+      ? formData.barcodeTopMarginMm
+      : 0.7;
+  const barcodeTopPx = Math.max(0, Math.round(barcodeTopMm * 3.7795));
   const barcodeBottomMm =
     typeof formData.barcodeBottomMarginMm === "number"
       ? formData.barcodeBottomMarginMm
@@ -774,21 +785,47 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
             {/* Top GAP & Bottom Cushion */}
             <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-amber-200/80 dark:border-slate-800 space-y-4">
               <StepperSlider
-                label="فاصل الورق بين ملصقات الباركود (TSPL GAP mm) - الحشو العلوي:"
-                description="يتحكم بالحشو العلوي (padding-top) لمحتوى الملصق لتفادي ترحيل أو قص الباركود من الأعلى."
+                label="فاصل الورق بين ملصقات الباركود (TSPL GAP mm):"
+                description="المسافة الفيزيائية الفارغة بين كل ملصق والذي يليه على الرول (لا تغيّر موضع النص داخل الملصق)."
                 icon={<SlidersHorizontal size={14} className="text-amber-500 shrink-0" />}
                 valueLabel={`${Number(formData.tsplBarcodeGap ?? 2)} مم`}
                 value={Number(formData.tsplBarcodeGap ?? 2)}
                 min={0}
                 max={10}
-                step={1}
+                step={0.5}
                 onChange={(next) => applyPatch({ tsplBarcodeGap: next })}
                 presets={[0, 1, 2, 3, 4, 5].map((n) => ({ val: n, label: `${n} مم` }))}
-                minHint="0 مم (حافة)"
+                minHint="0 مم (ملصق متصل)"
                 maxHint="10 مم"
                 decrementTitle="إنقاص الفاصل 1 مم"
                 incrementTitle="زيادة الفاصل 1 مم"
               />
+
+              <div className="pt-3 border-t border-amber-100 dark:border-slate-800">
+                <StepperSlider
+                  label="الحشو العلوي داخل الملصق (Top Cushion):"
+                  description="يتحكم بالمسافة الداخلية أعلى النص داخل الملصق نفسه لمنع اقتراب الكلام من الحافة العلوية."
+                  icon={<SlidersHorizontal size={14} className="text-amber-500 shrink-0" />}
+                  valueLabel={`${barcodeTopPx}px (${barcodeTopMm.toFixed(2)} مم)`}
+                  value={barcodeTopMm}
+                  min={0}
+                  max={4}
+                  step={0.15}
+                  tolerance={0.14}
+                  onChange={(next) => applyPatch({ barcodeTopMarginMm: next })}
+                  presets={[
+                    { val: 0, label: "0px" },
+                    { val: 0.7, label: "3px (افتراضي)" },
+                    { val: 1.35, label: "5px" },
+                    { val: 2.1, label: "8px" },
+                    { val: 3.2, label: "12px" },
+                  ]}
+                  minHint="0px"
+                  maxHint="15px"
+                  decrementTitle="إنقاص الحشو العلوي"
+                  incrementTitle="زيادة الحشو العلوي"
+                />
+              </div>
 
               <div className="pt-3 border-t border-amber-100 dark:border-slate-800">
                 <StepperSlider
@@ -846,11 +883,14 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
 
               {/* Live Interactive Barcode Sticker Preview */}
               {(() => {
-                const previewTopPaddingPx = Math.min(
-                  28,
-                  Math.max(0, Number(formData.tsplBarcodeGap ?? 2) * 2.6)
-                );
+                const previewTopPaddingPx = Math.min(18, Math.max(0, barcodeTopPx));
                 const previewBottomPaddingPx = Math.min(18, Math.max(0, barcodeBottomPx));
+                const previewContrastFilter =
+                  barcodeContrast === "ultra_sharp"
+                    ? "contrast(160%)"
+                    : barcodeContrast === "high_black"
+                    ? "contrast(125%)"
+                    : "none";
                 const previewSideMarginPx =
                   barcodeMargin === "0mm"
                     ? 0
@@ -860,6 +900,8 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                     ? 8
                     : barcodeMargin === "3mm"
                     ? 12
+                    : barcodeMargin === "4mm"
+                    ? 15
                     : 18;
                 return (
                   <div className="p-3.5 bg-gradient-to-br from-amber-500/10 via-amber-500/5 to-transparent dark:bg-slate-800/90 rounded-2xl border border-amber-300 dark:border-amber-800/80 shadow-2xs space-y-3">
@@ -870,7 +912,7 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                           <span>المعاينة الحية لملصق الباركود (Live Preview):</span>
                         </div>
                         <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          حشو علوي {Number(formData.tsplBarcodeGap ?? 2)} مم · حشو سفلي{" "}
+                          حشو علوي {barcodeTopPx}px · حشو سفلي{" "}
                           {barcodeBottomPx}px · هامش جانبي{" "}
                           {barcodeMargin === "0mm" ? "بدون" : barcodeMargin} ·{" "}
                           {separateLabels ? "فصل كل ملصق" : "طباعة مجمعة"}
@@ -907,9 +949,11 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                             className="absolute left-0 right-0 top-0 bg-amber-400/20 border-b border-dashed border-amber-500/70 pointer-events-none flex items-center justify-center"
                             style={{ height: `${previewTopPaddingPx}px` }}
                           >
-                            <span className="text-[7.5px] font-black text-amber-900 bg-amber-200/90 px-1 rounded opacity-80 leading-none">
-                              ↑ حشو علوي {Number(formData.tsplBarcodeGap ?? 2)}mm
-                            </span>
+                            {previewTopPaddingPx >= 5 && (
+                              <span className="text-[7px] font-black text-amber-900 bg-amber-200/90 px-1 rounded opacity-85 leading-none">
+                                ↑ حشو علوي {barcodeTopPx}px
+                              </span>
+                            )}
                           </div>
                         )}
 
@@ -951,23 +995,72 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                                     ? "13px"
                                     : barcodeSize === "xlarge"
                                     ? "15px"
-                                    : "11px",
+                                    : "12px",
                                 fontFamily: resolveFontFamily(barcodeFont),
                                 fontWeight: resolveFontWeight(barcodeWeight),
                               }}
                             >
-                              {formData.customBarcodeDefaultName?.trim() || "فستان سهرة راقي - أسود"}
+                              {(() => {
+                                const digitStyle = getActiveDigitStyle(formData.numberFormatStyle);
+                                const txt = formData.customBarcodeDefaultName?.trim() || "فستان سهرة راقي - أسود";
+                                const runs = splitBarcodeWordsIntoRuns(txt);
+                                return runs.map((run, rIdx) => {
+                                  const isLastRun = rIdx === runs.length - 1;
+                                  const rtlMarginStyle: React.CSSProperties = isLastRun
+                                    ? { marginLeft: 0, marginRight: 0 }
+                                    : { marginLeft: BARCODE_WORD_GAP_EM, marginRight: 0 };
+                                  if (run.isLtr && run.words.length > 1) {
+                                    return (
+                                      <span
+                                        key={`b-run-${rIdx}`}
+                                        dir="ltr"
+                                        className="inline-block align-baseline max-w-full"
+                                        style={{ unicodeBidi: "isolate", ...rtlMarginStyle }}
+                                      >
+                                        {run.words.map((w, wIdx) => (
+                                          <span
+                                            key={`b-w-${wIdx}`}
+                                            className="inline-block whitespace-nowrap align-baseline"
+                                            style={{
+                                              marginLeft: 0,
+                                              marginRight: wIdx === run.words.length - 1 ? 0 : BARCODE_WORD_GAP_EM,
+                                            }}
+                                          >
+                                            {shapeDigitsText(w, digitStyle)}
+                                          </span>
+                                        ))}
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <span
+                                      key={`b-run-${rIdx}`}
+                                      dir={run.isLtr ? "ltr" : undefined}
+                                      className="inline-block whitespace-nowrap align-baseline"
+                                      style={rtlMarginStyle}
+                                    >
+                                      {shapeDigitsText(run.words[0], digitStyle)}
+                                    </span>
+                                  );
+                                });
+                              })()}
                             </div>
                             {barcodeShowAmount && (
                               <div className="font-black text-amber-700 text-[11px] leading-tight mt-0.5 tabular-nums">
-                                {formData.customBarcodeDefaultAmount?.trim()
-                                  ? `${formData.customBarcodeDefaultAmount} ج.م`
-                                  : "450.00 ج.م"}
+                                {shapeDigitsText(
+                                  formData.customBarcodeDefaultAmount?.trim()
+                                    ? `${formData.customBarcodeDefaultAmount} ج.م`
+                                    : "450.00 ج.م",
+                                  getActiveDigitStyle(formData.numberFormatStyle)
+                                )}
                               </div>
                             )}
                             {barcodeShowNotes && (
                               <div className="text-[9px] text-slate-500 break-words overflow-visible leading-snug mt-0.5">
-                                {formData.customBarcodeDefaultNotes?.trim() || "مقاس M • قماش حرير"}
+                                {shapeDigitsText(
+                                  formData.customBarcodeDefaultNotes?.trim() || "مقاس M • قماش حرير",
+                                  getActiveDigitStyle(formData.numberFormatStyle)
+                                )}
                               </div>
                             )}
                           </div>
@@ -989,6 +1082,7 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                                 imageRendering: "pixelated",
                                 height: `${Math.max(24, Math.min(48, Math.round(barcodeHeightMm * 3.1)))}px`,
                                 width: `${Math.min(100, Math.max(60, Math.round(barcodeWidthScale * 76)))}%`,
+                                filter: previewContrastFilter,
                               }}
                             />
                           ) : null}
@@ -1025,10 +1119,10 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                 fontSizeLabel="حجم خط الاسم والعناصر:"
                 fontSize={barcodeSize}
                 fontSizeOptions={[
-                  { id: "small", label: "صغير (11px)" },
-                  { id: "medium", label: "قياسي (14px)" },
-                  { id: "large", label: "كبير (17px)" },
-                  { id: "xlarge", label: "ضخم (20px)" },
+                  { id: "small", label: "صغير (10px)" },
+                  { id: "medium", label: "قياسي (12px)" },
+                  { id: "large", label: "كبير (13px)" },
+                  { id: "xlarge", label: "ضخم (15px)" },
                 ]}
                 onFontSizeChange={(val) => applyPatch({ barcodeFontSize: val as any })}
                 fontWeightLabel="سُمك الخط:"
@@ -1699,12 +1793,12 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                     fontWeight: resolveFontWeight(thermalWeight),
                     fontSize:
                       thermalSize === "compact"
-                        ? "10px"
+                        ? "11px"
                         : thermalSize === "large"
-                        ? "12.5px"
+                        ? "15px"
                         : thermalSize === "xlarge"
-                        ? "14px"
-                        : "11px",
+                        ? "17px"
+                        : "13px",
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1712,11 +1806,24 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                       <div className="font-black text-[1.15em]">
                         {formData.printHeader || formData.appName || "أتيليه أندرو"}
                       </div>
-                      <div className="text-[0.8em] text-slate-500">
-                        {formData.shopPhone || "01000000000"}
+                      <div className="text-[0.8em] text-slate-500" dir="ltr">
+                        {shapeDigitsText(
+                          formData.shopPhone || "01000000000",
+                          getActiveDigitStyle(formData.numberFormatStyle)
+                        )}
                       </div>
                     </div>
-                    <div className="w-7 h-7 shrink-0">
+                    <div
+                      className="w-7 h-7 shrink-0"
+                      style={{
+                        filter:
+                          thermalContrast === "high_contrast"
+                            ? "contrast(130%)"
+                            : thermalContrast === "grayscale"
+                            ? "grayscale(100%) contrast(110%)"
+                            : "none",
+                      }}
+                    >
                       <Logo src={formData.logo} variant="print" className="w-full h-full object-contain" />
                     </div>
                   </div>
@@ -1738,11 +1845,15 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                   <div className="space-y-1.5">
                     <div className="flex justify-between">
                       <span>تفصيل بدلة كاملة</span>
-                      <span>1,400 ج.م</span>
+                      <span>
+                        {shapeDigitsText("1,400", getActiveDigitStyle(formData.numberFormatStyle))} ج.م
+                      </span>
                     </div>
                     <div className="flex justify-between">
                       <span>تعديل مقاس بنطلون</span>
-                      <span>150 ج.م</span>
+                      <span>
+                        {shapeDigitsText("150", getActiveDigitStyle(formData.numberFormatStyle))} ج.م
+                      </span>
                     </div>
                   </div>
                   <div
@@ -1762,7 +1873,9 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                   />
                   <div className="flex justify-between font-black text-[1.08em]">
                     <span>الإجمالي:</span>
-                    <span>1,550 ج.م</span>
+                    <span>
+                      {shapeDigitsText("1,550", getActiveDigitStyle(formData.numberFormatStyle))} ج.م
+                    </span>
                   </div>
                   {thermalShowQr && (
                     <div className="mt-2 pt-1 flex flex-col items-center justify-center">
@@ -1957,6 +2070,7 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                   { id: "5mm", label: "ضيقة (5 مم)" },
                   { id: "10mm", label: "قياسية (10 مم)" },
                   { id: "15mm", label: "واسعة (15 مم)" },
+                  { id: "20mm", label: "عريضة (20 مم)" },
                 ]}
                 onMarginChange={(val) => applyPatch({ a4a5SideMargins: val as any })}
               />
@@ -1994,17 +2108,20 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                 <div
                   className="relative w-full max-w-sm bg-white text-slate-900 shadow-md rounded-md text-right overflow-hidden transition-all duration-200"
                   style={{
-                    padding: `${Math.max(8, parseInt(a4a5Margin, 10) || 10)}px`,
+                    padding: `${(() => {
+                      const parsed = parseInt(a4a5Margin, 10);
+                      return Number.isNaN(parsed) ? 10 : Math.max(0, parsed);
+                    })()}px`,
                     fontFamily: resolveFontFamily(a4a5Font),
                     fontWeight: resolveFontWeight(a4a5Weight),
                     fontSize:
                       a4a5Size === "small"
-                        ? "10px"
+                        ? "11.5px"
                         : a4a5Size === "large"
-                        ? "12.5px"
+                        ? "15px"
                         : a4a5Size === "xlarge"
-                        ? "14px"
-                        : "11px",
+                        ? "17px"
+                        : "13px",
                   }}
                 >
                   <div className="flex items-center justify-between pb-2 mb-2 border-b-2 border-slate-800">
@@ -2026,26 +2143,74 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                         a4a5Border === "borderless"
                           ? "none"
                           : a4a5Border === "thick_3px"
-                          ? "2px solid #000"
+                          ? "3px solid #000"
                           : a4a5Border === "medium_2px"
-                          ? "1.5px solid #000"
+                          ? "2px solid #000"
                           : "1px solid #000",
                     }}
                   >
                     <thead>
                       <tr className="bg-slate-100">
-                        <th className="p-1.5 text-right border-b border-slate-400">البند</th>
-                        <th className="p-1.5 text-right border-b border-slate-400">المقاس / القيمة</th>
+                        <th
+                          className={`p-1.5 text-right ${
+                            a4a5Border === "borderless"
+                              ? "border-b border-slate-800"
+                              : "border border-slate-400"
+                          }`}
+                        >
+                          البند
+                        </th>
+                        <th
+                          className={`p-1.5 text-right ${
+                            a4a5Border === "borderless"
+                              ? "border-b border-slate-800"
+                              : "border border-slate-400"
+                          }`}
+                        >
+                          المقاس / القيمة
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr>
-                        <td className="p-1.5 border border-slate-300">طول الصدر / الكتف</td>
-                        <td className="p-1.5 border border-slate-300">48 سم</td>
+                        <td
+                          className={`p-1.5 ${
+                            a4a5Border === "borderless"
+                              ? "border-b border-slate-800"
+                              : "border border-slate-300"
+                          }`}
+                        >
+                          طول الصدر / الكتف
+                        </td>
+                        <td
+                          className={`p-1.5 ${
+                            a4a5Border === "borderless"
+                              ? "border-b border-slate-800"
+                              : "border border-slate-300"
+                          }`}
+                        >
+                          {shapeDigitsText("48 سم", getActiveDigitStyle(formData.numberFormatStyle))}
+                        </td>
                       </tr>
                       <tr>
-                        <td className="p-1.5 border border-slate-300">محيط الوسط</td>
-                        <td className="p-1.5 border border-slate-300">82 سم</td>
+                        <td
+                          className={`p-1.5 ${
+                            a4a5Border === "borderless"
+                              ? "border-b border-slate-800"
+                              : "border border-slate-300"
+                          }`}
+                        >
+                          محيط الوسط
+                        </td>
+                        <td
+                          className={`p-1.5 ${
+                            a4a5Border === "borderless"
+                              ? "border-b border-slate-800"
+                              : "border border-slate-300"
+                          }`}
+                        >
+                          {shapeDigitsText("82 سم", getActiveDigitStyle(formData.numberFormatStyle))}
+                        </td>
                       </tr>
                     </tbody>
                   </table>
@@ -2129,6 +2294,7 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
               </label>
               <input
                 type="text"
+                dir="ltr"
                 value={formData.barcodeScannerPrefix || ""}
                 onChange={(e) => applyPatch({ barcodeScannerPrefix: e.target.value })}
                 placeholder="اختياري (مثال: #)"

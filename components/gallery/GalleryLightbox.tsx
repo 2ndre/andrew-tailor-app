@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import {
   ChevronLeft,
   ChevronRight,
   Download,
   Eye,
   ImageOff,
+  Maximize2,
+  Minimize2,
   MessageCircle,
   RotateCcw,
   Share2,
@@ -17,7 +19,6 @@ import {
 } from "lucide-react";
 import { GalleryItem } from "../../types";
 import { playClick } from "../../services/audioService";
-import { hapticImpactLight } from "../../services/hapticsService";
 import {
   downloadGalleryImage,
   isValidGalleryImageSrc,
@@ -48,10 +49,16 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 }) => {
   const [zoomScale, setZoomScale] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  const [swipeDeltaX, setSwipeDeltaX] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
   const [compareOriginal, setCompareOriginal] = useState(false);
   const [imgLoadFailed, setImgLoadFailed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const thumbnailRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   const gestureRef = useRef<{
     mode: "none" | "pan" | "swipe" | "pinch";
     startX: number;
@@ -75,12 +82,84 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
   const currentItem =
     viewerIndex !== null && items[viewerIndex] ? items[viewerIndex] : null;
 
+  // Reset viewport state when index changes
   useEffect(() => {
     setZoomScale(1);
     setPanOffset({ x: 0, y: 0 });
+    setSwipeDeltaX(0);
+    setIsSwiping(false);
     setCompareOriginal(false);
     setImgLoadFailed(false);
   }, [viewerIndex, currentItem?.id]);
+
+  // Scroll active thumbnail into center smoothly
+  useEffect(() => {
+    if (viewerIndex !== null && thumbnailRefs.current[viewerIndex]) {
+      thumbnailRefs.current[viewerIndex]?.scrollIntoView({
+        behavior: "smooth",
+        inline: "center",
+        block: "nearest",
+      });
+    }
+  }, [viewerIndex]);
+
+  // Fullscreen toggle
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await containerRef.current?.requestFullscreen?.();
+        setIsFullscreen(true);
+      } else {
+        await document.exitFullscreen?.();
+        setIsFullscreen(false);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const handleFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", handleFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFsChange);
+    };
+  }, []);
+
+  // Keyboard navigation within lightbox
+  useEffect(() => {
+    if (viewerIndex === null) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (viewerIndex > 0) {
+          onChangeIndex(viewerIndex - 1);
+        }
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (viewerIndex < items.length - 1) {
+          onChangeIndex(viewerIndex + 1);
+        }
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        setZoomScale((z) => Math.min(4, +(z + 0.35).toFixed(2)));
+      } else if (e.key === "-") {
+        e.preventDefault();
+        setZoomScale((z) => {
+          const next = Math.max(1, +(z - 0.35).toFixed(2));
+          if (next === 1) setPanOffset({ x: 0, y: 0 });
+          return next;
+        });
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoomScale(1);
+        setPanOffset({ x: 0, y: 0 });
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [viewerIndex, items.length, onChangeIndex]);
 
   if (!currentItem || viewerIndex === null) return null;
 
@@ -89,9 +168,10 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
     isValidGalleryImageSrc(currentItem.processedImage) &&
     currentItem.originalImage !== currentItem.processedImage;
 
-  const displaySrc = compareOriginal && hasSeparateOriginal
-    ? currentItem.originalImage
-    : resolveGalleryItemImage(currentItem);
+  const displaySrc =
+    compareOriginal && hasSeparateOriginal
+      ? currentItem.originalImage
+      : resolveGalleryItemImage(currentItem);
 
   const clampPan = (x: number, y: number, scale: number) => {
     if (scale <= 1) return { x: 0, y: 0 };
@@ -111,11 +191,14 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       gestureRef.current.mode = "pinch";
       gestureRef.current.initialPinchDist = Math.hypot(dx, dy);
       gestureRef.current.initialPinchScale = zoomScale;
+      setIsSwiping(false);
+      setSwipeDeltaX(0);
       return;
     }
     if (e.touches.length === 1) {
       const now = Date.now();
       const t = e.touches[0];
+      // Double tap to zoom
       if (now - gestureRef.current.lastTapAt < 280) {
         gestureRef.current.lastTapAt = 0;
         if (zoomScale > 1.05) {
@@ -125,6 +208,8 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           setZoomScale(2.2);
           setPanOffset({ x: 0, y: 0 });
         }
+        setIsSwiping(false);
+        setSwipeDeltaX(0);
         return;
       }
       gestureRef.current.lastTapAt = now;
@@ -133,11 +218,14 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       gestureRef.current.startPanX = panOffset.x;
       gestureRef.current.startPanY = panOffset.y;
       gestureRef.current.mode = zoomScale > 1.05 ? "pan" : "swipe";
+      setIsSwiping(false);
+      setSwipeDeltaX(0);
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (gestureRef.current.mode === "pinch" && e.touches.length === 2) {
+      if (e.cancelable) e.preventDefault();
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
@@ -152,7 +240,9 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       }
       return;
     }
+
     if (gestureRef.current.mode === "pan" && e.touches.length === 1) {
+      if (e.cancelable) e.preventDefault();
       const dx = e.touches[0].clientX - gestureRef.current.startX;
       const dy = e.touches[0].clientY - gestureRef.current.startY;
       setPanOffset(
@@ -162,23 +252,54 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           zoomScale
         )
       );
+      return;
+    }
+
+    // Touch swipe between photos: intercept horizontal drag and prevent native back navigation gesture vibration
+    if (
+      gestureRef.current.mode === "swipe" &&
+      e.touches.length === 1 &&
+      zoomScale <= 1.05
+    ) {
+      const dx = e.touches[0].clientX - gestureRef.current.startX;
+      const dy = e.touches[0].clientY - gestureRef.current.startY;
+
+      // If horizontal movement is stronger than vertical, prevent default browser swipe-to-back/forward
+      if (Math.abs(dx) > Math.abs(dy) || Math.abs(dx) > 12) {
+        if (e.cancelable) e.preventDefault();
+        setIsSwiping(true);
+
+        // Rubber-band resistance at start and end
+        const isAtStart = viewerIndex <= 0 && dx > 0;
+        const isAtEnd = viewerIndex >= items.length - 1 && dx < 0;
+        const resistedDx = isAtStart || isAtEnd ? dx * 0.35 : dx;
+        setSwipeDeltaX(resistedDx);
+      }
     }
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (gestureRef.current.mode === "swipe" && e.changedTouches.length === 1) {
-      const dx = e.changedTouches[0].clientX - gestureRef.current.startX;
-      const dy = e.changedTouches[0].clientY - gestureRef.current.startY;
-      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-        if (dx > 0 && viewerIndex < items.length - 1) {
-          onChangeIndex(viewerIndex + 1);
-        } else if (dx < 0 && viewerIndex > 0) {
-          onChangeIndex(viewerIndex - 1);
-        }
+    if (gestureRef.current.mode === "swipe" && isSwiping) {
+      const dx = swipeDeltaX;
+      const threshold = 45;
+
+      // In standard image viewer:
+      // Dragging finger left (dx < -threshold): reveals next image (+1)
+      // Dragging finger right (dx > threshold): reveals prev image (-1)
+      if (dx < -threshold && viewerIndex < items.length - 1) {
+        onChangeIndex(viewerIndex + 1);
+      } else if (dx > threshold && viewerIndex > 0) {
+        onChangeIndex(viewerIndex - 1);
       }
+
+      setSwipeDeltaX(0);
+      setIsSwiping(false);
     }
+
     if (e.touches.length === 0) {
       gestureRef.current.mode = "none";
+      setIsSwiping(false);
+      setSwipeDeltaX(0);
     }
   };
 
@@ -237,23 +358,37 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-slate-950/95 backdrop-blur-md flex flex-col select-none animate-fade-in"
+      ref={containerRef}
+      className="fixed inset-0 z-[130] bg-slate-950/95 backdrop-blur-md flex flex-col select-none touch-none overscroll-none animate-fade-in"
       onClick={(e) => e.stopPropagation()}
     >
       {/* Top Viewer Toolbar */}
-      <div className="px-4 pt-[calc(0.85rem+env(safe-area-inset-top))] pb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 text-white shrink-0">
-        <div className="min-w-0">
-          <h3 className="font-bold text-sm md:text-base truncate">
-            {currentItem.title}
-          </h3>
-          <p className="text-xs text-slate-400 tabular-nums truncate">
-            {viewerIndex + 1} / {items.length} · {currentItem.category || "عمل تفصيل"}
+      <div className="px-3 sm:px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 text-white shrink-0 bg-slate-950/80">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h3 className="font-bold text-sm sm:text-base text-white truncate max-w-[200px] sm:max-w-md">
+              {currentItem.title}
+            </h3>
+            {currentItem.isFavorite && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-400 bg-amber-400/15 px-2 py-0.5 rounded-full shrink-0">
+                <Star className="w-3 h-3 fill-amber-400" />
+                مفضلة
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-400 tabular-nums truncate mt-0.5">
+            <span className="font-semibold text-amber-300">
+              {viewerIndex + 1} / {items.length}
+            </span>{" "}
+            · {currentItem.category || "عمل تفصيل"}
             {currentItem.customerName ? ` · ${currentItem.customerName}` : ""}
-            {compareOriginal ? " · عرض الصورة الأصلية" : ""}
+            {compareOriginal ? " · (عرض الأصل)" : ""}
           </p>
         </div>
 
-        <div className="flex items-center flex-wrap gap-1.5">
+        {/* Toolbar Controls */}
+        <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+          {/* Zoom Out */}
           <button
             type="button"
             onClick={() => {
@@ -265,13 +400,17 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             }}
             disabled={zoomScale <= 1}
             title="تصغير (-)"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-35 flex items-center justify-center shrink-0"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 active:bg-white/30 disabled:opacity-30 flex items-center justify-center shrink-0 transition"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <span className="px-1.5 text-xs font-bold tabular-nums text-amber-400 shrink-0">
+
+          {/* Zoom % */}
+          <span className="px-1.5 text-xs font-bold tabular-nums text-amber-400 shrink-0 min-w-[42px] text-center">
             {Math.round(zoomScale * 100)}%
           </span>
+
+          {/* Zoom In */}
           <button
             type="button"
             onClick={() =>
@@ -279,11 +418,12 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             }
             disabled={zoomScale >= 4}
             title="تكبير (+)"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-35 flex items-center justify-center shrink-0"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 active:bg-white/30 disabled:opacity-30 flex items-center justify-center shrink-0 transition"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
 
+          {/* Reset Zoom */}
           {zoomScale > 1 && (
             <button
               type="button"
@@ -292,12 +432,27 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
                 setPanOffset({ x: 0, y: 0 });
               }}
               title="إعادة الحجم الطبيعي"
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
           )}
 
+          {/* Fullscreen toggle */}
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            title={isFullscreen ? "إنهاء ملء الشاشة" : "ملء الشاشة"}
+            className="hidden sm:flex min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-4 h-4" />
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+          </button>
+
+          {/* Compare Original Button */}
           {hasSeparateOriginal && (
             <button
               type="button"
@@ -305,9 +460,9 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
                 playClick();
                 setCompareOriginal((v) => !v);
               }}
-              className={`min-h-[44px] px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+              className={`min-h-[40px] px-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
                 compareOriginal
-                  ? "bg-amber-500 text-slate-950"
+                  ? "bg-amber-500 text-slate-950 font-extrabold"
                   : "bg-white/10 hover:bg-white/20 text-white"
               }`}
             >
@@ -318,15 +473,15 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             </button>
           )}
 
+          {/* Favorite Toggle (NO VIBRATION) */}
           <button
             type="button"
             onClick={() => {
               playClick();
-              hapticImpactLight();
               onToggleFavorite(currentItem);
             }}
             title={currentItem.isFavorite ? "إزالة من المفضلة" : "تمييز كمفضلة"}
-            className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center shrink-0 transition ${
+            className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center shrink-0 transition ${
               currentItem.isFavorite
                 ? "bg-amber-500/25 text-amber-400"
                 : "bg-white/10 hover:bg-white/20 text-white"
@@ -337,63 +492,74 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             />
           </button>
 
-          <div className="w-px h-6 bg-white/15 mx-1 hidden sm:block" />
+          <div className="w-px h-6 bg-white/15 mx-0.5 hidden sm:block" />
 
+          {/* WhatsApp */}
           <button
             type="button"
             onClick={() => onWhatsApp(currentItem)}
-            className="min-h-[44px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
           >
             <MessageCircle className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">إرسال واتساب</span>
+            <span className="hidden sm:inline">واتساب</span>
           </button>
+
+          {/* Share */}
           <button
             type="button"
             onClick={() => void handleShare()}
-            title="مشاركة"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+            title="مشاركة الصورة"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
           >
             <Share2 className="w-4 h-4" />
           </button>
+
+          {/* Download */}
           <button
             type="button"
             onClick={() => void handleDownload()}
             title="تنزيل الصورة"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
           >
             <Download className="w-4 h-4" />
           </button>
+
+          {/* Edit Studio */}
           <button
             type="button"
             onClick={() => onEdit(currentItem)}
-            title="تعديل الفلتر والخلفية"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+            title="تعديل في الاستوديو"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
           >
             <SlidersHorizontal className="w-4 h-4" />
           </button>
+
+          {/* Delete */}
           <button
             type="button"
             onClick={() => {
               playClick();
               onDelete(currentItem);
             }}
-            title="حذف"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 flex items-center justify-center shrink-0"
+            title="حذف الصورة"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 flex items-center justify-center shrink-0 transition"
           >
             <Trash2 className="w-4 h-4" />
           </button>
+
+          {/* Close */}
           <button
             type="button"
             onClick={() => onChangeIndex(null)}
             title="إغلاق العرض"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0 transition"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
       </div>
 
-      {/* Stage Area */}
+      {/* Interactive Main Stage Area */}
       <div
         ref={stageRef}
         onTouchStart={handleTouchStart}
@@ -404,8 +570,9 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
-        className="flex-1 relative overflow-hidden flex items-center justify-center touch-none"
+        className="flex-1 relative overflow-hidden flex items-center justify-center touch-none select-none overscroll-none"
       >
+        {/* Previous Image Button (Desktop & Mobile) */}
         <button
           type="button"
           onClick={() => {
@@ -416,47 +583,60 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           }}
           disabled={viewerIndex <= 0}
           aria-label="الصورة السابقة"
-          className="hidden md:flex absolute right-4 z-10 w-12 h-12 rounded-full bg-slate-900/75 hover:bg-slate-800 border border-white/15 text-white items-center justify-center disabled:opacity-20 transition"
+          className="absolute right-3 sm:right-5 z-20 w-11 h-11 sm:w-13 sm:h-13 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white flex items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
         >
-          <ChevronRight className="w-6 h-6" />
+          <ChevronRight className="w-6 h-6 sm:w-7 sm:h-7" />
         </button>
 
+        {/* Display Image with interactive drag / pinch transform */}
         {displaySrc && !imgLoadFailed ? (
-          <img
-            src={displaySrc}
-            alt={currentItem.title}
-            draggable={false}
-            referrerPolicy="no-referrer"
-            onError={() => setImgLoadFailed(true)}
+          <div
+            className="relative flex items-center justify-center max-w-full max-h-full"
             style={{
-              transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
+              transform: `translate3d(${panOffset.x + (isSwiping ? swipeDeltaX : 0)}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
               transition:
-                gestureRef.current.mode === "none"
-                  ? "transform 160ms ease-out"
-                  : "none",
+                isSwiping || gestureRef.current.mode !== "none"
+                  ? "none"
+                  : "transform 180ms cubic-bezier(0.2, 0, 0, 1)",
+              opacity: isSwiping
+                ? Math.max(0.75, 1 - Math.abs(swipeDeltaX) / 800)
+                : 1,
             }}
-            className={`max-w-[92vw] max-h-[70vh] object-contain rounded-xl shadow-2xl ${
-              zoomScale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"
-            }`}
-            onDoubleClick={() => {
-              if (zoomScale > 1.05) {
-                setZoomScale(1);
-                setPanOffset({ x: 0, y: 0 });
-              } else {
-                setZoomScale(2.2);
-              }
-            }}
-          />
+          >
+            <img
+              src={displaySrc}
+              alt={currentItem.title}
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onError={() => setImgLoadFailed(true)}
+              className={`max-w-[94vw] max-h-[72vh] object-contain rounded-2xl shadow-2xl transition-opacity ${
+                zoomScale > 1
+                  ? "cursor-grab active:cursor-grabbing"
+                  : "cursor-zoom-in"
+              }`}
+              onDoubleClick={() => {
+                if (zoomScale > 1.05) {
+                  setZoomScale(1);
+                  setPanOffset({ x: 0, y: 0 });
+                } else {
+                  setZoomScale(2.2);
+                }
+              }}
+            />
+          </div>
         ) : (
           <div className="w-64 h-72 rounded-2xl bg-slate-900 border border-white/10 flex flex-col items-center justify-center text-center p-6 gap-3 text-slate-400">
             <ImageOff className="w-9 h-9 text-slate-500" />
-            <p className="text-sm font-bold text-slate-200">{currentItem.title}</p>
+            <p className="text-sm font-bold text-slate-200">
+              {currentItem.title}
+            </p>
             <p className="text-xs text-slate-400">
-              ملف الصورة غير متوفر في وضع توفير البيانات
+              ملف الصورة غير متوفر حالياً
             </p>
           </div>
         )}
 
+        {/* Next Image Button (Desktop & Mobile) */}
         <button
           type="button"
           onClick={() => {
@@ -467,35 +647,39 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           }}
           disabled={viewerIndex >= items.length - 1}
           aria-label="الصورة التالية"
-          className="hidden md:flex absolute left-4 z-10 w-12 h-12 rounded-full bg-slate-900/75 hover:bg-slate-800 border border-white/15 text-white items-center justify-center disabled:opacity-20 transition"
+          className="absolute left-3 sm:left-5 z-20 w-11 h-11 sm:w-13 sm:h-13 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white flex items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
         >
-          <ChevronLeft className="w-6 h-6" />
+          <ChevronLeft className="w-6 h-6 sm:w-7 sm:h-7" />
         </button>
       </div>
 
       {/* Bottom Thumbnail Strip & Notes */}
-      <div className="px-4 py-3 border-t border-white/10 bg-slate-950/90 flex flex-col items-center gap-2 shrink-0">
+      <div className="px-3 sm:px-4 py-2.5 border-t border-white/10 bg-slate-950/90 flex flex-col items-center gap-2 shrink-0">
         {currentItem.notes?.trim() && (
-          <p className="text-xs text-amber-200/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-1.5 max-w-2xl text-center">
+          <p className="text-xs text-amber-200/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-1 max-w-2xl text-center truncate">
             {currentItem.notes}
           </p>
         )}
 
-        <div className="flex items-center gap-2 overflow-x-auto max-w-full no-scrollbar py-0.5">
+        <div className="flex items-center gap-2 overflow-x-auto max-w-full no-scrollbar py-0.5 touch-pan-x">
           {items.map((thumb, tIdx) => {
             const thumbSrc = resolveGalleryItemImage(thumb);
+            const isActive = tIdx === viewerIndex;
             return (
               <button
                 key={thumb.id}
+                ref={(el) => {
+                  thumbnailRefs.current[tIdx] = el;
+                }}
                 type="button"
                 onClick={() => {
                   playClick();
                   onChangeIndex(tIdx);
                 }}
-                className={`w-12 h-14 rounded-lg overflow-hidden border-2 shrink-0 transition bg-slate-900 flex items-center justify-center ${
-                  tIdx === viewerIndex
-                    ? "border-amber-400 scale-105"
-                    : "border-transparent opacity-55 hover:opacity-90"
+                className={`w-12 h-14 rounded-xl overflow-hidden border-2 shrink-0 transition bg-slate-900 flex items-center justify-center relative ${
+                  isActive
+                    ? "border-amber-400 scale-105 shadow-md shadow-amber-500/20 opacity-100"
+                    : "border-transparent opacity-50 hover:opacity-85"
                 }`}
               >
                 {thumbSrc ? (
@@ -508,13 +692,18 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
                 ) : (
                   <ImageOff className="w-4 h-4 text-slate-600" />
                 )}
+                {thumb.isFavorite && (
+                  <div className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-amber-400" />
+                )}
               </button>
             );
           })}
         </div>
 
-        <p className="text-[11px] text-slate-400 text-center">
-          اسحب للتنقل أو استخدم الأسهم · كبّر بالإصبعين أو بأزرار التكبير (+) و(-)
+        <p className="text-[11px] text-slate-400 text-center flex items-center gap-2">
+          <span>اسحب للتمرير بين الصور بسلاسة</span>
+          <span>·</span>
+          <span>تكبير باللمس المزدوج أو بإصبعين</span>
         </p>
       </div>
     </div>

@@ -639,7 +639,7 @@ export interface AppSettings {
   webPrintEngine?: 'image' | 'vector';
 
   // 1. BARCODE LABELS CUSTOMIZATION (ملصقات الباركود)
-  barcodeFontFamily?: 'cairo' | 'tajawal' | 'almarai' | 'amiri' | 'arial' | 'monospace';
+  barcodeFontFamily?: 'cairo' | 'tahoma' | 'tajawal' | 'almarai' | 'alexandria' | 'amiri' | 'arial' | 'monospace';
   barcodeFontSize?: 'small' | 'medium' | 'large' | 'xlarge';
   barcodeFontWeight?: 'normal' | 'bold' | 'bolder' | 'black';
   barcodeSideMargins?: '0mm' | '1mm' | '2mm' | '3mm' | '4mm' | '5mm';
@@ -648,13 +648,14 @@ export interface AppSettings {
   barcodeGraphicsContrast?: 'normal' | 'high_black' | 'ultra_sharp';
   barcodeElementWidthScale?: number;
   barcodeElementHeightMm?: number;
+  barcodeTopMarginMm?: number;
   barcodeBottomMarginMm?: number;
   barcodeShowLogo?: boolean;
   barcodeShowAmount?: boolean;
   barcodeShowNotes?: boolean;
 
   // 2. THERMAL RECEIPTS CUSTOMIZATION (الفواتير الحرارية 80mm & 58mm)
-  thermalFontFamily?: 'cairo' | 'tajawal' | 'almarai' | 'amiri' | 'arial' | 'monospace';
+  thermalFontFamily?: 'cairo' | 'tahoma' | 'tajawal' | 'almarai' | 'alexandria' | 'amiri' | 'arial' | 'monospace';
   thermalFontSize?: 'compact' | 'standard' | 'large' | 'xlarge';
   thermalFontWeight?: 'normal' | 'bold' | 'bolder';
   thermalSideMargins?: '0mm' | '2mm' | '4mm' | '6mm' | '8mm';
@@ -664,10 +665,10 @@ export interface AppSettings {
   thermalItemDetailsDensity?: 'compact' | 'comfortable';
 
   // 3. A4 & A5 INVOICES & REPORTS CUSTOMIZATION (مستندات A4 و A5)
-  a4a5FontFamily?: 'cairo' | 'tajawal' | 'almarai' | 'alexandria' | 'amiri' | 'arial' | 'monospace';
+  a4a5FontFamily?: 'cairo' | 'tahoma' | 'tajawal' | 'almarai' | 'alexandria' | 'amiri' | 'arial' | 'monospace';
   a4a5FontSize?: 'small' | 'medium' | 'large' | 'xlarge';
   a4a5FontWeight?: 'normal' | 'bold' | 'black';
-  a4a5SideMargins?: '5mm' | '10mm' | '15mm' | '20mm';
+  a4a5SideMargins?: '0mm' | '5mm' | '10mm' | '15mm' | '20mm';
   a4a5BorderThickness?: 'thin_1px' | 'medium_2px' | 'thick_3px' | 'borderless';
   a4a5TableStyle?: 'modern_striped' | 'bordered_grid' | 'minimal_clean';
   a4a5HeaderStyle?: 'modern_badge' | 'classic_formal' | 'compact';

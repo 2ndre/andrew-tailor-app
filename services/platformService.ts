@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Browser } from "@capacitor/browser";
+import { Clipboard } from "@capacitor/clipboard";
 
 /**
  * Shared cross-platform runtime & encoding helpers.
@@ -710,4 +711,53 @@ export const utf8ToBase64Url = (text: string): string => {
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
+};
+
+export const copyTextSafely = async (text: string): Promise<boolean> => {
+  const value = String(text ?? "");
+  if (!value) return false;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Clipboard.write({ string: value });
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = value;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      textarea.style.pointerEvents = "none";
+      document.body.appendChild(textarea);
+      textarea.select();
+      textarea.setSelectionRange(0, value.length);
+      const copied = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      if (copied) return true;
+    } catch {
+      // Ignore
+    }
+  }
+
+  try {
+    await Clipboard.write({ string: value });
+    return true;
+  } catch {
+    return false;
+  }
 };

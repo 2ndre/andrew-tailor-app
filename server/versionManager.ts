@@ -27,7 +27,7 @@ export function parseSemver(raw?: string | null): [number, number, number] {
   const m = String(raw || "")
     .trim()
     .match(/(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return [3, 2, 1];
+  if (!m) return [3, 2, 5];
   return [
     Math.max(0, Number(m[1]) || 0),
     Math.max(0, Number(m[2]) || 0),
@@ -74,7 +74,7 @@ export function getMultiPlatformVersions(
   const swPath = path.join(cwd, "public", "sw.js");
   const versionJsonPath = path.join(cwd, "public", "version.json");
 
-  let pkgVersion = "3.2.1";
+  let pkgVersion = "3.2.5";
   try {
     const pkg = JSON.parse(readSafe(pkgPath) || "{}");
     if (typeof pkg.version === "string" && pkg.version.trim()) {
@@ -83,24 +83,26 @@ export function getMultiPlatformVersions(
   } catch {}
 
   const otaSrc = readSafe(otaSvcPath);
-  const otaMatch = otaSrc.match(/APP_BUNDLE_VERSION\s*=\s*[\s\S]*?["'](\d+\.\d+\.\d+)["']/);
+  const otaMatch =
+    otaSrc.match(/APP_BUNDLE_VERSION_FALLBACK\s*=\s*["'](\d+\.\d+\.\d+)["']/) ||
+    otaSrc.match(/APP_BUNDLE_VERSION(?:\s*:\s*string)?\s*=\s*["'](\d+\.\d+\.\d+)["']/);
   const webVersion = otaMatch?.[1] || pkgVersion;
 
   const gradleSrc = readSafe(gradlePath);
   const androidVerMatch = gradleSrc.match(/versionName\s+"([^"]+)"/);
   const androidCodeMatch = gradleSrc.match(/versionCode\s+(\d+)/);
   const androidVersion = androidVerMatch?.[1] || pkgVersion;
-  const androidCode = androidCodeMatch?.[1] ? Number(androidCodeMatch[1]) : 30201;
+  const androidCode = androidCodeMatch?.[1] ? Number(androidCodeMatch[1]) : 30205;
 
   const pbxSrc = readSafe(pbxprojPath);
   const iosVerMatch = pbxSrc.match(/MARKETING_VERSION\s*=\s*([^;\s]+)\s*;/);
   const iosCodeMatch = pbxSrc.match(/CURRENT_PROJECT_VERSION\s*=\s*(\d+)\s*;/);
   const iosVersion = iosVerMatch?.[1] || pkgVersion;
-  const iosBuildNumber = iosCodeMatch?.[1] ? Number(iosCodeMatch[1]) : 30201;
+  const iosBuildNumber = iosCodeMatch?.[1] ? Number(iosCodeMatch[1]) : 30205;
 
   const swSrc = readSafe(swPath);
   const swMatch = swSrc.match(/const\s+CACHE_NAME\s*=\s*"andrew-app-v(\d+)-offline"/);
-  const swCacheVersion = swMatch?.[1] ? Number(swMatch[1]) : 36;
+  const swCacheVersion = swMatch?.[1] ? Number(swMatch[1]) : 40;
 
   let updatedAt = new Date().toISOString();
   try {

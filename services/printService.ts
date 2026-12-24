@@ -26,7 +26,12 @@ import {
 import { formatArabicError } from "./errorHelper";
 import { generatePrintBlackLogoDataUrl } from "./logoMaskService";
 import { resolveLabelDimensions, ResolvedLabelDimensions, fitBarcodeCardsInDocument } from "./printPaperSizeService";
-import { wrapBarcodeWordSpacingInDocument, wrapBarcodeWordSpacingInHtml } from "./printStylesHelper";
+import {
+  PRINT_GOOGLE_FONTS_URL,
+  resolveFontFamily,
+  wrapBarcodeWordSpacingInDocument,
+  wrapBarcodeWordSpacingInHtml,
+} from "./printStylesHelper";
 import {
   applyDigitShapingToDocument,
   applyDigitShapingToHtml,
@@ -483,7 +488,7 @@ export const renderHtmlToImage = async (
     // Inject base font and rendering CSS
     const fontStyleEl = doc.createElement("style");
     fontStyleEl.textContent = `
-      @import url('https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&family=Almarai:wght@400;700;800&family=Amiri:wght@400;700&family=Cairo:wght@400;500;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap');
+      @import url('${PRINT_GOOGLE_FONTS_URL}');
       
       *, *::before, *::after {
         letter-spacing: normal !important;
@@ -503,10 +508,18 @@ export const renderHtmlToImage = async (
         background: #ffffff !important;
         direction: rtl !important;
       }
-      .field-value, .notes-value, .qr-name, .name-text {
+      .label-card .field-value, .label-card .notes-value, .label-card .qr-name, .label-card .name-text {
+        white-space: normal !important;
+        letter-spacing: normal !important;
+        word-spacing: normal !important;
+      }
+      .field-value:not(.label-card .field-value),
+      .notes-value:not(.label-card .notes-value),
+      .qr-name:not(.label-card .qr-name),
+      .name-text:not(.label-card .name-text) {
         white-space: pre-wrap !important;
         letter-spacing: normal !important;
-        word-spacing: 0.18em !important;
+        word-spacing: 0.14em !important;
       }
       p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol,
       h1, h2, h3, h4, h5, h6, table, thead, tbody, tr,
@@ -1540,6 +1553,13 @@ const executePrintDocument = async (options: PrintOptions) => {
         let payLoadText = finalHtmlContent;
         if (printAsPrn) {
           const parsedDoc = new DOMParser().parseFromString(finalHtmlContent, "text/html");
+          parsedDoc
+            .querySelectorAll(".barcode-word, .barcode-ltr-run, .barcode-word-ltr")
+            .forEach((spanEl) => {
+              if (!spanEl.classList.contains("barcode-word-last")) {
+                spanEl.after(parsedDoc.createTextNode(" "));
+              }
+            });
           payLoadText = parsedDoc.body?.textContent || finalHtmlContent;
         }
 
@@ -1744,7 +1764,7 @@ const executePrintDocument = async (options: PrintOptions) => {
         : "";
 
     const htmlPrintCss = `
-      @import url('https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&family=Almarai:wght@400;700;800&family=Amiri:wght@400;700&family=Cairo:wght@400;500;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap');
+      @import url('${PRINT_GOOGLE_FONTS_URL}');
       
       @page {
         ${docOrientationRule ? `size: ${paper === "A5" ? "A5" : "A4"} ${docOrientationRule};` : pageSizeRule}
@@ -1803,15 +1823,29 @@ const executePrintDocument = async (options: PrintOptions) => {
         overflow-y: visible !important;
         line-height: 1.35 !important;
         vertical-align: top !important;
-        font-family: 'Almarai', Tahoma, 'IBM Plex Sans Arabic', 'Tajawal', Arial, 'Segoe UI', system-ui, sans-serif !important;
+        font-family: ${resolveFontFamily(
+          labelCardMatches.length > 0
+            ? settings?.barcodeFontFamily
+            : isThermalSize
+              ? settings?.thermalFontFamily
+              : settings?.a4a5FontFamily
+        )} !important;
         background: #ffffff !important;
         color: #000000 !important;
         direction: rtl !important;
       }
-      .field-value, .notes-value, .qr-name, .name-text {
+      .label-card .field-value, .label-card .notes-value, .label-card .qr-name, .label-card .name-text {
+        white-space: normal !important;
+        letter-spacing: normal !important;
+        word-spacing: normal !important;
+      }
+      .field-value:not(.label-card .field-value),
+      .notes-value:not(.label-card .notes-value),
+      .qr-name:not(.label-card .qr-name),
+      .name-text:not(.label-card .name-text) {
         white-space: pre-wrap !important;
         letter-spacing: normal !important;
-        word-spacing: 0.18em !important;
+        word-spacing: 0.14em !important;
       }
       p, span, td, th, div, pre, a, label, strong, b, em, small, li, ul, ol,
       h1, h2, h3, h4, h5, h6, table, thead, tbody, tr,

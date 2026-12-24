@@ -16,6 +16,7 @@ import {
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import fs from "fs";
+import http from "http";
 import net from "net";
 import { execFile, execFileSync } from "child_process";
 
@@ -2229,17 +2230,27 @@ ipcMain.handle("sync-desktop-alert-snapshot", async (_event, { snapshot, externa
   }
 });
 
-// 3. Google Auth (Authorization Code Flow with redirect + did-fail-load localhost capture)
+// 3. Google Auth (Compliant System Browser + Ephemeral Loopback Server for localhost, BrowserWindow fallback for custom hosted redirects)
+let activeGoogleAuthCleanup = null;
+
 ipcMain.handle("google-auth", async (_event, config = {}) => {
+  if (typeof activeGoogleAuthCleanup === "function") {
+    try {
+      activeGoogleAuthCleanup("Replaced by new Google Auth request");
+    } catch {}
+    activeGoogleAuthCleanup = null;
+  }
+
   const { clientId, redirectUri, forceConsent = false, loginHint = "", codeChallenge = "" } = config;
-  const activeRedirectUri = redirectUri || "https://localhost";
+  const activeRedirectUri = (redirectUri || "http://localhost").trim();
+  const isLoopbackRedirect = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(activeRedirectUri);
   const scope =
     "openid profile email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send";
 
-  const buildAuthUrl = (withConsent) => {
+  const buildAuthUrl = (targetRedirectUri, withConsent) => {
     const params = new URLSearchParams({
       client_id: clientId || "",
-      redirect_uri: activeRedirectUri,
+      redirect_uri: targetRedirectUri,
       response_type: "code",
       access_type: "offline",
       include_granted_scopes: "true",
@@ -2259,6 +2270,132 @@ ipcMain.handle("google-auth", async (_event, config = {}) => {
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   };
 
+  if (isLoopbackRedirect) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timeoutTimer = null;
+
+      const buildCallbackHtml = (ok, detailText = "") => `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>أندرو • الربط السحابي</title>
+  <style>
+    body { font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; text-align: center; }
+    .card { max-width: 440px; width: 100%; background: #1e293b; border: 1px solid ${ok ? "rgba(16,185,129,0.45)" : "rgba(244,63,94,0.45)"}; border-radius: 24px; padding: 32px 24px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); }
+    .icon { font-size: 46px; margin-bottom: 12px; }
+    h1 { margin: 0 0 8px; font-size: 20px; color: ${ok ? "#34d399" : "#fb7185"}; }
+    p { margin: 0; font-size: 14px; line-height: 1.7; color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">${ok ? "✅" : "⚠️"}</div>
+    <h1>${ok ? "تم التحقق والربط السحابي بنجاح" : "تعذر إتمام الربط السحابي"}</h1>
+    <p>${ok ? "يمكنك إغلاق هذه الصفحة الآن والعودة إلى برنامج أندرو." : detailText || "تم إلغاء الطلب أو رفض الصلاحيات. يمكنك إغلاق هذه الصفحة والمحاولة مجدداً."}</p>
+  </div>
+  <script>setTimeout(function(){ try { window.close(); } catch(e) {} }, 2500);</script>
+</body>
+</html>`;
+
+      const server = http.createServer((req, res) => {
+        try {
+          const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+          if (reqUrl.pathname === "/favicon.ico") {
+            res.writeHead(204);
+            res.end();
+            return;
+          }
+          const code = reqUrl.searchParams.get("code");
+          const error = reqUrl.searchParams.get("error");
+          const address = server.address();
+          const port = typeof address === "object" && address ? address.port : 80;
+          const actualRedirect = `http://127.0.0.1:${port}`;
+
+          if (code) {
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            res.end(buildCallbackHtml(true));
+            cleanup();
+            if (!settled) {
+              settled = true;
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+              }
+              resolve({ code, redirectUri: actualRedirect });
+            }
+          } else if (error) {
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            res.end(buildCallbackHtml(false, String(error)));
+            cleanup();
+            if (!settled) {
+              settled = true;
+              reject(new Error(error === "access_denied" ? "USER_CANCELLED" : String(error)));
+            }
+          } else {
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            res.end(buildCallbackHtml(false, "لم يتم العثور على رمز التحقق."));
+          }
+        } catch (err) {
+          res.writeHead(500);
+          res.end("Error");
+        }
+      });
+
+      const cleanup = () => {
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        activeGoogleAuthCleanup = null;
+        try {
+          server.close();
+        } catch {}
+      };
+
+      activeGoogleAuthCleanup = (reason) => {
+        cleanup();
+        if (!settled) {
+          settled = true;
+          reject(new Error(reason || "Auth cancelled"));
+        }
+      };
+
+      server.on("error", (srvErr) => {
+        cleanup();
+        if (!settled) {
+          settled = true;
+          reject(srvErr);
+        }
+      });
+
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        const port = typeof address === "object" && address ? address.port : 0;
+        const loopbackRedirect = `http://127.0.0.1:${port}`;
+        const authUrl = buildAuthUrl(loopbackRedirect, Boolean(forceConsent));
+
+        timeoutTimer = setTimeout(() => {
+          cleanup();
+          if (!settled) {
+            settled = true;
+            reject(new Error("Auth timeout"));
+          }
+        }, 180000);
+
+        shell.openExternal(authUrl).catch((extErr) => {
+          cleanup();
+          if (!settled) {
+            settled = true;
+            reject(extErr);
+          }
+        });
+      });
+    });
+  }
+
   const authWindow = new BrowserWindow({
     width: 600,
     height: 700,
@@ -2277,15 +2414,19 @@ ipcMain.handle("google-auth", async (_event, config = {}) => {
     const finishResolve = (val) => {
       if (settled) return;
       settled = true;
+      activeGoogleAuthCleanup = null;
       resolve(val);
       if (!authWindow.isDestroyed()) authWindow.destroy();
     };
     const finishReject = (reason) => {
       if (settled) return;
       settled = true;
+      activeGoogleAuthCleanup = null;
       reject(reason);
       if (!authWindow.isDestroyed()) authWindow.destroy();
     };
+
+    activeGoogleAuthCleanup = (reason) => finishReject(reason || "Auth cancelled");
 
     const handleNavigation = (url) => {
       if (settled || !url) return;
@@ -2294,14 +2435,14 @@ ipcMain.handle("google-auth", async (_event, config = {}) => {
         const code = parsed.searchParams.get("code");
         const error = parsed.searchParams.get("error");
         if (code) {
-          finishResolve(code);
+          finishResolve({ code, redirectUri: activeRedirectUri });
         } else if (error) {
           if (
             !retriedWithConsent &&
             (error === "consent_required" || error === "interaction_required" || error === "login_required")
           ) {
             retriedWithConsent = true;
-            authWindow.loadURL(buildAuthUrl(true)).catch(() => {});
+            authWindow.loadURL(buildAuthUrl(activeRedirectUri, true)).catch(() => {});
             return;
           }
           finishReject(error);
@@ -2317,18 +2458,19 @@ ipcMain.handle("google-auth", async (_event, config = {}) => {
     authWindow.webContents.on("did-navigate-in-page", (_e, url) => handleNavigation(url));
     authWindow.webContents.on("did-fail-load", (_e, errorCode, errorDesc, validatedURL) => {
       handleNavigation(validatedURL);
-      if (!settled && validatedURL && !/^https?:\/\/localhost/i.test(validatedURL) && errorCode !== -3) {
+      if (!settled && validatedURL && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(validatedURL) && errorCode !== -3) {
         finishReject(errorDesc || `Auth load failed (${errorCode})`);
       }
     });
     authWindow.on("closed", () => {
       if (!settled) {
         settled = true;
+        activeGoogleAuthCleanup = null;
         reject("Auth window closed");
       }
     });
 
-    authWindow.loadURL(buildAuthUrl(Boolean(forceConsent))).catch((err) => {
+    authWindow.loadURL(buildAuthUrl(activeRedirectUri, Boolean(forceConsent))).catch((err) => {
       if (!settled && err?.code !== "ERR_ABORTED" && err?.code !== "ERR_CONNECTION_REFUSED") {
         finishReject(err?.message || "Failed to load Google login page");
       }

@@ -218,9 +218,9 @@ function readPackageVersion(cwd: string): string {
   try {
     const pkgRaw = fs.readFileSync(path.join(cwd, "package.json"), "utf8");
     const pkg = JSON.parse(pkgRaw);
-    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "3.2.1";
+    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "3.2.5";
   } catch {
-    return "3.2.1";
+    return "3.2.5";
   }
 }
 
@@ -1153,7 +1153,7 @@ export async function createPlatformDownloadArtifact(
         "      - uses: actions/setup-node@v4",
         "        with:",
         "          node-version: 20",
-        "      - run: npm install",
+        "      - run: npm install --legacy-peer-deps",
         "      - run: npm run lint",
         "      - run: npm run build",
         "      - run: |",
@@ -1162,13 +1162,15 @@ export async function createPlatformDownloadArtifact(
         "          cd ios/App && pod install --repo-update",
         "      - name: Build Unsigned iOS Archive",
         "        run: |",
+        "          mkdir -p build",
         "          cd ios/App",
-        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath ../../build/Andrew-Tailor.xcarchive archive CODE_SIGN_IDENTITY=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
+        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath ../../build/Andrew-Tailor.xcarchive archive IPHONEOS_DEPLOYMENT_TARGET=13.0 DEVELOPMENT_TEAM=\"\" CODE_SIGN_IDENTITY=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
         "      - name: Package IPA Payload",
         "        run: |",
+        "          APP_VER=$(node -e \"console.log(require('./package.json').version || '3.2.5')\")",
         "          mkdir -p build/Payload",
         "          cp -R build/Andrew-Tailor.xcarchive/Products/Applications/*.app build/Payload/",
-        "          cd build && zip -r Andrew-Tailor-iOS-Unsigned.ipa Payload",
+        "          cd build && zip -r \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
         "",
       ].join("\n")
     );
@@ -2953,7 +2955,7 @@ export async function fixAndEnableCloudRepoActions(options: {
       triggerMsg = "وتم إطلاق بناء جميع المنصات (APK + EXE + IPA) بنجاح!";
     } else {
       const snap = getMultiPlatformVersions();
-      const appVer = snap.version || "3.2.1";
+      const appVer = snap.version || "3.2.5";
       const tag = `build-all-v${appVer}-${Date.now().toString(36)}`;
       const tagRes = await pushBuildTriggerTagViaGit({
         token,

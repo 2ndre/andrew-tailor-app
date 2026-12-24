@@ -26,7 +26,7 @@ import {
   ShieldCheck,
   CheckCircle2,
 } from "lucide-react";
-import { AppSettings } from "../types";
+import { AppSettings, formatDigits } from "../types";
 import { useAppStore } from "../store/useAppStore";
 import {
   connectWebBluetooth,
@@ -46,12 +46,17 @@ import {
 } from "../services/directPrinterService";
 import { showPrintErrorDialog } from "../services/printService";
 import {
+  formatBarcodeTextHtml,
   getBarcodeDynamicCss,
   getThermalDynamicCss,
   getPrintFontsLink,
   generateLinearBarcodeDataUrl,
   resolveLinearBarcodePayload,
 } from "../services/printStylesHelper";
+import {
+  getActiveDigitStyle,
+  shapeDigitsText,
+} from "../services/digitShapingService";
 import {
   getPrintingAndScannerEnvironmentSummary,
   PrintingEnvironmentSummary,
@@ -234,7 +239,8 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
     const fontsLink = getPrintFontsLink();
     const shopName = formData.printHeader || formData.appName || "أتيليه أندرو";
     const footerMsg = formData.printFooter || "شكراً لتعاملكم معنا";
-    const nowStr = new Date().toLocaleString("ar-EG");
+    const activeDigitStyle = getActiveDigitStyle(formData.numberFormatStyle);
+    const nowStr = shapeDigitsText(new Date().toLocaleString("ar-EG"), activeDigitStyle);
 
     if (mode === "barcode") {
       const barcodePaper =
@@ -254,15 +260,19 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
       const code2 = /^\d+$/.test(baseLinearCode)
         ? String(Number(baseLinearCode) + 1)
         : baseLinearCode;
+      const barHeightPx = Math.min(
+        120,
+        Math.max(58, Math.round(Number(formData.barcodeElementHeightMm ?? 10) * 7.2))
+      );
       const barImg1 = generateLinearBarcodeDataUrl(code1, {
         barWidth: 2,
-        height: 82,
+        height: barHeightPx,
         margin: 10,
         displayValue: false,
       });
       const barImg2 = generateLinearBarcodeDataUrl(code2, {
         barWidth: 2,
-        height: 82,
+        height: barHeightPx,
         margin: 10,
         displayValue: false,
       });
@@ -282,23 +292,23 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
       const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">${fontsLink}<style>${barcodeCss}</style></head><body>
         <div class="label-card linear-layout">
           <div class="linear-text-top">
-            <div class="field-value">قميص كلاسيك قطن - اختبار 1</div>
-            ${showAmount ? `<div class="amount-value">350 ج.م</div>` : ""}
-            ${showNotes ? `<div class="notes-value">مقاس L • أبيض</div>` : ""}
+            <div class="field-value">${formatBarcodeTextHtml(shapeDigitsText("قميص كلاسيك قطن - اختبار 1", activeDigitStyle))}</div>
+            ${showAmount ? `<div class="amount-value">${formatDigits("350", activeDigitStyle)} ج.م</div>` : ""}
+            ${showNotes ? `<div class="notes-value">${formatBarcodeTextHtml(shapeDigitsText("مقاس L • أبيض", activeDigitStyle))}</div>` : ""}
           </div>
           ${logoMarkup}
           <div class="barcode-wrap"><img class="linear-barcode-img" src="${barImg1}" alt="${code1}" /></div>
-          <div class="code-text" dir="ltr">${code1}</div>
+          <div class="code-text" dir="ltr" data-no-digit-shape="true">${code1}</div>
         </div>
         <div class="label-card linear-layout">
           <div class="linear-text-top">
-            <div class="field-value">بنطلون قماش - اختبار 2</div>
-            ${showAmount ? `<div class="amount-value">480 ج.م</div>` : ""}
-            ${showNotes ? `<div class="notes-value">مقاس 32 • كحلي</div>` : ""}
+            <div class="field-value">${formatBarcodeTextHtml(shapeDigitsText("بنطلون قماش - اختبار 2", activeDigitStyle))}</div>
+            ${showAmount ? `<div class="amount-value">${formatDigits("480", activeDigitStyle)} ج.م</div>` : ""}
+            ${showNotes ? `<div class="notes-value">${formatBarcodeTextHtml(shapeDigitsText("مقاس 32 • كحلي", activeDigitStyle))}</div>` : ""}
           </div>
           ${logoMarkup}
           <div class="barcode-wrap"><img class="linear-barcode-img" src="${barImg2}" alt="${code2}" /></div>
-          <div class="code-text" dir="ltr">${code2}</div>
+          <div class="code-text" dir="ltr" data-no-digit-shape="true">${code2}</div>
         </div>
       </body></html>`;
 
@@ -352,11 +362,11 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
         <table class="test-table">
           <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th></tr></thead>
           <tbody>
-            <tr><td>تفصيل بدلة كلاسيك</td><td>1</td><td>1,200 ج.م</td></tr>
-            <tr><td>قميص قطن مصري</td><td>2</td><td>600 ج.م</td></tr>
+            <tr><td>تفصيل بدلة كلاسيك</td><td>${formatDigits("1", activeDigitStyle)}</td><td>${formatDigits("1,200", activeDigitStyle)} ج.م</td></tr>
+            <tr><td>قميص قطن مصري</td><td>${formatDigits("2", activeDigitStyle)}</td><td>${formatDigits("600", activeDigitStyle)} ج.م</td></tr>
           </tbody>
         </table>
-        <div class="net-box">الإجمالي الصافي: 1,800 ج.م</div>
+        <div class="net-box">الإجمالي الصافي: ${formatDigits("1,800", activeDigitStyle)} ج.م</div>
         ${showQr && qrImgUrl ? `<div class="qr-container"><img src="${qrImgUrl}" alt="QR" /><div class="shop-info">امسح الرمز للوصول السريع</div></div>` : ""}
         <div class="divider"></div>
         <div class="footer-text">${footerMsg}</div>
@@ -426,6 +436,7 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
           barcodeRollHeight: 30,
           tsplBarcodeGap: 2,
           escposFeedMargin: 3,
+          barcodeTopMarginMm: 0.7,
           barcodeBottomMarginMm: 1.35,
           autoCutPaper: true,
           openCashDrawer: true,
@@ -439,6 +450,11 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
           barcodeScannerPrefix: "",
           barcodeScannerSuffix: "Enter",
           barcodeArabicNormalization: true,
+          cameraPreferredFacing: "environment",
+          cameraBarcodeFormatFilter: "all",
+          cameraAutofocusMode: "continuous",
+          cameraAutoTorch: false,
+          cameraContinuousScan: false,
 
           rawbtImageDithering: "best_contrast",
           rawbtGraphicsMode: "gs_v_0",
@@ -1572,7 +1588,7 @@ export const PrintingAndScanningSettings: React.FC<PrintingAndScanningSettingsPr
                 <input
                   type="range"
                   min={0}
-                  max={6}
+                  max={10}
                   step={0.5}
                   value={typeof formData.tsplBarcodeGap === "number" ? formData.tsplBarcodeGap : 2}
                   onChange={(e) => applyPrintPatch({ tsplBarcodeGap: Number(e.target.value) })}

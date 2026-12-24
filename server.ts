@@ -969,9 +969,9 @@ async function startServer() {
 
       const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
       const smtpPort = process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 465;
-      const smtpUser = process.env.SMTP_USER || "ndrew7533@gmail.com";
-      const smtpPass = process.env.SMTP_PASS || "jnwq juct nbbo xbyi";
-      const smtpFrom = process.env.SMTP_FROM || smtpUser;
+      const smtpUser = (process.env.SMTP_USER || "").trim();
+      const smtpPass = (process.env.SMTP_PASS || "").trim();
+      const smtpFrom = (process.env.SMTP_FROM || smtpUser).trim();
 
       if (!smtpHost || !smtpUser || !smtpPass) {
         console.warn("SMTP is not configured on the server. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS in the environment.");
@@ -1014,7 +1014,7 @@ async function startServer() {
     const hasDesktopSecret = Boolean(
       (process.env.GOOGLE_DESKTOP_OAUTH_CLIENT_SECRET || process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim()
     );
-    res.json({ hasWebSecret, hasDesktopSecret });
+    res.json({ hasWebSecret, hasDesktopSecret, hasLoopbackSupport: true });
   });
 
   // Google OAuth Code Exchange & Refresh Proxy (supports client_secret and PKCE code_verifier)
@@ -1034,13 +1034,14 @@ async function startServer() {
         return res.status(400).json({ error: "unsupported_grant_type", message: "Unsupported grant_type." });
       }
 
-      const desktopClientId =
-        process.env.GOOGLE_DESKTOP_OAUTH_CLIENT_ID ||
-        "1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com";
-      const envClientSecret =
-        cleanClientId === desktopClientId
-          ? process.env.GOOGLE_DESKTOP_OAUTH_CLIENT_SECRET || process.env.GOOGLE_OAUTH_CLIENT_SECRET
-          : process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+      const desktopClientIds = new Set([
+        process.env.GOOGLE_DESKTOP_OAUTH_CLIENT_ID || "1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com",
+        "1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com",
+        "1093799974528-9fqdjinp0nm8vdkkm3at3pmetfa39176.apps.googleusercontent.com",
+      ]);
+      const envClientSecret = desktopClientIds.has(cleanClientId)
+        ? process.env.GOOGLE_DESKTOP_OAUTH_CLIENT_SECRET || process.env.GOOGLE_OAUTH_CLIENT_SECRET
+        : process.env.GOOGLE_OAUTH_CLIENT_SECRET;
       const effectiveClientSecret = (typeof client_secret === "string" && client_secret.trim()) || envClientSecret || "";
 
       if (activeGrantType === "refresh_token") {
@@ -1084,6 +1085,8 @@ async function startServer() {
         "https://localhost/",
         "http://localhost",
         "http://localhost/",
+        "andrew://oauth2redirect",
+        "andrewtailor://oauth2redirect",
         reqOrigin || undefined,
         reqOrigin ? `${reqOrigin.replace(/\/$/, "")}/` : undefined,
         process.env.APP_URL?.trim() || undefined,

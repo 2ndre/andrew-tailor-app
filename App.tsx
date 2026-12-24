@@ -5425,6 +5425,9 @@ const App: React.FC = () => {
         trimmed &&
         (trimmed.includes("access_token") ||
           trimmed.includes("localhost") ||
+          trimmed.includes("127.0.0.1") ||
+          trimmed.includes("andrew://") ||
+          trimmed.includes("andrewtailor://") ||
           trimmed.includes("code=") ||
           trimmed.startsWith("4/") ||
           trimmed.startsWith("ya29."))
@@ -5456,9 +5459,12 @@ const App: React.FC = () => {
             variant: "success",
           });
         } else {
+          const authReason = googleDrive.getLastAuthError();
           showDialog({
             title: "تعذر إتمام الربط",
-            message: "تم العثور على رابط أو رمز في الحافظة لكن تعذر التحقق منه. يرجى التأكد من نسخه بالكامل والمحاولة مرة أخرى.",
+            message: authReason
+              ? formatArabicError(authReason, "تم العثور على رابط أو رمز في الحافظة لكن تعذر التحقق منه. يرجى التأكد من نسخه بالكامل والمحاولة مرة أخرى.")
+              : "تم العثور على رابط أو رمز في الحافظة لكن تعذر التحقق منه. يرجى التأكد من نسخه بالكامل والمحاولة مرة أخرى.",
             variant: "danger",
           });
         }
@@ -5611,19 +5617,14 @@ const App: React.FC = () => {
       setIsOnline(true);
     }
 
-    // Auto-detect optimal platform credentials
+    // Auto-detect optimal platform credentials & migrate any legacy client IDs
     const platformConfig = googleDrive.getPlatformDefaultConfig();
-    let clientIdToUse = activeSettings.googleDriveClientId?.trim() || platformConfig.clientId;
-    let secretToUse = activeSettings.googleDriveClientSecret?.trim() || platformConfig.clientSecret;
+    const clientIdToUse = googleDrive.normalizeClientIdForPlatform(
+      activeSettings.googleDriveClientId,
+      platformConfig.platform
+    );
+    const secretToUse = activeSettings.googleDriveClientSecret?.trim() || platformConfig.clientSecret;
     const redirectUriToUse = activeSettings.googleDriveRedirectUri?.trim() || platformConfig.redirectUri;
-
-    // Safety fallback for Android ID mapping
-    if (clientIdToUse.includes("j6i5smgghkvtadjrtqobj88bhci7esi8") || !clientIdToUse) {
-      clientIdToUse = platformConfig.clientId;
-      if (!secretToUse) {
-        secretToUse = platformConfig.clientSecret;
-      }
-    }
 
     googleDrive.setConfig(
       clientIdToUse,

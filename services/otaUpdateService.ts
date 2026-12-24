@@ -1494,7 +1494,7 @@ export async function publishCurrentBuildToDrive(options: {
       embeddedVer && compareSemver(embeddedVer, APP_BUNDLE_VERSION) > 0
         ? embeddedVer
         : embeddedVer || getEffectiveAppVersion();
-    const buildId = `${ver}+${publishedAt.replace(/[-:T.Z]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`;
+    const buildId = `${ver}+${publishedAt.replace(/[:T.Z-]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`;
     const nextMeta: OtaUpdateMeta = {
       schemaVersion: 1,
       appVersion: ver,
@@ -1737,7 +1737,7 @@ export async function checkDriveForAppUpdate(): Promise<UpdateCheckResult> {
       remoteMeta = {
         schemaVersion: 1,
         appVersion: APP_BUNDLE_VERSION,
-        buildId: `manual+${modTime.replace(/[-:T.Z]/g, "").slice(0, 14)}.${sizeNum}`,
+        buildId: `manual+${modTime.replace(/[:T.Z-]/g, "").slice(0, 14)}.${sizeNum}`,
         publishedAt: modTime,
         releaseNotes: "حزمة تحديث مرفوعة على Google Drive",
         filesCount: 0,
@@ -1992,7 +1992,7 @@ export async function applyOtaPackageBytes(options: {
 
   const buildId =
     effectiveMeta?.buildId ||
-    `ota+${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14)}`;
+    `ota+${new Date().toISOString().replace(/[:T.Z-]/g, "").slice(0, 14)}`;
   const appVersion = effectiveMeta?.appVersion || targetVer;
   const publishedAt = effectiveMeta?.publishedAt || new Date().toISOString();
   const entries = Object.entries(filesMap);
@@ -2573,6 +2573,87 @@ async function githubDirectJsonRequest<T = any>(
     getHeader: (name: string) => res.headers.get(name) || "",
     errorMessage: typeof (data as any)?.message === "string" ? (data as any).message : "",
   };
+}
+
+async function githubDirectMutationRequest(
+  url: string,
+  method: "POST" | "DELETE" | "PATCH",
+  headers: Record<string, string>,
+  bodyObj?: Record<string, unknown>,
+  timeoutMs = 15000
+): Promise<{ ok: boolean; status: number; errorMessage: string }> {
+  if (Capacitor.isNativePlatform()) {
+    const reqHeaders = bodyObj
+      ? { ...headers, "Content-Type": "application/json" }
+      : headers;
+    const res = await CapacitorHttp.request({
+      url,
+      method,
+      headers: reqHeaders,
+      ...(bodyObj ? { data: bodyObj } : {}),
+      connectTimeout: 10000,
+      readTimeout: timeoutMs,
+    });
+    const status = Number(res?.status || 0);
+    const errMsg =
+      typeof (res?.data as any)?.message === "string"
+        ? (res.data as any).message
+        : "";
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      errorMessage: errMsg,
+    };
+  }
+
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method,
+      headers: bodyObj ? { ...headers, "Content-Type": "application/json" } : headers,
+      ...(bodyObj ? { body: JSON.stringify(bodyObj) } : {}),
+    },
+    timeoutMs
+  );
+  const data = await res.json().catch(() => null);
+  return {
+    ok: res.ok,
+    status: res.status,
+    errorMessage: typeof data?.message === "string" ? data.message : "",
+  };
+}
+
+async function githubDirectTextRequest(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 15000
+): Promise<{ ok: boolean; status: number; text: string }> {
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.request({
+      url,
+      method: "GET",
+      headers,
+      responseType: "text",
+      connectTimeout: 10000,
+      readTimeout: timeoutMs,
+    });
+    const status = Number(res?.status || 0);
+    const text =
+      typeof res?.data === "string"
+        ? res.data
+        : res?.data !== undefined && res?.data !== null
+          ? JSON.stringify(res.data)
+          : "";
+    return { ok: status >= 200 && status < 300, status, text };
+  }
+
+  const res = await fetchWithTimeout(
+    url,
+    { method: "GET", headers, redirect: "follow" },
+    timeoutMs
+  );
+  const text = res.ok ? await res.text().catch(() => "") : "";
+  return { ok: res.ok, status: res.status, text };
 }
 
 function buildGithubApiHeaders(token: string): Record<string, string> {
@@ -3286,19 +3367,16 @@ export async function triggerGithubWorkflowDispatch(options: {
     throw new Error("يرجى إدخال GitHub Personal Access Token بصلاحية actions:write.");
   }
   const url = `https://api.github.com/repos/${cleanRepo}/actions/workflows/${options.workflowFile}/dispatches`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${cleanToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ ref: options.ref?.trim() || "main" }),
-  });
+  const res = await githubDirectMutationRequest(
+    url,
+    "POST",
+    buildGithubApiHeaders(cleanToken),
+    { ref: options.ref?.trim() || "main" },
+    15000
+  );
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.message || `فشل تشغيل البناء السحابي (${res.status})`);
+    throw new Error(res.errorMessage || `فشل تشغيل البناء السحابي (${res.status})`);
   }
 
   const actionsUrl = `https://github.com/${cleanRepo}/actions`;
@@ -3442,16 +3520,16 @@ async function cleanupCloudBuildDirect(
   if (scope === "all" || scope === "artifacts") {
     const artifactIds: number[] = [];
     for (let page = 1; page <= 5; page++) {
-      const res = await fetch(
+      const res = await githubDirectJsonRequest<{ artifacts?: any[] }>(
         `https://api.github.com/repos/${cleanSlug}/actions/artifacts?per_page=100&page=${page}`,
-        { headers }
+        headers,
+        15000
       ).catch(() => null);
       if (!res || !res.ok) {
         if (res) pushErr(`تعذر قراءة حزم البناء (${res.status}).`);
         break;
       }
-      const data = await res.json().catch(() => null);
-      const list = Array.isArray(data?.artifacts) ? data.artifacts : [];
+      const list = Array.isArray(res.data?.artifacts) ? res.data!.artifacts! : [];
       if (list.length === 0) break;
       for (const a of list) {
         if (a?.id) artifactIds.push(Number(a.id));
@@ -3460,9 +3538,12 @@ async function cleanupCloudBuildDirect(
     }
 
     await runBatchConcurrency(artifactIds, 4, async (artId) => {
-      const delRes = await fetch(
+      const delRes = await githubDirectMutationRequest(
         `https://api.github.com/repos/${cleanSlug}/actions/artifacts/${artId}`,
-        { method: "DELETE", headers }
+        "DELETE",
+        headers,
+        undefined,
+        15000
       ).catch(() => null);
       if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
         deletedArtifacts++;
@@ -3475,16 +3556,16 @@ async function cleanupCloudBuildDirect(
   if (scope === "all" || scope === "runs" || scope === "android_runs") {
     const runsToDelete: Array<{ id: number; status: string }> = [];
     for (let page = 1; page <= 5; page++) {
-      const res = await fetch(
+      const res = await githubDirectJsonRequest<{ workflow_runs?: any[] }>(
         `https://api.github.com/repos/${cleanSlug}/actions/runs?per_page=100&page=${page}`,
-        { headers }
+        headers,
+        15000
       ).catch(() => null);
       if (!res || !res.ok) {
         if (res) pushErr(`تعذر قراءة سجل العمليات (${res.status}).`);
         break;
       }
-      const data = await res.json().catch(() => null);
-      const list = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+      const list = Array.isArray(res.data?.workflow_runs) ? res.data!.workflow_runs! : [];
       if (list.length === 0) break;
       for (const r of list) {
         if (!r?.id) continue;
@@ -3506,22 +3587,31 @@ async function cleanupCloudBuildDirect(
     const activeRuns = runsToDelete.filter((r) => r.status !== "completed");
     if (activeRuns.length > 0) {
       await runBatchConcurrency(activeRuns, 4, async (run) => {
-        await fetch(
+        await githubDirectMutationRequest(
           `https://api.github.com/repos/${cleanSlug}/actions/runs/${run.id}/cancel`,
-          { method: "POST", headers }
+          "POST",
+          headers,
+          undefined,
+          12000
         ).catch(() => null);
-        await fetch(
+        await githubDirectMutationRequest(
           `https://api.github.com/repos/${cleanSlug}/actions/runs/${run.id}/force-cancel`,
-          { method: "POST", headers }
+          "POST",
+          headers,
+          undefined,
+          12000
         ).catch(() => null);
       });
       await new Promise((r) => setTimeout(r, 1200));
     }
 
     await runBatchConcurrency(runsToDelete, 4, async (run) => {
-      const delRes = await fetch(
+      const delRes = await githubDirectMutationRequest(
         `https://api.github.com/repos/${cleanSlug}/actions/runs/${run.id}`,
-        { method: "DELETE", headers }
+        "DELETE",
+        headers,
+        undefined,
+        15000
       ).catch(() => null);
       if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
         deletedRuns++;
@@ -3534,16 +3624,17 @@ async function cleanupCloudBuildDirect(
   if (scope === "all" || scope === "releases") {
     const releaseIds: number[] = [];
     for (let page = 1; page <= 5; page++) {
-      const res = await fetch(
+      const res = await githubDirectJsonRequest<any[]>(
         `https://api.github.com/repos/${cleanSlug}/releases?per_page=100&page=${page}`,
-        { headers }
+        headers,
+        15000
       ).catch(() => null);
       if (!res || !res.ok) {
         if (res) pushErr(`تعذر قراءة الإصدارات (${res.status}).`);
         break;
       }
-      const list = await res.json().catch(() => null);
-      if (!Array.isArray(list) || list.length === 0) break;
+      const list = Array.isArray(res.data) ? res.data : [];
+      if (list.length === 0) break;
       for (const rel of list) {
         if (rel?.id) releaseIds.push(Number(rel.id));
       }
@@ -3551,9 +3642,12 @@ async function cleanupCloudBuildDirect(
     }
 
     await runBatchConcurrency(releaseIds, 4, async (relId) => {
-      const delRes = await fetch(
+      const delRes = await githubDirectMutationRequest(
         `https://api.github.com/repos/${cleanSlug}/releases/${relId}`,
-        { method: "DELETE", headers }
+        "DELETE",
+        headers,
+        undefined,
+        15000
       ).catch(() => null);
       if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
         deletedReleases++;
@@ -3566,13 +3660,14 @@ async function cleanupCloudBuildDirect(
   if (scope === "all" || scope === "releases" || scope === "android_runs") {
     const tagsToDelete: string[] = [];
     for (let page = 1; page <= 5; page++) {
-      const res = await fetch(
+      const res = await githubDirectJsonRequest<any[]>(
         `https://api.github.com/repos/${cleanSlug}/tags?per_page=100&page=${page}`,
-        { headers }
+        headers,
+        15000
       ).catch(() => null);
       if (!res || !res.ok) break;
-      const list = await res.json().catch(() => null);
-      if (!Array.isArray(list) || list.length === 0) break;
+      const list = Array.isArray(res.data) ? res.data : [];
+      if (list.length === 0) break;
       for (const t of list) {
         const name = String(t?.name || "").trim();
         if (!name) continue;
@@ -3589,9 +3684,12 @@ async function cleanupCloudBuildDirect(
     }
 
     await runBatchConcurrency(tagsToDelete, 4, async (tagName) => {
-      const delRes = await fetch(
+      const delRes = await githubDirectMutationRequest(
         `https://api.github.com/repos/${cleanSlug}/git/refs/tags/${encodeURIComponent(tagName)}`,
-        { method: "DELETE", headers }
+        "DELETE",
+        headers,
+        undefined,
+        15000
       ).catch(() => null);
       if (delRes && (delRes.status === 204 || delRes.ok || delRes.status === 404)) {
         deletedTags++;
@@ -3704,18 +3802,23 @@ export async function fetchCloudBuildRunDiagnostics(options: {
   }
 
   // Standalone fallback via GitHub REST Jobs API when backend server is unreachable
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    ...(cleanToken ? { Authorization: `Bearer ${cleanToken}` } : {}),
-  };
+  const headers = buildGithubApiHeaders(cleanToken);
   const [runRes, jobsRes] = await Promise.all([
-    fetch(`https://api.github.com/repos/${cleanSlug}/actions/runs/${runId}`, { headers }),
-    fetch(`https://api.github.com/repos/${cleanSlug}/actions/runs/${runId}/jobs`, { headers }),
+    githubDirectJsonRequest<any>(
+      `https://api.github.com/repos/${cleanSlug}/actions/runs/${runId}`,
+      headers,
+      15000
+    ),
+    githubDirectJsonRequest<{ jobs?: any[] }>(
+      `https://api.github.com/repos/${cleanSlug}/actions/runs/${runId}/jobs`,
+      headers,
+      15000
+    ),
   ]);
-  const runData = await runRes.json().catch(() => null);
-  const jobsData = await jobsRes.json().catch(() => null);
+  const runData = runRes.data;
+  const jobsData = jobsRes.data;
   if (!runRes.ok || !runData) {
-    throw new Error(runData?.message || "تعذر جلب سجل البناء من GitHub.");
+    throw new Error(runData?.message || runRes.errorMessage || "تعذر جلب سجل البناء من GitHub.");
   }
 
   const jobs: CloudBuildJobDiag[] = Array.isArray(jobsData?.jobs)
@@ -3755,17 +3858,13 @@ export async function fetchCloudBuildRunDiagnostics(options: {
   if (failedJob?.id && cleanToken) {
     try {
       const logUrl = `https://api.github.com/repos/${cleanSlug}/actions/jobs/${failedJob.id}/logs`;
-      const logRes = await fetch(logUrl, {
-        method: "GET",
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${cleanToken}`,
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        redirect: "follow",
-      });
-      if (logRes.ok) {
-        const rawText = await logRes.text();
+      const logRes = await githubDirectTextRequest(
+        logUrl,
+        buildGithubApiHeaders(cleanToken),
+        20000
+      );
+      if (logRes.ok && logRes.text) {
+        const rawText = logRes.text;
         const bounded = rawText.length > 250_000 ? rawText.slice(-250_000) : rawText;
         cleanLog = bounded
           // eslint-disable-next-line no-control-regex
@@ -4085,16 +4184,15 @@ export async function checkGithubForAppUpdate(options?: {
       .replace(/^https?:\/\/github\.com\//i, "")
       .replace(/\.git$/i, "")
       .replace(/^\/+|\/+$/g, "");
-    const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
-    if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
+    const ghHeaders = buildGithubApiHeaders(cleanToken);
     if (!normSlug.includes("/") && cleanToken) {
-      const uData = await fetchJsonViaNativeOrWeb<{ login?: string }>(
+      const uRes = await githubDirectJsonRequest<{ login?: string }>(
         "https://api.github.com/user",
-        headers,
+        ghHeaders,
         12000
       ).catch(() => null);
-      if (uData?.login) {
-        normSlug = normSlug ? `${uData.login}/${normSlug}` : `${uData.login}/andrew-tailor-app`;
+      if (uRes?.data?.login) {
+        normSlug = normSlug ? `${uRes.data.login}/${normSlug}` : `${uRes.data.login}/andrew-tailor-app`;
       }
     }
     if (!normSlug.includes("/")) {
@@ -4102,12 +4200,36 @@ export async function checkGithubForAppUpdate(options?: {
     }
     const relRes = await githubDirectJsonRequest<any[]>(
       `https://api.github.com/repos/${normSlug}/releases?per_page=10`,
-      buildGithubApiHeaders(cleanToken),
+      ghHeaders,
       15000
     );
-    if (!relRes.ok) {
+    if (relRes.status === 403 || relRes.status === 429) {
+      payload = {
+        ok: true,
+        repoSlug: normSlug,
+        repoUrl: `https://github.com/${normSlug}`,
+        releasesUrl: `https://github.com/${normSlug}/releases`,
+        isPrivate: false,
+        latestVersion: "",
+        tagName: "",
+        publishedAt: "",
+        releaseNotes: "",
+        remoteMeta: null,
+        otaReleaseAsset: null,
+        otaArtifact: null,
+        apkAsset: null,
+        exeAsset: null,
+        ipaAsset: null,
+        apkArtifact: null,
+        exeArtifact: null,
+        ipaArtifact: null,
+        rateLimited: true,
+        message: "تم تجاوز حد طلبات GitHub مؤقتاً. حاول بعد دقيقة أو افتح صفحة الإصدارات مباشرة.",
+      };
+    } else if (!relRes.ok) {
       throw new Error(`تعذر الوصول إلى إصدارات GitHub (${relRes.status}).`);
     }
+    if (!payload) {
     const getRelEffectiveTs = (rel: any): number => {
       let maxTs = Date.parse(String(rel?.published_at || rel?.created_at || "")) || 0;
       const assets = Array.isArray(rel?.assets) ? rel.assets : [];
@@ -4231,6 +4353,7 @@ export async function checkGithubForAppUpdate(options?: {
       ipaArtifact: null,
       message: firstRel ? `تم العثور على الإصدار ${tagName} على GitHub.` : "لا توجد إصدارات منشورة على GitHub بعد.",
     };
+    }
   }
 
   if (!payload) {

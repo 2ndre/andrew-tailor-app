@@ -57,7 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ver = node -e "console.log(require('./package.json').version || '3.2.1')"
+          $ver = node -e "console.log(require('./package.json').version || '3.2.5')"
           $tag = "v$ver"
           $exes = @(Get-ChildItem -Path dist_exe -Filter "*.exe" | Select-Object -ExpandProperty FullName)
           if ($exes.Count -gt 0) {

@@ -156,12 +156,48 @@ export const getLastConnectedEmail = async (): Promise<string | null> => {
     return await getStoredValue(USER_EMAIL_KEY);
 };
 
-let currentClientId = '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com';
+export const WEB_CLIENT_ID = '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com';
+export const DESKTOP_CLIENT_ID = '1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com';
+export const LEGACY_WEB_ANDROID_CLIENT_ID = '1024613520156-j6i5smgghkvtadjrtqobj88bhci7esi8.apps.googleusercontent.com';
+export const LEGACY_DESKTOP_CLIENT_ID = '1093799974528-9fqdjinp0nm8vdkkm3at3pmetfa39176.apps.googleusercontent.com';
+
+const getInitialDefaultClientId = (): string => {
+    try {
+        if (isElectron()) return DESKTOP_CLIENT_ID;
+    } catch {}
+    return WEB_CLIENT_ID;
+};
+
+let currentClientId = getInitialDefaultClientId();
 let currentClientSecret = '';
 let currentRedirectUri = '';
 let currentProxyUrl = '';
 let accessToken: string | null = null;
 let lastAuthError = '';
+
+export const normalizeClientIdForPlatform = (
+    rawClientId?: string,
+    targetPlatform?: SupportedPlatform
+): string => {
+    const clean = (rawClientId || '').trim();
+    const isDesktop = targetPlatform
+        ? targetPlatform === 'desktop'
+        : isElectron();
+    if (!clean) {
+        if (targetPlatform === 'ios') {
+            const envIos = (((import.meta as any).env?.VITE_GOOGLE_IOS_CLIENT_ID as string) || '').trim();
+            return envIos || WEB_CLIENT_ID;
+        }
+        return isDesktop ? DESKTOP_CLIENT_ID : WEB_CLIENT_ID;
+    }
+    if (clean === LEGACY_DESKTOP_CLIENT_ID) {
+        return DESKTOP_CLIENT_ID;
+    }
+    if (clean === LEGACY_WEB_ANDROID_CLIENT_ID) {
+        return isDesktop ? DESKTOP_CLIENT_ID : WEB_CLIENT_ID;
+    }
+    return clean;
+};
 
 let tokenClient: any;
 let cachedServerCapabilities: { hasWebSecret: boolean; hasDesktopSecret: boolean } | null = null;
@@ -359,11 +395,30 @@ const saveTokens = async (tokenData: { access_token?: string; refresh_token?: st
     startConnectionKeepAlive();
 };
 
-export const updateCredentials = (clientId: string, clientSecret: string, redirectUri?: string) => {
-    currentClientId = clientId;
-    currentClientSecret = clientSecret;
+export const updateCredentials = (
+    clientId: string,
+    clientSecret: string,
+    redirectUri?: string,
+    proxyUrl?: string
+) => {
+    currentClientId = normalizeClientIdForPlatform(clientId);
+    currentClientSecret = (clientSecret || '').trim();
     if (redirectUri !== undefined) {
-        currentRedirectUri = redirectUri;
+        currentRedirectUri = (redirectUri || '').trim();
+    }
+    if (proxyUrl !== undefined) {
+        currentProxyUrl = (proxyUrl || '').trim();
+    }
+    if (Capacitor.isNativePlatform()) {
+        const envIosClientId = (((import.meta as any).env?.VITE_GOOGLE_IOS_CLIENT_ID as string) || '').trim();
+        try {
+            GoogleAuth.initialize({
+                clientId: Capacitor.getPlatform() === 'ios' ? (envIosClientId || WEB_CLIENT_ID) : WEB_CLIENT_ID,
+                ...(envIosClientId ? { iosClientId: envIosClientId } : {}),
+                scopes: [...SCOPES_LIST],
+                grantOfflineAccess: true,
+            });
+        } catch {}
     }
     tokenClient = null;
     void syncAuthSnapshotToBackground();
@@ -401,7 +456,7 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
     badge: 'تطبيق الهاتف',
     iconType: 'smartphone',
     desc: 'مخصص لهواتف وأجهزة أندرويد اللوحية وتطبيقات APK المصدرة.',
-    clientId: '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com',
+    clientId: WEB_CLIENT_ID,
     clientSecret: '',
     redirectUri: 'https://localhost',
     scopes: [
@@ -410,9 +465,9 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
       { name: 'openid profile email', desc: 'التعرف على اسم وصورة وبريد صاحب الحساب لحماية الدخول' },
     ],
     features: [
-      'التدفق السحابي الذكي (Custom Tabs) دون الحاجة لبصمة SHA-1',
+      'التكامل الأصلي مع Google Play Services + التدفق المتصفحي (Custom Tabs)',
       'دعم الروابط العميقة (Deep Links: andrew://oauth2redirect)',
-      'الاستعادة التلقائية للجلسة وحفظ الرموز بأمان على الهاتف',
+      'الاستعادة التلقائية للجلسة ومزامنة الخلفية في Android JobScheduler',
     ]
   },
   {
@@ -422,7 +477,7 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
     badge: 'كمبيوتر وسطح المكتب',
     iconType: 'monitor',
     desc: 'مخصص لأجهزة الكمبيوتر التي تعمل بنظام ويندوز أو ماك بنسخة سطح المكتب.',
-    clientId: '1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com',
+    clientId: DESKTOP_CLIENT_ID,
     clientSecret: '',
     redirectUri: 'http://localhost',
     scopes: [
@@ -431,7 +486,7 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
       { name: 'openid profile email', desc: 'مصادقة المستخدم وعرض الحساب النشط على سطح المكتب' },
     ],
     features: [
-      'خادم Loopback محلي فائق السرعة عبر المنفذ المحلي http://localhost',
+      'خادم Loopback محلي آمن عبر متصفح النظام الرسمي http://127.0.0.1',
       'حفظ وتحديث فوري للبيانات مع دعم تعدد النوافذ والطباعة السريعة',
       'تحديث صامت لرمز الوصول (Silent Refresh Token) يدوم شهوراً',
     ]
@@ -443,7 +498,7 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
     badge: 'المتصفح والويب',
     iconType: 'globe',
     desc: 'مخصص للعمل عبر متصفحات كروم وإيدج وفايرفوكس وتطبيق الويب التقدمي PWA.',
-    clientId: '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com',
+    clientId: WEB_CLIENT_ID,
     clientSecret: '',
     redirectUri: typeof window !== 'undefined' && window.location.origin ? (window.location.origin + '/') : '',
     scopes: [
@@ -453,7 +508,7 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
     ],
     features: [
       'نافذة منبثقة معتمدة من Google Identity Services بلمسة واحدة',
-      'تشفير المفاتيح محلياً ودعم الاستيراد والتصدير دون انقطاع',
+      'مزامنة صامتة بالخلفية عبر Service Worker وتشفير المفاتيح محلياً',
       'بروكسي خادم مدمج لتجاوز قيود CORS بأمان وموثوقية عالية',
     ]
   },
@@ -464,7 +519,7 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
     badge: 'آيفون وآيباد',
     iconType: 'apple',
     desc: 'مخصص لأجهزة iPhone و iPad ومتصفح Safari مع دعم AirPrint والمزامنة اللاسلكية.',
-    clientId: '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com',
+    clientId: ((((import.meta as any).env?.VITE_GOOGLE_IOS_CLIENT_ID as string) || '').trim()) || WEB_CLIENT_ID,
     clientSecret: '',
     redirectUri: 'https://localhost',
     scopes: [
@@ -473,8 +528,8 @@ export const PLATFORM_PRESETS: PlatformPresetItem[] = [
       { name: 'openid profile email', desc: 'إثبات الهوية المعتمد على أجهزة iOS' },
     ],
     features: [
-      'توافق كامل مع متصفح Safari وأمان WebKit على نظام iOS',
-      'توجيه آمن عبر https://localhost مع استخراج فوري للرمز',
+      'توافق كامل مع Safari وWebKit ودعم iOS Client ID الأصلي عند إعداده',
+      'توجيه آمن مع PKCE عبر https://localhost أو الروابط العميقة andrew://',
       'تزامن سريع للبيانات بين أجهزة الآيفون وباقي الأجهزة في المشغل',
     ]
   }
@@ -486,7 +541,7 @@ export const getPlatformDefaultConfig = (): PlatformConfig => {
     return {
       platform: 'desktop',
       platformName: 'برنامج الكمبيوتر (Windows / PC / Electron)',
-      clientId: '1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com',
+      clientId: DESKTOP_CLIENT_ID,
       clientSecret: '',
       redirectUri: 'http://localhost',
     };
@@ -498,7 +553,7 @@ export const getPlatformDefaultConfig = (): PlatformConfig => {
     return {
       platform: 'android',
       platformName: 'تطبيق الأندرويد (Android / APK)',
-      clientId: '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com',
+      clientId: WEB_CLIENT_ID,
       clientSecret: '',
       redirectUri: 'https://localhost',
     };
@@ -510,7 +565,7 @@ export const getPlatformDefaultConfig = (): PlatformConfig => {
     return {
       platform: 'ios',
       platformName: 'أجهزة أبل (iPhone & iPad / iOS)',
-      clientId: envIosClientId || '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com',
+      clientId: envIosClientId || WEB_CLIENT_ID,
       clientSecret: '',
       redirectUri: 'https://localhost',
     };
@@ -519,7 +574,7 @@ export const getPlatformDefaultConfig = (): PlatformConfig => {
   return {
     platform: 'web',
     platformName: 'الويب والمتصفح (Web / PWA)',
-    clientId: '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com',
+    clientId: WEB_CLIENT_ID,
     clientSecret: '',
     redirectUri: typeof window !== 'undefined' && window.location.origin ? (window.location.origin + '/') : '',
   };
@@ -618,7 +673,7 @@ const exchangeCodeForToken = async (
                            lastAuthError = "انتهت صلاحية رمز التحقق أو تم استخدامه مسبقاً. يرجى فتح رابط تسجيل الدخول من جديد.";
                            return false;
                         }
-                        if (errorText.includes('invalid_client')) {
+                        if (errorText.includes('invalid_client') && !storedVerifier && !currentClientSecret) {
                            lastAuthError = "معرّف العميل أو المفتاح السري غير مكتمل لتبادل الرمز.";
                            return false;
                         }
@@ -648,6 +703,8 @@ const exchangeCodeForToken = async (
             'https://localhost/',
             'http://localhost',
             'http://localhost/',
+            'andrew://oauth2redirect',
+            'andrewtailor://oauth2redirect',
             currentRedirectUri,
             currentOrigin || '',
             (currentOrigin ? currentOrigin + '/' : ''),
@@ -988,6 +1045,22 @@ export const getSessionHealth = async (): Promise<CloudSessionHealth> => {
     };
 };
 
+const isGoogleApiHostUrl = (url: string): boolean => {
+  try {
+    const parsed = new URL(url);
+    const h = parsed.hostname.toLowerCase();
+    return (
+      h === 'www.googleapis.com' ||
+      h === 'gmail.googleapis.com' ||
+      h === 'oauth2.googleapis.com' ||
+      h.endsWith('.googleapis.com') ||
+      h.endsWith('.googleusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+};
+
 // Helper: Resilient Fetch with Adaptive Timeout, Jitter Backoff & Transparent 401 Auto-Refresh
 const fetchWithRetry = async (
     url: string,
@@ -1011,7 +1084,7 @@ const fetchWithRetry = async (
       res = await fetchWithTimeout(url, options, timeoutMs);
     } catch (directErr: any) {
       // If direct fetch fails (CORS block, DNS hiccup, or flaky ISP route), try server proxy fallback
-      if (typeof window !== 'undefined' && url.startsWith('https://www.googleapis.com')) {
+      if (typeof window !== 'undefined' && isGoogleApiHostUrl(url)) {
         try {
           const proxyHeaders: Record<string, string> = {
             'x-target-url': url,
@@ -1019,7 +1092,7 @@ const fetchWithRetry = async (
           if (accessToken) {
             proxyHeaders['Authorization'] = 'Bearer ' + accessToken;
           }
-          ['Content-Type', 'Content-Range', 'Range', 'X-Upload-Content-Type', 'X-Upload-Content-Length'].forEach((h) => {
+          ['Accept', 'Content-Type', 'Content-Range', 'Range', 'X-Upload-Content-Type', 'X-Upload-Content-Length'].forEach((h) => {
             const v = headers.get(h);
             if (v) proxyHeaders[h] = v;
           });
@@ -1078,18 +1151,11 @@ const fetchWithRetry = async (
 };
 
 export const setConfig = (clientId: string, _apiKey: string, clientSecret: string = '', redirectUri: string = '', proxyUrl: string = '') => {
-  let finalClientId = (clientId || '').trim();
-  let finalClientSecret = (clientSecret || '').trim();
-  let finalRedirectUri = (redirectUri || '').trim();
-  let finalProxyUrl = (proxyUrl || '').trim();
-
-  if (
-    finalClientId === '1024613520156-j6i5smgghkvtadjrtqobj88bhci7esi8.apps.googleusercontent.com' || 
-    finalClientId === '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com' || 
-    !finalClientId
-  ) {
-    finalClientId = '1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com';
-  }
+  const platformDefault = getPlatformDefaultConfig();
+  const finalClientId = normalizeClientIdForPlatform(clientId, platformDefault.platform);
+  const finalClientSecret = (clientSecret || '').trim();
+  const finalRedirectUri = (redirectUri || '').trim() || platformDefault.redirectUri;
+  const finalProxyUrl = (proxyUrl || '').trim();
 
   currentClientId = finalClientId;
   currentClientSecret = finalClientSecret;
@@ -1104,10 +1170,15 @@ export const setConfig = (clientId: string, _apiKey: string, clientSecret: strin
   }
 
   if (Capacitor.isNativePlatform()) {
-      GoogleAuth.initialize({
-          scopes: [...SCOPES_LIST],
-          grantOfflineAccess: true,
-      });
+      const envIosClientId = (((import.meta as any).env?.VITE_GOOGLE_IOS_CLIENT_ID as string) || '').trim();
+      try {
+          GoogleAuth.initialize({
+              clientId: Capacitor.getPlatform() === 'ios' ? (envIosClientId || WEB_CLIENT_ID) : WEB_CLIENT_ID,
+              ...(envIosClientId ? { iosClientId: envIosClientId } : {}),
+              scopes: [...SCOPES_LIST],
+              grantOfflineAccess: true,
+          });
+      } catch {}
   }
   tokenClient = null;
   startConnectionKeepAlive();
@@ -1320,8 +1391,17 @@ export const handleManualUrlToken = async (url: string): Promise<boolean> => {
 
     if (code) {
         let redirectUriToUse = currentRedirectUri || (window.location.origin + '/');
-        if (trimmed.startsWith('http://localhost') || trimmed.startsWith('https://localhost')) {
-            redirectUriToUse = trimmed.startsWith('https://') ? 'https://localhost' : 'http://localhost';
+        if (trimmed.startsWith('http://127.0.0.1:') || trimmed.startsWith('http://localhost:') || trimmed.startsWith('https://localhost:') || trimmed.startsWith('http://localhost') || trimmed.startsWith('https://localhost')) {
+            try {
+                const parsedLoop = new URL(trimmed);
+                redirectUriToUse = parsedLoop.origin;
+            } catch {
+                redirectUriToUse = trimmed.startsWith('https://') ? 'https://localhost' : 'http://localhost';
+            }
+        } else if (trimmed.startsWith('andrew://oauth2redirect')) {
+            redirectUriToUse = 'andrew://oauth2redirect';
+        } else if (trimmed.startsWith('andrewtailor://oauth2redirect')) {
+            redirectUriToUse = 'andrewtailor://oauth2redirect';
         } else if (trimmed.startsWith('http')) {
             try {
                 const parsedUrl = new URL(trimmed);
@@ -1496,32 +1576,52 @@ export const handleAuthClick = async (
             throw new Error("IPC Renderer unavailable");
         }
 
-        const isDesktopClient = currentClientId === "1024613520156-u8co9qakhv1usca7ab4n24sjo1ckvpsi.apps.googleusercontent.com";
+        const effectiveClientId = normalizeClientIdForPlatform(currentClientId, 'desktop');
+        if (effectiveClientId !== currentClientId) {
+            currentClientId = effectiveClientId;
+        }
+        const isDesktopClient = effectiveClientId === DESKTOP_CLIENT_ID;
         let redirectUriToUse = currentRedirectUri;
         if (!redirectUriToUse) {
             redirectUriToUse = isDesktopClient
                 ? "http://localhost"
                 : "https://ais-pre-rasdtfi2qyoftmcxklyp4b-177952784165.europe-west3.run.app";
-        } else if (!isDesktopClient && currentClientId === "1024613520156-6ovigofm95r79b0ukf600gvla08loqdf.apps.googleusercontent.com" && redirectUriToUse.startsWith("http://localhost")) {
+        } else if (!isDesktopClient && effectiveClientId === WEB_CLIENT_ID && redirectUriToUse.startsWith("http://localhost")) {
             redirectUriToUse = "https://ais-pre-rasdtfi2qyoftmcxklyp4b-177952784165.europe-west3.run.app";
         }
 
         const pkce = await preparePkcePair();
         const needsPermanentConsent = Boolean(options?.forceConsent || !(await hasRefreshToken()));
-        const code = await ipcRenderer.invoke('google-auth', {
-            clientId: currentClientId,
-            clientSecret: currentClientSecret,
-            redirectUri: redirectUriToUse,
-            loginHint: effectiveEmail || "",
-            forceConsent: needsPermanentConsent,
-            codeChallenge: pkce?.challenge || "",
-        });
+        let authResult: any;
+        try {
+            authResult = await ipcRenderer.invoke('google-auth', {
+                clientId: effectiveClientId,
+                clientSecret: currentClientSecret,
+                redirectUri: redirectUriToUse,
+                loginHint: effectiveEmail || "",
+                forceConsent: needsPermanentConsent,
+                codeChallenge: pkce?.challenge || "",
+            });
+        } catch (ipcErr: any) {
+            const msg = String(ipcErr?.message || ipcErr || '').toLowerCase();
+            if (msg.includes('closed') || msg.includes('cancelled') || msg.includes('canceled') || msg.includes('access_denied')) {
+                throw new Error('USER_CANCELLED');
+            }
+            throw ipcErr;
+        }
+
+        const code = typeof authResult === 'string' ? authResult : authResult?.code;
+        const actualRedirectUri =
+            (typeof authResult === 'object' && authResult?.redirectUri)
+                ? String(authResult.redirectUri)
+                : redirectUriToUse;
+
         if (!code) {
             throw new Error("No auth code received");
         }
-        const success = await exchangeCodeForToken(code, redirectUriToUse);
+        const success = await exchangeCodeForToken(code, actualRedirectUri);
         if (!success) {
-            throw new Error("Failed to exchange code for token");
+            throw new Error(lastAuthError || "Failed to exchange code for token");
         }
         return;
     }
@@ -2126,19 +2226,40 @@ const uploadFileResumable = async (
 
         for (let attempt = 0; attempt < 5; attempt++) {
             try {
-                const putRes = await fetchWithTimeout(
-                    uploadUrl,
-                    {
-                        method: 'PUT',
-                        headers: new Headers({
-                            'Authorization': 'Bearer ' + (accessToken ? accessToken.trim() : ''),
-                            'Content-Type': mimeType,
-                            'Content-Range': `bytes ${offset}-${end - 1}/${totalLength}`,
-                        }),
-                        body: chunk as any,
-                    },
-                    65000
-                );
+                let putRes: Response;
+                const putHeaders = {
+                    'Authorization': 'Bearer ' + (accessToken ? accessToken.trim() : ''),
+                    'Content-Type': mimeType,
+                    'Content-Range': `bytes ${offset}-${end - 1}/${totalLength}`,
+                };
+                try {
+                    putRes = await fetchWithTimeout(
+                        uploadUrl,
+                        {
+                            method: 'PUT',
+                            headers: new Headers(putHeaders),
+                            body: chunk as any,
+                        },
+                        65000
+                    );
+                } catch (directPutErr) {
+                    if (typeof window !== 'undefined' && isGoogleApiHostUrl(uploadUrl)) {
+                        putRes = await fetchWithTimeout(
+                            '/api/google-proxy',
+                            {
+                                method: 'PUT',
+                                headers: {
+                                    ...putHeaders,
+                                    'x-target-url': uploadUrl,
+                                },
+                                body: chunk as any,
+                            },
+                            85000
+                        );
+                    } else {
+                        throw directPutErr;
+                    }
+                }
 
                 if (putRes.status === 200 || putRes.status === 201) {
                     const data = await putRes.json();
@@ -2443,7 +2564,7 @@ export const sendEmailViaGmail = async (to: string, subject: string, body: strin
             'Content-Transfer-Encoding: 8bit',
             '',
             body
-        ].join('\n');
+        ].join('\r\n');
 
         // Base64url encode the email safely
         const base64EncodedEmail = utf8ToBase64Url(emailContent);
@@ -2460,7 +2581,7 @@ export const sendEmailViaGmail = async (to: string, subject: string, body: strin
         });
 
         if (!response.ok) {
-            const error = await response.json();
+            const error = await response.json().catch(() => ({}));
             console.error("Gmail Send Error:", error);
             // If it's a 403, it might be a missing scope issue
             if (response.status === 403) {
@@ -2517,6 +2638,8 @@ export interface CloudDiagnosticsResult {
     gmailAccess: boolean;
     error?: string;
     scopes: string[];
+    grantedScopes?: string[];
+    tokenExpiresAt?: number;
 }
 
 export const testCloudConnection = async (): Promise<CloudDiagnosticsResult> => {
@@ -2537,30 +2660,61 @@ export const testCloudConnection = async (): Promise<CloudDiagnosticsResult> => 
             user = await getUserInfo();
         } catch (e) {}
 
+        let grantedScopes: string[] = [];
+        try {
+            const tokenInfoRes = await fetchWithRetry(
+                `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+                { method: 'GET' },
+                2,
+                600,
+                15000
+            );
+            if (tokenInfoRes.ok) {
+                const infoJson = await tokenInfoRes.json().catch(() => null);
+                if (typeof infoJson?.scope === 'string') {
+                    grantedScopes = infoJson.scope
+                        .split(/\s+/)
+                        .map((s: string) => s.trim())
+                        .filter(Boolean);
+                }
+            }
+        } catch {}
+
         let driveAccess = false;
         try {
             const list = await listBackups();
             driveAccess = Array.isArray(list);
         } catch (e: any) {
-            driveAccess = false;
+            driveAccess = grantedScopes.some((s) => s.includes('auth/drive'));
         }
 
-        let gmailAccess = false;
-        try {
-            const profileRes = await fetchWithRetry('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
-                method: 'GET'
-            });
-            gmailAccess = profileRes.ok;
-        } catch (e) {
-            gmailAccess = false;
+        // Note: SCOPES_LIST requests gmail.send (send-only), which cannot read /users/me/profile (requires gmail.readonly).
+        // Therefore, check tokeninfo granted scopes first for gmail.send / mail.google.com.
+        let gmailAccess = grantedScopes.some(
+            (s) => s.includes('gmail.send') || s.includes('mail.google.com') || s.includes('gmail.compose')
+        );
+        if (!gmailAccess && grantedScopes.length === 0) {
+            try {
+                const profileRes = await fetchWithRetry('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+                    method: 'GET'
+                }, 1, 500, 12000);
+                gmailAccess = profileRes.ok;
+            } catch {
+                gmailAccess = false;
+            }
         }
+
+        const storedExpStr = await getStoredValue(TOKEN_EXPIRES_AT_KEY);
+        const tokenExpiresAt = storedExpStr ? parseInt(storedExpStr, 10) : 0;
 
         return {
             connected: true,
             user,
             driveAccess,
             gmailAccess,
-            scopes: SCOPES_LIST
+            scopes: SCOPES_LIST,
+            grantedScopes,
+            tokenExpiresAt,
         };
     } catch (e: any) {
         return {

@@ -149,6 +149,11 @@ const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
       return;
     }
 
+    if (e.touches && e.touches.length === 1 && zoom === 1) {
+      if (e.cancelable) e.preventDefault();
+      return;
+    }
+
     if (!isDragging.current || zoom <= 1) return;
 
     const clientX = e.clientX || e.touches?.[0].clientX;
@@ -238,7 +243,7 @@ const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
 
       <div
         ref={containerRef}
-        className="flex-1 flex items-center justify-center relative w-full h-full overflow-hidden"
+        className="flex-1 flex items-center justify-center relative w-full h-full overflow-hidden touch-none overscroll-none select-none"
         onClick={(e) => e.stopPropagation()}
         onMouseDown={handlePointerDown}
         onMouseMove={handlePointerMove}
