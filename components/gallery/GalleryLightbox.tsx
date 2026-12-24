@@ -63,6 +63,11 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
     mode: "none" | "pan" | "swipe" | "pinch";
     startX: number;
     startY: number;
+    lastX: number;
+    lastY: number;
+    startTime: number;
+    swipeDx: number;
+    isSwiping: boolean;
     startPanX: number;
     startPanY: number;
     initialPinchDist: number;
@@ -72,6 +77,11 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
     mode: "none",
     startX: 0,
     startY: 0,
+    lastX: 0,
+    lastY: 0,
+    startTime: 0,
+    swipeDx: 0,
+    isSwiping: false,
     startPanX: 0,
     startPanY: 0,
     initialPinchDist: 0,
@@ -184,6 +194,13 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
     };
   };
 
+  const resetSwipeState = () => {
+    gestureRef.current.swipeDx = 0;
+    gestureRef.current.isSwiping = false;
+    setIsSwiping(false);
+    setSwipeDeltaX(0);
+  };
+
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
@@ -191,8 +208,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       gestureRef.current.mode = "pinch";
       gestureRef.current.initialPinchDist = Math.hypot(dx, dy);
       gestureRef.current.initialPinchScale = zoomScale;
-      setIsSwiping(false);
-      setSwipeDeltaX(0);
+      resetSwipeState();
       return;
     }
     if (e.touches.length === 1) {
@@ -208,24 +224,25 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           setZoomScale(2.2);
           setPanOffset({ x: 0, y: 0 });
         }
-        setIsSwiping(false);
-        setSwipeDeltaX(0);
+        gestureRef.current.mode = "none";
+        resetSwipeState();
         return;
       }
       gestureRef.current.lastTapAt = now;
       gestureRef.current.startX = t.clientX;
       gestureRef.current.startY = t.clientY;
+      gestureRef.current.lastX = t.clientX;
+      gestureRef.current.lastY = t.clientY;
+      gestureRef.current.startTime = now;
       gestureRef.current.startPanX = panOffset.x;
       gestureRef.current.startPanY = panOffset.y;
       gestureRef.current.mode = zoomScale > 1.05 ? "pan" : "swipe";
-      setIsSwiping(false);
-      setSwipeDeltaX(0);
+      resetSwipeState();
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (gestureRef.current.mode === "pinch" && e.touches.length === 2) {
-      if (e.cancelable) e.preventDefault();
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
@@ -242,7 +259,6 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
     }
 
     if (gestureRef.current.mode === "pan" && e.touches.length === 1) {
-      if (e.cancelable) e.preventDefault();
       const dx = e.touches[0].clientX - gestureRef.current.startX;
       const dy = e.touches[0].clientY - gestureRef.current.startY;
       setPanOffset(
@@ -255,52 +271,71 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       return;
     }
 
-    // Touch swipe between photos: intercept horizontal drag and prevent native back navigation gesture vibration
+    // Touch swipe between photos (smooth finger tracking, zero vibration)
     if (
       gestureRef.current.mode === "swipe" &&
       e.touches.length === 1 &&
       zoomScale <= 1.05
     ) {
-      const dx = e.touches[0].clientX - gestureRef.current.startX;
-      const dy = e.touches[0].clientY - gestureRef.current.startY;
+      const t = e.touches[0];
+      const dx = t.clientX - gestureRef.current.startX;
+      const dy = t.clientY - gestureRef.current.startY;
+      gestureRef.current.lastX = t.clientX;
+      gestureRef.current.lastY = t.clientY;
 
-      // If horizontal movement is stronger than vertical, prevent default browser swipe-to-back/forward
-      if (Math.abs(dx) > Math.abs(dy) || Math.abs(dx) > 12) {
-        if (e.cancelable) e.preventDefault();
+      if (gestureRef.current.isSwiping || (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 0.9)) {
+        gestureRef.current.isSwiping = true;
+        // RTL rubber-band resistance: index 0 is on the right, last item is on the left
+        const isAtStart = viewerIndex <= 0 && dx < 0;
+        const isAtEnd = viewerIndex >= items.length - 1 && dx > 0;
+        const resistedDx = isAtStart || isAtEnd ? dx * 0.3 : dx;
+        gestureRef.current.swipeDx = resistedDx;
         setIsSwiping(true);
-
-        // Rubber-band resistance at start and end
-        const isAtStart = viewerIndex <= 0 && dx > 0;
-        const isAtEnd = viewerIndex >= items.length - 1 && dx < 0;
-        const resistedDx = isAtStart || isAtEnd ? dx * 0.35 : dx;
         setSwipeDeltaX(resistedDx);
       }
     }
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (gestureRef.current.mode === "swipe" && isSwiping) {
-      const dx = swipeDeltaX;
-      const threshold = 45;
+    if (gestureRef.current.mode === "swipe" && zoomScale <= 1.05) {
+      const endTouch = e.changedTouches[0];
+      const rawDx = endTouch
+        ? endTouch.clientX - gestureRef.current.startX
+        : gestureRef.current.lastX - gestureRef.current.startX;
+      const rawDy = endTouch
+        ? endTouch.clientY - gestureRef.current.startY
+        : gestureRef.current.lastY - gestureRef.current.startY;
+      const elapsed = Math.max(1, Date.now() - gestureRef.current.startTime);
+      const isQuickFlick = elapsed < 280 && Math.abs(rawDx) >= 28;
+      const passedDistance = Math.abs(rawDx) >= 45;
+      const isHorizontal = Math.abs(rawDx) > Math.abs(rawDy) * 1.1;
 
-      // In standard image viewer:
-      // Dragging finger left (dx < -threshold): reveals next image (+1)
-      // Dragging finger right (dx > threshold): reveals prev image (-1)
-      if (dx < -threshold && viewerIndex < items.length - 1) {
-        onChangeIndex(viewerIndex + 1);
-      } else if (dx > threshold && viewerIndex > 0) {
-        onChangeIndex(viewerIndex - 1);
+      // Cancel double-tap if the user actually swiped
+      if (Math.abs(rawDx) > 12 || Math.abs(rawDy) > 12) {
+        gestureRef.current.lastTapAt = 0;
       }
 
-      setSwipeDeltaX(0);
-      setIsSwiping(false);
+      if (isHorizontal && (passedDistance || isQuickFlick)) {
+        // RTL navigation matching thumbnail strip & keyboard arrows:
+        // Swipe right (dx > 0) -> next image (+1) coming from the left
+        // Swipe left (dx < 0) -> previous image (-1) coming from the right
+        if (rawDx > 0 && viewerIndex < items.length - 1) {
+          onChangeIndex(viewerIndex + 1);
+        } else if (rawDx < 0 && viewerIndex > 0) {
+          onChangeIndex(viewerIndex - 1);
+        }
+      }
     }
 
     if (e.touches.length === 0) {
       gestureRef.current.mode = "none";
-      setIsSwiping(false);
-      setSwipeDeltaX(0);
+      resetSwipeState();
     }
+  };
+
+  const handleTouchCancel = () => {
+    gestureRef.current.mode = "none";
+    resetSwipeState();
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -565,6 +600,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
@@ -572,7 +608,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
         onMouseLeave={handleMouseUp}
         className="flex-1 relative overflow-hidden flex items-center justify-center touch-none select-none overscroll-none"
       >
-        {/* Previous Image Button (Desktop & Mobile) */}
+        {/* Previous Image Button (Desktop only — mobile navigates by swiping) */}
         <button
           type="button"
           onClick={() => {
@@ -583,9 +619,9 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           }}
           disabled={viewerIndex <= 0}
           aria-label="الصورة السابقة"
-          className="absolute right-3 sm:right-5 z-20 w-11 h-11 sm:w-13 sm:h-13 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white flex items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
+          className="hidden md:flex absolute right-5 z-20 w-12 h-12 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
         >
-          <ChevronRight className="w-6 h-6 sm:w-7 sm:h-7" />
+          <ChevronRight className="w-7 h-7" />
         </button>
 
         {/* Display Image with interactive drag / pinch transform */}
@@ -636,7 +672,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           </div>
         )}
 
-        {/* Next Image Button (Desktop & Mobile) */}
+        {/* Next Image Button (Desktop only — mobile navigates by swiping) */}
         <button
           type="button"
           onClick={() => {
@@ -647,9 +683,9 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           }}
           disabled={viewerIndex >= items.length - 1}
           aria-label="الصورة التالية"
-          className="absolute left-3 sm:left-5 z-20 w-11 h-11 sm:w-13 sm:h-13 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white flex items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
+          className="hidden md:flex absolute left-5 z-20 w-12 h-12 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
         >
-          <ChevronLeft className="w-6 h-6 sm:w-7 sm:h-7" />
+          <ChevronLeft className="w-7 h-7" />
         </button>
       </div>
 

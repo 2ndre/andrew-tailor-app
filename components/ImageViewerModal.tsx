@@ -40,6 +40,8 @@ const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
   const [initialDist, setInitialDist] = useState<number | null>(null);
   const [initialZoom, setInitialZoom] = useState(1);
   const touchStartX = useRef(0);
+  const touchStartY = useRef(0);
+  const touchStartTime = useRef(0);
 
   useBackButton(onClose, true, 40);
 
@@ -125,6 +127,8 @@ const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
     };
     if (e.touches && e.touches.length === 1 && zoom === 1) {
       touchStartX.current = e.touches[0].clientX;
+      touchStartY.current = e.touches[0].clientY;
+      touchStartTime.current = Date.now();
     }
   };
 
@@ -150,7 +154,6 @@ const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
     }
 
     if (e.touches && e.touches.length === 1 && zoom === 1) {
-      if (e.cancelable) e.preventDefault();
       return;
     }
 
@@ -170,14 +173,31 @@ const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
     lastMousePos.current = { x: 0, y: 0 };
 
     // Handle swipe if zoom is 1
-    if (e.changedTouches && e.changedTouches.length === 1 && zoom === 1) {
+    if (
+      e.changedTouches &&
+      e.changedTouches.length === 1 &&
+      zoom === 1 &&
+      images.length > 1
+    ) {
       const touchEndX = e.changedTouches[0].clientX;
-      const diff = touchStartX.current - touchEndX;
-      if (Math.abs(diff) > 50) {
-        if (diff > 0) handleNext();
+      const touchEndY = e.changedTouches[0].clientY;
+      const diffX = touchStartX.current - touchEndX;
+      const diffY = touchStartY.current - touchEndY;
+      const elapsed = Math.max(1, Date.now() - touchStartTime.current);
+      const isQuickFlick = elapsed < 280 && Math.abs(diffX) >= 30;
+      const isHorizontal = Math.abs(diffX) > Math.abs(diffY) * 1.1;
+
+      if (isHorizontal && (Math.abs(diffX) >= 45 || isQuickFlick)) {
+        if (diffX > 0) handleNext();
         else handlePrev();
       }
     }
+  };
+
+  const handleTouchCancel = () => {
+    isDragging.current = false;
+    setInitialDist(null);
+    lastMousePos.current = { x: 0, y: 0 };
   };
 
   const handleNext = () => {
@@ -252,6 +272,7 @@ const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
         onTouchStart={handlePointerDown}
         onTouchMove={handlePointerMove}
         onTouchEnd={handlePointerUp}
+        onTouchCancel={handleTouchCancel}
       >
         {images.length > 1 && (
           <>
