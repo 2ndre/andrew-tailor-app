@@ -315,11 +315,23 @@ interface BackgroundNotificationsPlugin {
     eventName: string,
     listenerFunc: (data: any) => void
   ): Promise<{ remove: () => Promise<void> }>;
+  getStoredCloudCredentials?(): Promise<{
+    hasCredentials?: boolean;
+    isConnected?: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    expiresAt?: number;
+    clientId?: string;
+    clientSecret?: string;
+    proxyUrl?: string;
+    error?: string;
+  }>;
   getNativeGoogleDriveToken?(options?: {
     forceRefresh?: boolean;
     oldToken?: string;
   }): Promise<{
     token?: string;
+    expiresAt?: number;
     scope?: string;
     needsRecovery?: boolean;
     error?: string;

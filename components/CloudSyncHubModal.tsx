@@ -279,16 +279,24 @@ export const CloudSyncHubModal: React.FC<CloudSyncHubModalProps> = ({
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 <span
                   className={
-                    isConnected
+                    sessionHealth?.needsReconnect
+                      ? "text-amber-600 dark:text-amber-400 font-bold"
+                      : isConnected
                       ? "text-emerald-600 dark:text-emerald-400 font-bold"
                       : "text-slate-500 dark:text-slate-400"
                   }
                 >
-                  {isConnected ? "متصل" : "غير مرتبط"}
+                  {sessionHealth?.needsReconnect
+                    ? "تحتاج إعادة ربط"
+                    : isConnected
+                    ? "متصل"
+                    : "غير مرتبط"}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  {isConnected
+                  {sessionHealth?.needsReconnect
+                    ? "انتهت صلاحية الجلسة"
+                    : isConnected
                     ? verifiedOnline
                       ? "متصل بالإنترنت"
                       : "وضع أوفلاين"

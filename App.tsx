@@ -748,10 +748,17 @@ const App: React.FC = () => {
     let otaStartupTimer: ReturnType<typeof setTimeout> | null = null;
     // Restore Drive connection state and backup list silently without forcing an unscheduled sync
     googleDrive.restoreSession().then(async (restored) => {
-      const persistent = restored || (await googleDrive.hasPersistentSession());
-      if (persistent) {
+      const health = await googleDrive.getSessionHealth().catch(() => null);
+      const isOnlineNow = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+      const effectivelyConnected =
+        restored ||
+        Boolean(health?.hasAccessToken) ||
+        Boolean(health?.hasRefreshToken) ||
+        (!isOnlineNow && Boolean(health?.permanentlyConnected));
+
+      if (effectivelyConnected) {
         setIsDriveConnected(true);
-        if (restored && navigator.onLine) {
+        if (restored && isOnlineNow) {
           googleDrive
             .listBackups()
             .then((files) => setCloudFiles(files || []))
@@ -762,8 +769,10 @@ const App: React.FC = () => {
             void runAutomaticDriveOtaCheck();
           }, 7000);
         }
+      } else if (health?.needsReconnect) {
+        setIsDriveConnected(false);
       }
-      if (navigator.onLine && !otaStartupTimer) {
+      if (isOnlineNow && !otaStartupTimer) {
         otaStartupTimer = setTimeout(() => {
           void runAutomaticDriveOtaCheck();
         }, 8000);

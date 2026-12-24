@@ -86,6 +86,8 @@ export interface CloudSessionHealth {
     hasAccessToken: boolean;
     hasRefreshToken: boolean;
     permanentlyConnected: boolean;
+    needsReconnect?: boolean;
+    sessionState?: 'active' | 'offline' | 'needs_reconnect' | 'disconnected';
     expiresAt: number;
     email: string | null;
     keepAliveActive: boolean;
@@ -933,12 +935,17 @@ const refreshNativeToken = async (forceBypassCooldown = false): Promise<string |
             const nativeBg = getNativeBackgroundNotificationsPlugin();
             if (nativeBg?.getNativeGoogleDriveToken) {
                 try {
+                    const cachedOldToken = accessToken || (await getStoredValue(TOKEN_STORAGE_KEY)) || '';
                     const nativeRes = await nativeBg.getNativeGoogleDriveToken({
-                        forceRefresh: true,
-                        oldToken: accessToken || '',
+                        forceRefresh: forceBypassCooldown || Boolean(cachedOldToken),
+                        oldToken: cachedOldToken,
                     });
                     if (nativeRes?.token) {
-                        await saveTokens({ access_token: nativeRes.token, expires_in: 3600 });
+                        const expiresInSec =
+                            nativeRes.expiresAt && nativeRes.expiresAt > Date.now() + 60000
+                                ? Math.max(120, Math.round((nativeRes.expiresAt - Date.now()) / 1000) + 480)
+                                : 3600;
+                        await saveTokens({ access_token: nativeRes.token, expires_in: expiresInSec });
                         return nativeRes.token;
                     }
                 } catch (e) {
@@ -1026,19 +1033,39 @@ const checkAndProactivelyRenewToken = async (forceCheck = false) => {
 };
 
 export const getSessionHealth = async (): Promise<CloudSessionHealth> => {
-    const [rf, email, expStr, perm] = await Promise.all([
+    await hydrateFromNativeCredentials();
+    const [rf, email, expStr, perm, storedTok] = await Promise.all([
         hasRefreshToken(),
         getLastConnectedEmail(),
         getStoredValue(TOKEN_EXPIRES_AT_KEY),
         getStoredValue(PERM_CONNECTED_KEY),
+        getStoredValue(TOKEN_STORAGE_KEY),
     ]);
     const expiresAt = expStr ? parseInt(expStr, 10) : 0;
-    const connected = Boolean(accessToken || rf || perm === 'true');
+    const isTokenUnexpired = Boolean(storedTok && expiresAt > Date.now() + 30000);
+    const hasLiveToken = Boolean(accessToken || isTokenUnexpired);
+    const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    const hasSavedIdentity = Boolean(rf || perm === 'true' || email || storedTok);
+
+    let sessionState: 'active' | 'offline' | 'needs_reconnect' | 'disconnected' = 'disconnected';
+    if (hasLiveToken || rf) {
+        sessionState = isOnlineNow ? 'active' : 'offline';
+    } else if (!isOnlineNow && hasSavedIdentity) {
+        sessionState = 'offline';
+    } else if (isOnlineNow && (perm === 'true' || Boolean(email))) {
+        sessionState = 'needs_reconnect';
+    }
+
+    const needsReconnect = sessionState === 'needs_reconnect';
+    const connected = sessionState === 'active' || sessionState === 'offline';
+
     return {
         connected,
         hasAccessToken: Boolean(accessToken),
         hasRefreshToken: rf,
         permanentlyConnected: Boolean(rf || perm === 'true'),
+        needsReconnect,
+        sessionState,
         expiresAt,
         email,
         keepAliveActive: Boolean(keepAliveIntervalId),
@@ -1211,8 +1238,80 @@ export const getUserInfo = async (): Promise<{name?: string, email?: string, pic
     }
 };
 
+let nativeGoogleAuthInitialized = false;
+
+/**
+ * Hydrates JS auth state from Android native SharedPreferences (`credentials_json`)
+ * so cold restarts immediately pick up tokens or rotated refresh tokens written by
+ * `BackgroundCloudSyncService` while the app was closed.
+ */
+const hydrateFromNativeCredentials = async (): Promise<void> => {
+    if (!Capacitor.isNativePlatform()) return;
+    const nativeBg = getNativeBackgroundNotificationsPlugin();
+    if (!nativeBg?.getStoredCloudCredentials) return;
+    try {
+        const nativeCreds = await nativeBg.getStoredCloudCredentials();
+        if (!nativeCreds || !nativeCreds.hasCredentials) return;
+
+        if (nativeCreds.clientId && nativeCreds.clientId.trim()) {
+            const normalized = normalizeClientIdForPlatform(nativeCreds.clientId);
+            if (!currentClientId || currentClientId === getInitialDefaultClientId()) {
+                currentClientId = normalized;
+            }
+        }
+        if (nativeCreds.clientSecret && nativeCreds.clientSecret.trim() && !currentClientSecret) {
+            currentClientSecret = nativeCreds.clientSecret.trim();
+        }
+        if (nativeCreds.proxyUrl && nativeCreds.proxyUrl.trim() && !currentProxyUrl) {
+            currentProxyUrl = nativeCreds.proxyUrl.trim();
+        }
+
+        const [storedRf, storedTok, storedExpStr] = await Promise.all([
+            getStoredValue(REFRESH_TOKEN_KEY),
+            getStoredValue(TOKEN_STORAGE_KEY),
+            getStoredValue(TOKEN_EXPIRES_AT_KEY),
+        ]);
+
+        if (nativeCreds.refreshToken && nativeCreds.refreshToken.trim() && !storedRf) {
+            await setStoredValue(REFRESH_TOKEN_KEY, nativeCreds.refreshToken.trim());
+            await setStoredValue(PERM_CONNECTED_KEY, 'true');
+        }
+
+        const storedExp = storedExpStr ? parseInt(storedExpStr, 10) : 0;
+        const nativeExp = Number(nativeCreds.expiresAt || 0);
+        const nativeTok = (nativeCreds.accessToken || '').trim();
+        if (
+            nativeTok &&
+            nativeExp > Date.now() + 30000 &&
+            (!storedTok || nativeExp > storedExp)
+        ) {
+            accessToken = nativeTok;
+            await setStoredValue(TOKEN_STORAGE_KEY, nativeTok);
+            await setStoredValue(TOKEN_EXPIRES_AT_KEY, String(nativeExp));
+            await setStoredValue(PERM_CONNECTED_KEY, 'true');
+        }
+    } catch {}
+};
+
+const ensureNativeGoogleAuthInitialized = () => {
+    if (!Capacitor.isNativePlatform() || nativeGoogleAuthInitialized) return;
+    try {
+        const envIosClientId = (((import.meta as any).env?.VITE_GOOGLE_IOS_CLIENT_ID as string) || '').trim();
+        GoogleAuth.initialize({
+            clientId: Capacitor.getPlatform() === 'ios' ? (envIosClientId || WEB_CLIENT_ID) : WEB_CLIENT_ID,
+            ...(envIosClientId ? { iosClientId: envIosClientId } : {}),
+            scopes: [...SCOPES_LIST],
+            grantOfflineAccess: true,
+        });
+        nativeGoogleAuthInitialized = true;
+    } catch {}
+};
+
 export const restoreSession = async (forceRefresh = false): Promise<boolean> => {
   try {
+      ensureNativeGoogleAuthInitialized();
+      await hydrateFromNativeCredentials();
+
       const [storedToken, storedRefreshToken, storedExpiresAt, permConnected] = await Promise.all([
           getStoredValue(TOKEN_STORAGE_KEY),
           getStoredValue(REFRESH_TOKEN_KEY),
@@ -1264,6 +1363,9 @@ export const restoreSession = async (forceRefresh = false): Promise<boolean> => 
       console.error("Error restoring session", e);
   }
   accessToken = null;
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      emitConnectionState(false);
+  }
   return false;
 };
 

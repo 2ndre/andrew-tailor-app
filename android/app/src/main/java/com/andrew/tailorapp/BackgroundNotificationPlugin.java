@@ -3722,15 +3722,114 @@ public class BackgroundNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getStoredCloudCredentials(PluginCall call) {
+        Context context = getContext();
+        SharedPreferences prefs = context.getSharedPreferences(
+            BackgroundCloudSyncService.PREFS_NAME,
+            Context.MODE_PRIVATE
+        );
+        JSObject ret = new JSObject();
+        try {
+            String credsRaw = prefs.getString("credentials_json", null);
+            String configRaw = prefs.getString("config_json", null);
+            boolean configConnected = false;
+            if (configRaw != null && !configRaw.trim().isEmpty()) {
+                try {
+                    JSONObject cfg = new JSONObject(configRaw);
+                    configConnected = cfg.optBoolean("isConnected", false);
+                } catch (Exception ignored) {}
+            }
+            if (credsRaw == null || credsRaw.trim().isEmpty()) {
+                ret.put("hasCredentials", false);
+                ret.put("isConnected", configConnected);
+                call.resolve(ret);
+                return;
+            }
+            JSONObject creds = new JSONObject(credsRaw);
+            String accessToken = creds.optString("accessToken", "");
+            String refreshToken = creds.optString("refreshToken", "");
+            long expiresAt = creds.optLong("expiresAt", 0L);
+            String clientId = creds.optString("clientId", "");
+            String clientSecret = creds.optString("clientSecret", "");
+            String proxyUrl = creds.optString("proxyUrl", "");
+            boolean hasAny = !accessToken.isEmpty() || !refreshToken.isEmpty();
+            ret.put("hasCredentials", hasAny);
+            ret.put("isConnected", configConnected || hasAny);
+            ret.put("accessToken", accessToken);
+            ret.put("refreshToken", refreshToken);
+            ret.put("expiresAt", expiresAt);
+            ret.put("clientId", clientId);
+            ret.put("clientSecret", clientSecret);
+            ret.put("proxyUrl", proxyUrl);
+            call.resolve(ret);
+        } catch (Exception e) {
+            ret.put("hasCredentials", false);
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "read_failed");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
     public void getNativeGoogleDriveToken(PluginCall call) {
         final Context context = getContext();
         final boolean forceRefresh = call.getBoolean("forceRefresh", false);
-        final String oldToken = call.getString("oldToken", "");
+        final String requestedOldToken = call.getString("oldToken", "");
         ioExecutor.execute(() -> {
+            SharedPreferences prefs = context.getSharedPreferences(
+                BackgroundCloudSyncService.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            String oldToken = requestedOldToken != null ? requestedOldToken.trim() : "";
+            JSONObject savedCreds = new JSONObject();
+            try {
+                String existingRaw = prefs.getString("credentials_json", null);
+                if (existingRaw != null && !existingRaw.trim().isEmpty()) {
+                    savedCreds = new JSONObject(existingRaw);
+                }
+            } catch (Exception ignored) {}
+            if (oldToken.isEmpty()) {
+                oldToken = savedCreds.optString("accessToken", "").trim();
+            }
+
             try {
                 Class<?> signInClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignIn");
                 Method getLast = signInClass.getMethod("getLastSignedInAccount", Context.class);
                 Object accountObj = getLast.invoke(null, context);
+
+                // If Android cold restart cleared the cached in-process account, attempt silentSignIn
+                if (accountObj == null) {
+                    try {
+                        Class<?> gsoClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions");
+                        Object defaultSignIn = gsoClass.getField("DEFAULT_SIGN_IN").get(null);
+                        Class<?> gsoBuilderClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions$Builder");
+                        Object builder = gsoBuilderClass.getConstructor(gsoClass).newInstance(defaultSignIn);
+                        builder.getClass().getMethod("requestEmail").invoke(builder);
+
+                        Class<?> scopeClass = Class.forName("com.google.android.gms.common.api.Scope");
+                        Object driveScope = scopeClass.getConstructor(String.class)
+                            .newInstance("https://www.googleapis.com/auth/drive.file");
+                        Object gmailScope = scopeClass.getConstructor(String.class)
+                            .newInstance("https://www.googleapis.com/auth/gmail.send");
+                        Object extraScopes = java.lang.reflect.Array.newInstance(scopeClass, 1);
+                        java.lang.reflect.Array.set(extraScopes, 0, gmailScope);
+                        builder.getClass()
+                            .getMethod("requestScopes", scopeClass, extraScopes.getClass())
+                            .invoke(builder, driveScope, extraScopes);
+
+                        Object gso = builder.getClass().getMethod("build").invoke(builder);
+                        Method getClient = signInClass.getMethod("getClient", Context.class, gsoClass);
+                        Object signInClient = getClient.invoke(null, context, gso);
+                        Object task = signInClient.getClass().getMethod("silentSignIn").invoke(signInClient);
+
+                        Class<?> tasksClass = Class.forName("com.google.android.gms.tasks.Tasks");
+                        Class<?> taskBaseClass = Class.forName("com.google.android.gms.tasks.Task");
+                        Method awaitMethod = tasksClass.getMethod("await", taskBaseClass, long.class, java.util.concurrent.TimeUnit.class);
+                        accountObj = awaitMethod.invoke(null, task, 8L, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (Throwable silentErr) {
+                        android.util.Log.d("BackgroundNotifPlugin", "silentSignIn fallback unavailable: " + silentErr.getMessage());
+                    }
+                }
+
                 if (accountObj == null) {
                     call.resolve(new JSObject()
                         .put("token", "")
@@ -3750,14 +3849,15 @@ public class BackgroundNotificationPlugin extends Plugin {
                 Account account = (Account) androidAccountObj;
 
                 Class<?> authUtilClass = Class.forName("com.google.android.gms.auth.GoogleAuthUtil");
-                if (forceRefresh && oldToken != null && !oldToken.isEmpty()) {
+                Method clearToken = authUtilClass.getMethod("clearToken", Context.class, String.class);
+                Method getToken = authUtilClass.getMethod("getToken", Context.class, Account.class, String.class);
+
+                if (forceRefresh && !oldToken.isEmpty()) {
                     try {
-                        Method clearToken = authUtilClass.getMethod("clearToken", Context.class, String.class);
                         clearToken.invoke(null, context, oldToken);
                     } catch (Exception ignored) {}
                 }
 
-                Method getToken = authUtilClass.getMethod("getToken", Context.class, Account.class, String.class);
                 String[] scopesToTry = new String[] {
                     "oauth2:https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile",
                     "oauth2:https://www.googleapis.com/auth/drive.file"
@@ -3769,8 +3869,31 @@ public class BackgroundNotificationPlugin extends Plugin {
                     try {
                         Object freshToken = getToken.invoke(null, context, account, scope);
                         if (freshToken instanceof String && !((String) freshToken).isEmpty()) {
+                            String tok = (String) freshToken;
+                            // If forceRefresh was requested with no known oldToken and Play Services returned a cached token, clear once and re-mint
+                            if (forceRefresh && oldToken.isEmpty() && !tok.isEmpty()) {
+                                try {
+                                    clearToken.invoke(null, context, tok);
+                                    Object reminted = getToken.invoke(null, context, account, scope);
+                                    if (reminted instanceof String && !((String) reminted).isEmpty()) {
+                                        tok = (String) reminted;
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+
+                            long newExpiresAt = System.currentTimeMillis() + 50L * 60L * 1000L;
+                            try {
+                                savedCreds.put("accessToken", tok);
+                                savedCreds.put("expiresAt", newExpiresAt);
+                                prefs.edit()
+                                    .putString("credentials_json", savedCreds.toString())
+                                    .putInt("session_retry_count", 0)
+                                    .apply();
+                            } catch (Exception ignored) {}
+
                             call.resolve(new JSObject()
-                                .put("token", (String) freshToken)
+                                .put("token", tok)
+                                .put("expiresAt", newExpiresAt)
                                 .put("scope", scope)
                                 .put("needsRecovery", false));
                             return;

@@ -1080,11 +1080,19 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       const initCloudTab = async () => {
         let connected = googleDrive.hasToken();
         if (!connected) {
-          const restored = await googleDrive.restoreSession();
-          connected = restored || (await googleDrive.hasPersistentSession());
+          await googleDrive.restoreSession();
         }
+        const health = await googleDrive.getSessionHealth().catch(() => null);
+        if (health) setSessionHealth(health);
+        const isOnlineNow = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+        connected =
+          googleDrive.hasToken() ||
+          Boolean(health?.hasRefreshToken) ||
+          (!isOnlineNow && Boolean(health?.permanentlyConnected));
         setIsConnected(connected);
-        googleDrive.getSessionHealth().then(setSessionHealth).catch(() => {});
+        if (!connected && health?.needsReconnect) {
+          onCloudStatusChange?.(false);
+        }
 
         if (connected && activeTab === "cloud") {
           if (navigator.onLine) {
@@ -1123,11 +1131,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 } else {
                   console.error("Error getting user info:", err);
                 }
-                const [hasRf, persistent] = await Promise.all([
-                  googleDrive.hasRefreshToken(),
-                  googleDrive.hasPersistentSession(),
-                ]);
-                if (!googleDrive.hasToken() && !hasRf && !persistent) {
+                const health = await googleDrive.getSessionHealth().catch(() => null);
+                if (health) setSessionHealth(health);
+                if (!googleDrive.hasToken() && !health?.hasRefreshToken && navigator.onLine) {
                   setIsConnected(false);
                   onCloudStatusChange?.(false);
                 }
@@ -1144,11 +1150,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 } else {
                   console.error("Error auto-loading backups list:", err);
                 }
-                const [hasRf, persistent] = await Promise.all([
-                  googleDrive.hasRefreshToken(),
-                  googleDrive.hasPersistentSession(),
-                ]);
-                if (!googleDrive.hasToken() && !hasRf && !persistent) {
+                const health = await googleDrive.getSessionHealth().catch(() => null);
+                if (health) setSessionHealth(health);
+                if (!googleDrive.hasToken() && !health?.hasRefreshToken && navigator.onLine) {
                   setIsConnected(false);
                   onCloudStatusChange?.(false);
                 }
@@ -3712,17 +3716,23 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div>
                         <h3
                           className={`text-lg font-black ${
-                            isConnected
+                            sessionHealth?.needsReconnect
+                              ? "text-amber-700 dark:text-amber-300"
+                              : isConnected
                               ? "text-amber-700 dark:text-amber-300"
                               : "text-slate-600 dark:text-slate-300"
                           }`}
                         >
-                          {isConnected
+                          {sessionHealth?.needsReconnect
+                            ? "الجلسة تحتاج إعادة ربط"
+                            : isConnected
                             ? "متصل بالسحابة الذكية"
                             : "غير متصل بالسحاب"}
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5">
-                          {isConnected
+                          {sessionHealth?.needsReconnect
+                            ? `انتهت صلاحية التصريح${sessionHealth?.email ? ` (${sessionHealth.email})` : ""} — أعد الربط لاستكمال المزامنة التلقائية`
+                            : isConnected
                             ? navigator.onLine
                               ? "المزامنة التلقائية مفعلة وجاهزة"
                               : "الجلسة محفوظة (وضع عدم الاتصال)"
@@ -4239,9 +4249,13 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">مراقب المزامنة الحيّ والفعال</span>
                       <span className="flex items-center gap-1.5">
-                        <span className={`w-2 h-2 rounded-full ${isConnected ? "bg-emerald-500 animate-ping" : "bg-amber-500 animate-pulse"}`} />
-                        <span className={`text-[10px] font-black ${isConnected ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
-                          {isConnected ? "مفعل ومراقب نشط" : "غير مرتبط بالكامل"}
+                        <span className={`w-2 h-2 rounded-full ${isConnected && !sessionHealth?.needsReconnect ? "bg-emerald-500 animate-ping" : "bg-amber-500 animate-pulse"}`} />
+                        <span className={`text-[10px] font-black ${isConnected && !sessionHealth?.needsReconnect ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+                          {sessionHealth?.needsReconnect
+                            ? "بانتظار تجديد التصريح"
+                            : isConnected
+                            ? "مفعل ومراقب نشط"
+                            : "غير مرتبط بالكامل"}
                         </span>
                       </span>
                     </div>
