@@ -2,6 +2,7 @@ package com.andrew.tailorapp;
 
 import android.Manifest;
 import android.accounts.Account;
+import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -11,6 +12,7 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -23,6 +25,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
@@ -51,6 +54,7 @@ import androidx.core.content.FileProvider;
 import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
 import androidx.core.graphics.drawable.IconCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSArray;
@@ -407,11 +411,352 @@ public class BackgroundNotificationPlugin extends Plugin {
         return null;
     }
 
+    public static final String PREFS_BRAND = "AndrewBrandPrefs";
+    public static final String KEY_SPLASH_BG = "splash_bg_color";
+    public static final String KEY_LOGO_BG = "logo_bg_color";
+    public static final String KEY_LOGO_MASK = "logo_mask_color";
+    public static final String KEY_PENDING_ALIAS = "pending_launcher_alias";
+    public static final String KEY_ACTIVE_ALIAS = "active_launcher_alias";
+    private static final String DEFAULT_LAUNCHER_ALIAS = ".MainActivityDefault";
+
+    private static final class LauncherAliasDef {
+        final String className;
+        final String bgHex;
+        final String maskId;
+        LauncherAliasDef(String className, String bgHex, String maskId) {
+            this.className = className;
+            this.bgHex = bgHex;
+            this.maskId = maskId;
+        }
+    }
+
+    private static final LauncherAliasDef[] LAUNCHER_ALIASES = new LauncherAliasDef[] {
+        new LauncherAliasDef(".MainActivityDefault", "#000000", "gold"),
+        new LauncherAliasDef(".IconBgNavy", "#0f172a", "gold"),
+        new LauncherAliasDef(".IconBgMidnight", "#020617", "gold"),
+        new LauncherAliasDef(".IconBgBlack", "#000000", "gold"),
+        new LauncherAliasDef(".IconBgSlate", "#1e293b", "gold"),
+        new LauncherAliasDef(".IconBgIndigo", "#1e1b4b", "gold"),
+        new LauncherAliasDef(".IconBgEmerald", "#062c21", "gold"),
+        new LauncherAliasDef(".IconBgAmber", "#451a03", "gold"),
+        new LauncherAliasDef(".IconBgStone", "#1c1917", "gold"),
+        new LauncherAliasDef(".IconBgCream", "#fef3c7", "gold"),
+        new LauncherAliasDef(".IconBgWhite", "#ffffff", "gold"),
+        new LauncherAliasDef(".IconMaskSilver", "#0f172a", "silver"),
+        new LauncherAliasDef(".IconMaskRoseGold", "#0f172a", "rose_gold"),
+        new LauncherAliasDef(".IconMaskEmerald", "#0f172a", "emerald"),
+        new LauncherAliasDef(".IconMaskBronze", "#0f172a", "bronze"),
+        new LauncherAliasDef(".IconMaskRoyalBlue", "#0f172a", "royal_blue"),
+        new LauncherAliasDef(".IconMaskWhite", "#0f172a", "white"),
+        new LauncherAliasDef(".IconMaskBlack", "#ffffff", "black"),
+    };
+
+    private static boolean isValidHexColor(String value) {
+        return value != null && value.trim().matches("^#[0-9a-fA-F]{6}$");
+    }
+
+    private static double colorDistanceSq(int c1, int c2) {
+        int dr = Color.red(c1) - Color.red(c2);
+        int dg = Color.green(c1) - Color.green(c2);
+        int db = Color.blue(c1) - Color.blue(c2);
+        return dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114;
+    }
+
+    private static String normalizeMaskId(String maskColor) {
+        if (maskColor == null || maskColor.trim().isEmpty()) return "gold";
+        String m = maskColor.trim().toLowerCase(Locale.US);
+        switch (m) {
+            case "gold":
+            case "silver":
+            case "rose_gold":
+            case "emerald":
+            case "bronze":
+            case "royal_blue":
+            case "white":
+            case "black":
+                return m;
+            default:
+                if (isValidHexColor(m)) {
+                    int target = Color.parseColor(m);
+                    String[] ids = new String[] { "gold", "silver", "rose_gold", "emerald", "bronze", "royal_blue", "white", "black" };
+                    int[] reps = new int[] {
+                        Color.parseColor("#fbbf24"),
+                        Color.parseColor("#cbd5e1"),
+                        Color.parseColor("#fb7185"),
+                        Color.parseColor("#10b981"),
+                        Color.parseColor("#d97706"),
+                        Color.parseColor("#3b82f6"),
+                        Color.parseColor("#ffffff"),
+                        Color.parseColor("#000000"),
+                    };
+                    double bestDist = Double.MAX_VALUE;
+                    String bestId = "gold";
+                    for (int i = 0; i < ids.length; i++) {
+                        double d = colorDistanceSq(target, reps[i]);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            bestId = ids[i];
+                        }
+                    }
+                    return bestId;
+                }
+                return "gold";
+        }
+    }
+
+    public static String resolveBestLauncherAlias(String logoBgColor, String splashBgColor, String logoMaskColor) {
+        String cleanLogoBg = logoBgColor != null ? logoBgColor.trim().toLowerCase(Locale.US) : "";
+        String cleanSplashBg = splashBgColor != null ? splashBgColor.trim().toLowerCase(Locale.US) : "";
+        String maskId = normalizeMaskId(logoMaskColor);
+
+        boolean logoBgIsDefault = cleanLogoBg.isEmpty() || "transparent".equals(cleanLogoBg);
+        boolean splashBgIsDefault = cleanSplashBg.isEmpty() || "#0f172a".equals(cleanSplashBg);
+        if (logoBgIsDefault && splashBgIsDefault && "gold".equals(maskId)) {
+            return DEFAULT_LAUNCHER_ALIAS;
+        }
+
+        String tileBg = isValidHexColor(cleanLogoBg)
+            ? cleanLogoBg
+            : (isValidHexColor(cleanSplashBg) ? cleanSplashBg : "#0f172a");
+
+        // 1. Exact mask + background match (covers all mask presets cleanly)
+        if (!"gold".equals(maskId)) {
+            String bestMaskAlias = null;
+            for (LauncherAliasDef def : LAUNCHER_ALIASES) {
+                if (def.className.startsWith(".IconMask") && def.maskId.equals(maskId)) {
+                    bestMaskAlias = def.className;
+                    break;
+                }
+            }
+            if (bestMaskAlias != null) {
+                // Use the mask alias if background wasn't customized away from default navy (or white for black mask)
+                if (logoBgIsDefault && splashBgIsDefault) {
+                    return bestMaskAlias;
+                }
+                if ("black".equals(maskId) && "#ffffff".equals(tileBg)) {
+                    return bestMaskAlias;
+                }
+                if (!"black".equals(maskId) && "#0f172a".equals(tileBg)) {
+                    return bestMaskAlias;
+                }
+                // If user changed both background and mask, prefer the matching mask alias when tile is dark
+                if (bestMaskAlias != null && logoBgIsDefault) {
+                    return bestMaskAlias;
+                }
+            }
+        }
+
+        // 2. Exact or closest background color match among gold-logo background aliases
+        int targetColor = Color.parseColor(tileBg);
+        double bestDist = Double.MAX_VALUE;
+        String bestBgAlias = ".IconBgNavy";
+        for (LauncherAliasDef def : LAUNCHER_ALIASES) {
+            if (!def.className.startsWith(".IconBg")) continue;
+            if (def.bgHex.equalsIgnoreCase(tileBg)) {
+                return def.className;
+            }
+            double d = colorDistanceSq(targetColor, Color.parseColor(def.bgHex));
+            if (d < bestDist) {
+                bestDist = d;
+                bestBgAlias = def.className;
+            }
+        }
+        return bestBgAlias;
+    }
+
+    public static String getCurrentEnabledLauncherAlias(Context context) {
+        if (context == null) return DEFAULT_LAUNCHER_ALIAS;
+        PackageManager pm = context.getPackageManager();
+        String pkg = context.getPackageName();
+        for (LauncherAliasDef def : LAUNCHER_ALIASES) {
+            ComponentName cn = new ComponentName(pkg, pkg + def.className);
+            int state = pm.getComponentEnabledSetting(cn);
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                return def.className;
+            }
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && DEFAULT_LAUNCHER_ALIAS.equals(def.className)) {
+                return def.className;
+            }
+        }
+        return DEFAULT_LAUNCHER_ALIAS;
+    }
+
+    public static void applyPendingLauncherAliasIfNeeded(Context context) {
+        if (context == null) return;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_BRAND, Context.MODE_PRIVATE);
+            String pending = prefs.getString(KEY_PENDING_ALIAS, "");
+            if (pending == null || pending.trim().isEmpty()) return;
+            pending = pending.trim();
+
+            boolean validAlias = false;
+            for (LauncherAliasDef def : LAUNCHER_ALIASES) {
+                if (def.className.equals(pending)) {
+                    validAlias = true;
+                    break;
+                }
+            }
+            if (!validAlias) {
+                prefs.edit().remove(KEY_PENDING_ALIAS).apply();
+                return;
+            }
+
+            PackageManager pm = context.getPackageManager();
+            String pkg = context.getPackageName();
+            String current = getCurrentEnabledLauncherAlias(context);
+            if (pending.equals(current)) {
+                prefs.edit()
+                    .putString(KEY_ACTIVE_ALIAS, pending)
+                    .remove(KEY_PENDING_ALIAS)
+                    .apply();
+                return;
+            }
+
+            // Enable target FIRST so app never disappears from launcher
+            ComponentName targetCn = new ComponentName(pkg, pkg + pending);
+            pm.setComponentEnabledSetting(
+                targetCn,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            );
+
+            // Disable every other alias
+            for (LauncherAliasDef def : LAUNCHER_ALIASES) {
+                if (def.className.equals(pending)) continue;
+                ComponentName otherCn = new ComponentName(pkg, pkg + def.className);
+                int otherState = pm.getComponentEnabledSetting(otherCn);
+                boolean shouldDisable = otherState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    || (otherState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && DEFAULT_LAUNCHER_ALIAS.equals(def.className));
+                if (shouldDisable) {
+                    pm.setComponentEnabledSetting(
+                        otherCn,
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP
+                    );
+                }
+            }
+
+            prefs.edit()
+                .putString(KEY_ACTIVE_ALIAS, pending)
+                .remove(KEY_PENDING_ALIAS)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static void applySavedBrandWindowColors(Activity activity) {
+        if (activity == null) return;
+        try {
+            SharedPreferences prefs = activity.getSharedPreferences(PREFS_BRAND, Context.MODE_PRIVATE);
+            String splashHex = prefs.getString(KEY_SPLASH_BG, "");
+            if (isValidHexColor(splashHex)) {
+                applyNativeBrandWindowColors(activity, splashHex);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void applyNativeBrandWindowColors(Activity activity, String hexColor) {
+        if (activity == null || !isValidHexColor(hexColor)) return;
+        final int color = Color.parseColor(hexColor.trim());
+        final double luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color));
+        final boolean isLight = luminance > 170.0;
+        activity.runOnUiThread(() -> {
+            try {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (activity.getWindow() != null) {
+                    activity.getWindow().setBackgroundDrawable(new ColorDrawable(color));
+                    activity.getWindow().setStatusBarColor(color);
+                    activity.getWindow().setNavigationBarColor(color);
+                    WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(
+                        activity.getWindow(),
+                        activity.getWindow().getDecorView()
+                    );
+                    controller.setAppearanceLightStatusBars(isLight);
+                    controller.setAppearanceLightNavigationBars(isLight);
+                }
+                if (staticBridge != null && staticBridge.getWebView() != null) {
+                    staticBridge.getWebView().setBackgroundColor(color);
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void persistBrandColorsAndQueueAlias(Context context, String logoBgColor, String splashBgColor, String logoMaskColor) {
+        if (context == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_BRAND, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = prefs.edit();
+        String effLogoBg = logoBgColor != null ? logoBgColor.trim() : prefs.getString(KEY_LOGO_BG, "transparent");
+        String effSplashBg = splashBgColor != null && isValidHexColor(splashBgColor)
+            ? splashBgColor.trim()
+            : prefs.getString(KEY_SPLASH_BG, "#0f172a");
+        String effMask = logoMaskColor != null && !logoMaskColor.trim().isEmpty()
+            ? logoMaskColor.trim()
+            : prefs.getString(KEY_LOGO_MASK, "gold");
+
+        ed.putString(KEY_LOGO_BG, effLogoBg);
+        ed.putString(KEY_SPLASH_BG, effSplashBg);
+        ed.putString(KEY_LOGO_MASK, effMask);
+
+        String targetAlias = resolveBestLauncherAlias(effLogoBg, effSplashBg, effMask);
+        String currentAlias = getCurrentEnabledLauncherAlias(context);
+        if (!targetAlias.equals(currentAlias)) {
+            ed.putString(KEY_PENDING_ALIAS, targetAlias);
+        } else {
+            ed.putString(KEY_ACTIVE_ALIAS, currentAlias);
+            ed.remove(KEY_PENDING_ALIAS);
+        }
+        ed.apply();
+
+        if (getActivity() != null && isValidHexColor(effSplashBg)) {
+            applyNativeBrandWindowColors(getActivity(), effSplashBg);
+        }
+    }
+
+    @PluginMethod
+    public void setMainLauncherIcon(PluginCall call) {
+        Context context = getContext();
+        String logoBgColor = call.getString("logoBgColor", "transparent");
+        String splashBgColor = call.getString("splashBgColor", "#0f172a");
+        String logoMaskColor = call.getString("logoMaskColor", "gold");
+
+        try {
+            persistBrandColorsAndQueueAlias(context, logoBgColor, splashBgColor, logoMaskColor);
+            AndrewWidgetProvider.updateAllWidgets(context);
+
+            String targetAlias = resolveBestLauncherAlias(logoBgColor, splashBgColor, logoMaskColor);
+            String currentAlias = getCurrentEnabledLauncherAlias(context);
+            boolean changed = !targetAlias.equals(currentAlias);
+
+            call.resolve(
+                new JSObject()
+                    .put("supported", true)
+                    .put("updated", true)
+                    .put("alias", targetAlias)
+                    .put("currentAlias", currentAlias)
+                    .put("changed", changed)
+                    .put("scheduledOnExit", changed)
+            );
+        } catch (Exception e) {
+            call.resolve(
+                new JSObject()
+                    .put("supported", false)
+                    .put("updated", false)
+                    .put("error", e.getMessage())
+            );
+        }
+    }
+
     @PluginMethod
     public void setCustomAppLogo(PluginCall call) {
         Context context = getContext();
         String rawBase64 = call.getString("logoBase64", "");
+        String logoBgColor = call.getString("logoBgColor", null);
+        String splashBgColor = call.getString("splashBgColor", null);
+        String logoMaskColor = call.getString("logoMaskColor", null);
         File customFile = new File(context.getFilesDir(), CUSTOM_LOGO_FILENAME);
+
+        if (logoBgColor != null || splashBgColor != null || logoMaskColor != null) {
+            persistBrandColorsAndQueueAlias(context, logoBgColor, splashBgColor, logoMaskColor);
+        }
 
         if (rawBase64 == null || rawBase64.trim().isEmpty()) {
             try {

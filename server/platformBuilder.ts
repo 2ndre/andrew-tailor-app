@@ -7,7 +7,10 @@ import { promisify } from "util";
 import { zipSync, unzipSync, strToU8 } from "fflate";
 import {
   bumpAllPlatformVersions,
+  compareSemverNumbers,
+  extractSemverFromTag,
   getMultiPlatformVersions,
+  syncMultiPlatformVersionIfNewer,
   type MultiPlatformVersionSnapshot,
   type VersionBumpKind,
 } from "./versionManager.ts";
@@ -218,10 +221,11 @@ function readPackageVersion(cwd: string): string {
   try {
     const pkgRaw = fs.readFileSync(path.join(cwd, "package.json"), "utf8");
     const pkg = JSON.parse(pkgRaw);
-    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "3.2.5";
-  } catch {
-    return "3.2.5";
-  }
+    if (typeof pkg?.version === "string" && pkg.version.trim()) {
+      return pkg.version.trim();
+    }
+  } catch {}
+  return getMultiPlatformVersions(cwd).version;
 }
 
 async function probeCommand(
@@ -1166,19 +1170,24 @@ export async function createPlatformDownloadArtifact(
         "      - run: npm run lint",
         "      - run: npm run build",
         "      - run: |",
+        "          set -euo pipefail",
         "          if [ ! -d \"ios\" ]; then npx cap add ios; fi",
-        "          npx cap sync ios || npx cap copy ios",
-        "          cd ios/App && pod install || pod install --repo-update",
-        "      - name: Build Unsigned iOS Archive",
+        "          npx cap copy ios",
+        "          cd ios/App && (pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update))",
+        "          if [ ! -f \"App.xcworkspace/contents.xcworkspacedata\" ]; then echo \"::error::App.xcworkspace not found\"; exit 1; fi",
+        "      - name: Build Unsigned iOS App Bundle",
         "        run: |",
+        "          set -euo pipefail",
+        "          rm -rf build/DerivedData build/Payload build/*.ipa",
         "          mkdir -p build",
         "          cd ios/App",
-        "          if [ ! -d \"App.xcworkspace\" ]; then echo \"::error::App.xcworkspace not found\"; exit 1; fi",
-        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath ../../build/Andrew-Tailor.xcarchive archive IPHONEOS_DEPLOYMENT_TARGET=13.0 ONLY_ACTIVE_ARCH=NO DEVELOPMENT_TEAM=\"\" CODE_SIGN_IDENTITY=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
+        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ../../build/DerivedData build IPHONEOS_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_BITCODE=NO ENABLE_USER_SCRIPT_SANDBOXING=NO CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES GCC_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_STRICT_CONCURRENCY=minimal DEVELOPMENT_TEAM=\"\" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=\"\" EXPANDED_CODE_SIGN_IDENTITY=\"\" PROVISIONING_PROFILE_SPECIFIER=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
         "      - name: Package IPA Payload",
         "        run: |",
-        "          APP_VER=$(node -e \"console.log(require('./package.json').version || '3.2.5')\")",
-        "          APP_BUNDLE=$(find build/Andrew-Tailor.xcarchive/Products/Applications -maxdepth 1 -name \"*.app\" | head -n 1)",
+        "          set -euo pipefail",
+        "          APP_VER=$(node -e \"console.log(require('./package.json').version || '1.0.0')\")",
+        "          APP_BUNDLE=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name \"*.app\" -type d | head -n 1 || true)",
+        "          if [ -z \"$APP_BUNDLE\" ]; then APP_BUNDLE=$(find build/DerivedData -name \"*.app\" -type d | head -n 1 || true); fi",
         "          if [ -z \"$APP_BUNDLE\" ] || [ ! -d \"$APP_BUNDLE\" ]; then echo \"::error::Built .app bundle not found\"; exit 1; fi",
         "          rm -rf build/Payload && mkdir -p build/Payload",
         "          cp -R \"$APP_BUNDLE\" build/Payload/",
@@ -1190,11 +1199,12 @@ export async function createPlatformDownloadArtifact(
   zipMap["Build_iOS_Xcode.sh"] = strToU8(
     [
       "#!/usr/bin/env bash",
-      "set -e",
-      "npm install",
+      "set -euo pipefail",
+      "npm install --legacy-peer-deps",
       "npm run build",
       "if [ ! -d \"ios\" ]; then npx cap add ios; fi",
-      "npx cap sync ios || npx cap copy ios",
+      "npx cap copy ios",
+      "(cd ios/App && (pod install || pod install --repo-update))",
       "npx cap open ios",
       "",
     ].join("\n")
@@ -2056,20 +2066,9 @@ export async function syncProjectAndTriggerCloudBuild(options: {
 
   let highestRemoteVer = "";
   const considerRemoteVersion = (raw?: string | null) => {
-    const m = String(raw || "").replace(/^v/i, "").match(/^\d+\.\d+\.\d+/);
-    if (!m) return;
-    const cand = m[0];
-    if (!highestRemoteVer) {
-      highestRemoteVer = cand;
-      return;
-    }
-    const pa = highestRemoteVer.split(".").map(Number);
-    const pb = cand.split(".").map(Number);
-    if (
-      pb[0] > pa[0] ||
-      (pb[0] === pa[0] && pb[1] > pa[1]) ||
-      (pb[0] === pa[0] && pb[1] === pa[1] && pb[2] > pa[2])
-    ) {
+    const cand = extractSemverFromTag(raw);
+    if (!cand) return;
+    if (!highestRemoteVer || compareSemverNumbers(cand, highestRemoteVer) > 0) {
       highestRemoteVer = cand;
     }
   };
@@ -2659,6 +2658,21 @@ export async function getCloudBuildStatus(options: {
   const actionsEnabled = restriction.accountFlagged ? false : (permsRes?.data?.enabled ?? true);
   const actionsMayBeDisabled = restriction.accountFlagged || (isPrivate && rawRuns.length === 0);
 
+  // Keep local multi-platform manifests dynamically aligned with the highest published GitHub release
+  let highestPublishedReleaseVer = "";
+  for (const rel of rawReleases) {
+    if (rel?.draft) continue;
+    const v = extractSemverFromTag(rel?.tag_name);
+    if (v && (!highestPublishedReleaseVer || compareSemverNumbers(v, highestPublishedReleaseVer) > 0)) {
+      highestPublishedReleaseVer = v;
+    }
+  }
+  if (highestPublishedReleaseVer) {
+    try {
+      syncMultiPlatformVersionIfNewer(highestPublishedReleaseVer);
+    } catch {}
+  }
+
   return {
     ok: true,
     repoSlug: cleanSlug,
@@ -3030,7 +3044,7 @@ export async function fixAndEnableCloudRepoActions(options: {
       triggerMsg = "وتم إطلاق بناء جميع المنصات (APK + EXE + IPA) بنجاح!";
     } else {
       const snap = getMultiPlatformVersions();
-      const appVer = snap.version || "3.2.5";
+      const appVer = snap.version || "1.0.0";
       const tag = `build-all-v${appVer}-${Date.now().toString(36)}`;
       const tagRes = await pushBuildTriggerTagViaGit({
         token,
@@ -3256,8 +3270,13 @@ export async function checkGithubOtaUpdates(options: {
   }
 
   const tagName = String(latestRel?.tag_name || otaReleaseAsset?.tagName || "");
-  const cleanTagVer = tagName.replace(/^v/i, "").match(/\d+\.\d+\.\d+/)?.[0] || "";
+  const cleanTagVer = extractSemverFromTag(tagName);
   const latestVersion = remoteMeta?.appVersion || cleanTagVer || "";
+  if (latestVersion) {
+    try {
+      syncMultiPlatformVersionIfNewer(latestVersion);
+    } catch {}
+  }
   const publishedAt =
     remoteMeta?.publishedAt ||
     String(otaReleaseAsset?.createdAt || latestRel?.published_at || otaArtifact?.createdAt || "");

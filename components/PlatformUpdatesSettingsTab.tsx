@@ -64,14 +64,20 @@ import {
   checkGithubForAppUpdate,
   cleanupCloudBuildHistoryApi,
   clearAppUpdateProgress,
+  clearAutoNativeUpgradeAttemptedKey,
+  clearPendingNativeAutoUpgradeKey,
+  compareSemver,
   deleteAndroidKeystoreApi,
   downloadAndInstallGithubUpdate,
   downloadAndroidKeystoreBackup,
   downloadCloudBuildArtifact,
   downloadCloudReleaseAsset,
+  AutoUpdateRuntimeState,
   emitAppUpdateProgress,
+  emitAutoUpdateState,
   emitOtaAvailabilityChange,
   enableCloudRepoActionsApi,
+  extractSemverFromTag,
   fetchAndroidKeystoreStatus,
   fetchBuildEnvironment,
   fetchCloudBuildRunDiagnostics,
@@ -79,12 +85,19 @@ import {
   fetchMultiPlatformVersions,
   generateAndroidKeystoreApi,
   getActiveOtaStatus,
+  getAutoNativeUpgradeAttemptedKey,
+  getAutoUpdateState,
   getEffectiveAppVersion,
   importAndroidKeystoreApi,
   reloadAppIntoNewVersion,
   revertToFactoryBuild,
   runBackendBuild,
+  setAutoNativeUpgradeAttemptedKey,
   setCloudRepoVisibilityApi,
+  setPendingNativeAutoUpgradeKey,
+  subscribeAutoUpdateState,
+  subscribeToAppVersionChange,
+  syncAllPlatformVersionsApi,
   syncAndTriggerCloudBuild,
   syncAndroidKeystoreApi,
   triggerArtifactDownload,
@@ -317,12 +330,93 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const verifySeqRef = useRef<number>(0);
   const tokenDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runProgressHighWaterRef = useRef<Record<number, number>>({});
+  const nativeUpgradeInFlightRef = useRef<boolean>(false);
 
-  const effectiveCurrentVersion =
-    installedOta?.appVersion ||
-    versionSnapshot?.version ||
-    nativeSystemVersion ||
-    getEffectiveAppVersion();
+  const autoSyncedVersionRef = useRef<string>("");
+  const [liveAppVersion, setLiveAppVersion] = useState<string>(() => getEffectiveAppVersion());
+  const [autoUpdateState, setAutoUpdateState] = useState<AutoUpdateRuntimeState>(() =>
+    getAutoUpdateState()
+  );
+
+  useEffect(() => {
+    const unsubVer = subscribeToAppVersionChange((ver) => setLiveAppVersion(ver));
+    const unsubAuto = subscribeAutoUpdateState((st) => {
+      setAutoUpdateState(st);
+      if (st.lastResult) {
+        setGithubUpdateResult((prev) => prev || st.lastResult);
+      }
+      if (st.preparedVersion && st.preparedBuildId) {
+        setInstalledOta((prev) =>
+          prev && prev.buildId === st.preparedBuildId
+            ? prev
+            : prev || {
+                buildId: st.preparedBuildId!,
+                appVersion: st.preparedVersion!,
+                publishedAt: st.lastCheckAt || new Date().toISOString(),
+                installedAt: new Date().toISOString(),
+                filesCount: 0,
+                platform: runtimePlatform,
+              }
+        );
+        setIsOtaActive(true);
+      }
+    });
+    return () => {
+      unsubVer();
+      unsubAuto();
+    };
+  }, [runtimePlatform]);
+
+  const effectiveCurrentVersion = [
+    installedOta?.appVersion,
+    versionSnapshot?.version,
+    nativeSystemVersion,
+    liveAppVersion,
+    getEffectiveAppVersion(),
+  ]
+    .map((v) => extractSemverFromTag(v))
+    .filter((v) => Boolean(v && /^\d+\.\d+\.\d+$/.test(v)))
+    .reduce<string>(
+      (best, cur) => (!best || compareSemver(cur, best) > 0 ? cur : best),
+      APP_BUNDLE_VERSION
+    );
+
+  const highestKnownVersion = useMemo(() => {
+    const releaseAssetTags = (cloudStatus?.releaseAssets || []).map((a) =>
+      extractSemverFromTag(a.tagName || a.name)
+    );
+    const candidates = [
+      versionSnapshot?.version,
+      installedOta?.appVersion,
+      githubUpdateResult?.remoteMeta?.appVersion,
+      githubUpdateResult?.latestVersion,
+      extractSemverFromTag(githubUpdateResult?.tagName),
+      ...releaseAssetTags,
+      nativeSystemVersion,
+      effectiveCurrentVersion,
+    ]
+      .map((v) => extractSemverFromTag(v))
+      .filter((v) => Boolean(v && /^\d+\.\d+\.\d+$/.test(v)));
+    return candidates.reduce<string>(
+      (best, cur) => (!best || compareSemver(cur, best) > 0 ? cur : best),
+      effectiveCurrentVersion
+    );
+  }, [
+    versionSnapshot?.version,
+    installedOta?.appVersion,
+    githubUpdateResult?.remoteMeta?.appVersion,
+    githubUpdateResult?.latestVersion,
+    githubUpdateResult?.tagName,
+    cloudStatus?.releaseAssets,
+    nativeSystemVersion,
+    effectiveCurrentVersion,
+  ]);
+
+  const isLocalSourceBehind = Boolean(
+    versionSnapshot?.version &&
+      highestKnownVersion &&
+      compareSemver(highestKnownVersion, versionSnapshot.version) > 0
+  );
 
   const hasCloudCredentials = Boolean(formData.githubWorkflowToken?.trim() || envInfo?.hasServerCloudToken);
   const effectiveRepoSlug =
@@ -370,6 +464,58 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   useEffect(() => {
     void loadEnvironmentAndStatus();
   }, [loadEnvironmentAndStatus]);
+
+  // Continuously re-sync local multi-platform manifests whenever a higher real/published version is detected
+  useEffect(() => {
+    if (
+      !envInfo ||
+      !versionSnapshot?.version ||
+      !highestKnownVersion ||
+      bumpingVersion ||
+      runningTarget ||
+      cloudTriggeringTarget
+    ) {
+      return;
+    }
+    if (compareSemver(highestKnownVersion, versionSnapshot.version) <= 0) {
+      return;
+    }
+    if (autoSyncedVersionRef.current === highestKnownVersion) {
+      return;
+    }
+    autoSyncedVersionRef.current = highestKnownVersion;
+    void syncAllPlatformVersionsApi(highestKnownVersion, { manifestOnly: true })
+      .then((nextSnap) => {
+        setVersionSnapshot(nextSnap);
+        setLiveAppVersion(nextSnap.version);
+      })
+      .catch(() => {
+        autoSyncedVersionRef.current = "";
+      });
+  }, [
+    envInfo,
+    versionSnapshot?.version,
+    highestKnownVersion,
+    bumpingVersion,
+    runningTarget,
+    cloudTriggeringTarget,
+  ]);
+
+  // Refresh live version snapshot whenever user returns to this tab/window
+  useEffect(() => {
+    const refreshVersionLive = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void fetchMultiPlatformVersions().then((snap) => {
+        if (snap) setVersionSnapshot(snap);
+      });
+    };
+    window.addEventListener("focus", refreshVersionLive);
+    document.addEventListener("visibilitychange", refreshVersionLive);
+    return () => {
+      window.removeEventListener("focus", refreshVersionLive);
+      document.removeEventListener("visibilitychange", refreshVersionLive);
+    };
+  }, []);
 
   useEffect(() => {
     if (!effectiveRepoSlug) return;
@@ -453,13 +599,24 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         if (verified.repoSlug && !verified.accountFlagged && !formData.githubRepoSlug?.trim()) {
           updatePreference({ githubRepoSlug: verified.repoSlug });
         }
+        if (formData.autoCheckUpdates === false) {
+          return null;
+        }
         return checkGithubForAppUpdate({
           token: personalToken,
           repoSlug: verified.repoSlug,
         }).catch(() => null);
       })
       .then((ghRes) => {
-        if (ghRes) setGithubUpdateResult(ghRes);
+        if (ghRes) {
+          setGithubUpdateResult(ghRes);
+          emitOtaAvailabilityChange(Boolean(ghRes.hasUpdate));
+          emitAutoUpdateState({
+            lastResult: ghRes,
+            lastCheckAt: new Date().toISOString(),
+            lastError: null,
+          });
+        }
       })
       .catch(() => {});
   }, [
@@ -468,6 +625,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     envInfo?.serverDefaultRepoSlug,
     formData.githubWorkflowToken,
     formData.githubRepoSlug,
+    formData.autoCheckUpdates,
     updatePreference,
   ]);
 
@@ -666,6 +824,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
     setCheckingUpdates(true);
     setUpdateCheckError("");
+    emitAutoUpdateState({ checking: true, lastError: null });
     try {
       const token = formData.githubWorkflowToken?.trim() || "";
       const [ghRes] = await Promise.all([
@@ -680,13 +839,39 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           : Promise.resolve(null),
       ]);
 
+      const checkedAt = new Date().toISOString();
       setGithubUpdateResult(ghRes);
+      emitOtaAvailabilityChange(Boolean(ghRes.hasUpdate));
+      emitAutoUpdateState({
+        checking: false,
+        lastCheckAt: checkedAt,
+        lastResult: ghRes,
+        lastError: null,
+      });
       if (ghRes.repoSlug && ghRes.repoSlug !== formData.githubRepoSlug) {
         updatePreference({ githubRepoSlug: ghRes.repoSlug });
       }
-      updatePreference({ lastUpdateCheckAt: new Date().toISOString() });
+      updatePreference({ lastUpdateCheckAt: checkedAt });
+
+      if (
+        formData.autoInstallCloudUpdates &&
+        !ghRes.hasUpdate &&
+        ghRes.hasNativeSystemUpgrade &&
+        ghRes.nativeInstallerAsset &&
+        (runtimePlatform === "android" || runtimePlatform === "electron")
+      ) {
+        const upgradeVer = ghRes.nativeUpgradeVersion || ghRes.latestVersion || "";
+        const upgradeKey = `${ghRes.nativeInstallerAsset.id}:${upgradeVer}`;
+        if (getAutoNativeUpgradeAttemptedKey() !== upgradeKey) {
+          void handleInstallNativeSystemUpgrade(ghRes.nativeInstallerAsset, upgradeVer, {
+            isAuto: true,
+          });
+        }
+      }
     } catch (err: any) {
-      setUpdateCheckError(err?.message || "تعذر فحص التحديثات من GitHub.");
+      const msg = err?.message || "تعذر فحص التحديثات من GitHub.";
+      setUpdateCheckError(msg);
+      emitAutoUpdateState({ checking: false, lastError: msg });
     } finally {
       setCheckingUpdates(false);
     }
@@ -730,6 +915,25 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           : prev
       );
 
+      if (formData.autoInstallCloudUpdates) {
+        if (
+          githubUpdateResult?.hasNativeSystemUpgrade &&
+          githubUpdateResult.nativeInstallerAsset &&
+          (runtimePlatform === "android" || runtimePlatform === "electron")
+        ) {
+          const nextUpgradeVer =
+            githubUpdateResult.nativeUpgradeVersion || githubUpdateResult.latestVersion || "";
+          setPendingNativeAutoUpgradeKey(
+            `${githubUpdateResult.nativeInstallerAsset.id}:${nextUpgradeVer}`
+          );
+        }
+        setProgressPct(100);
+        setProgressText(`تم تثبيت v${result.record.appVersion} — جاري إعادة التشغيل تلقائياً...`);
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        await reloadAppIntoNewVersion();
+        return;
+      }
+
       showDialog({
         title: "تم التحديث من GitHub بنجاح",
         message: `تم تثبيت الإصدار v${result.record.appVersion} من GitHub (${formatDigits(result.record.filesCount || 0, digitStyle)} ملف). سيتم إعادة تشغيل التطبيق الآن لتفعيل النسخة المحدثة.`,
@@ -757,23 +961,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       return;
     }
 
-    if (githubUpdateResult && !githubUpdateResult.hasUpdate) {
-      const releaseLabel =
-        githubUpdateResult.tagName || `v${githubUpdateResult.latestVersion || effectiveCurrentVersion}`;
-      const pubDate = githubUpdateResult.publishedAt
-        ? formatDateShort(githubUpdateResult.publishedAt)
-        : "غير محدد";
-      showDialog({
-        title: "تأكيد إعادة تثبيت نفس الإصدار",
-        message: `التطبيق محدّث بالفعل. إعادة التثبيت ستنزّل آخر حزمة منشورة على GitHub (${releaseLabel} بتاريخ ${pubDate}) وقد تستبدل أي تعديلات أحدث لم تُرفع بعد إلى GitHub. لرفع تعديلاتك الجديدة أولاً، اضغط «تحويل وبناء» أو «مزامنة الكود إلى GitHub».`,
-        variant: "info",
-        confirmText: "إعادة التثبيت على أي حال",
-        cancelText: "إلغاء",
-        onConfirm: async () => {
-          hideDialog();
-          await executeInstallGithubUpdate(repoSlug);
-        },
-      });
+    if (!githubUpdateResult?.hasUpdate) {
       return;
     }
 
@@ -782,14 +970,31 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
   const handleInstallNativeSystemUpgrade = async (
     asset: CloudReleaseAssetInfo,
-    targetVer?: string
+    targetVer?: string,
+    opts?: { isAuto?: boolean }
   ) => {
+    if (nativeUpgradeInFlightRef.current) return;
     const token = formData.githubWorkflowToken?.trim() || "";
     const repoSlug = githubUpdateResult?.repoSlug || effectiveRepoSlug || cloudStatus?.repoSlug || "";
     if (!repoSlug && !asset.browserDownloadUrl) return;
 
+    const upgradeKey = `${asset.id}:${targetVer || ""}`;
+    nativeUpgradeInFlightRef.current = true;
+    clearPendingNativeAutoUpgradeKey();
+    setAutoNativeUpgradeAttemptedKey(upgradeKey);
     setInstallingNativeUpgrade(true);
     setUpdateCheckError("");
+    if (opts?.isAuto) {
+      emitAutoUpdateState({
+        installing: true,
+        progressPct: 35,
+        progressText:
+          runtimePlatform === "android"
+            ? `جاري تنزيل ترقية النظام (APK v${targetVer || ""}) وتشغيل المثبّت تلقائياً...`
+            : `جاري تنزيل ترقية ويندوز (EXE v${targetVer || ""}) وتشغيل المثبّت تلقائياً...`,
+        lastError: null,
+      });
+    }
     try {
       const res = await downloadCloudReleaseAsset({
         token,
@@ -800,27 +1005,59 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         browserDownloadUrl: asset.browserDownloadUrl,
       });
       if (res.needsInstallPermission) {
-        setUpdateCheckError(
-          "يرجى تفعيل خيار «السماح بتثبيت التطبيقات من هذا المصدر» في شاشة الإعدادات التي فُتحت الآن، ثم اضغط زر تحديث نسخة النظام مرة أخرى لإتمام التثبيت."
-        );
+        const permMsg =
+          "يرجى تفعيل خيار «السماح بتثبيت التطبيقات من هذا المصدر» في شاشة الإعدادات التي فُتحت الآن، ثم اضغط زر تحديث نسخة النظام مرة أخرى لإتمام التثبيت.";
+        setUpdateCheckError(permMsg);
+        emitAutoUpdateState({
+          installing: false,
+          progressPct: 0,
+          progressText: "",
+          lastError: permMsg,
+        });
       } else if (res.launchedInstaller) {
-        setBuildBanner({
-          ok: true,
-          text:
+        const okMsg =
+          runtimePlatform === "android"
+            ? `تم تنزيل (${res.filename}) وفتح مثبّت نظام أندرويد لترقية إصدار الهاتف إلى v${formatDigits(targetVer || "", digitStyle)}. وافق على التحديث من نافذة النظام لإتمام الترقية.`
+            : `تم تنزيل (${res.filename}) وتشغيل مثبّت النظام لترقية البرنامج إلى v${formatDigits(targetVer || "", digitStyle)}.`;
+        setBuildBanner({ ok: true, text: okMsg });
+        emitAutoUpdateState({
+          installing: false,
+          progressPct: 100,
+          progressText:
             runtimePlatform === "android"
-              ? `تم تنزيل (${res.filename}) وفتح مثبّت نظام أندرويد لترقية إصدار الهاتف إلى v${formatDigits(targetVer || "", digitStyle)}. وافق على التحديث من نافذة النظام لإتمام الترقية.`
-              : `تم تنزيل (${res.filename}) وتشغيل مثبّت النظام لترقية البرنامج إلى v${formatDigits(targetVer || "", digitStyle)}.`,
+              ? `تم فتح مثبّت أندرويد لترقية v${targetVer || ""}`
+              : `تم تشغيل مثبّت ويندوز لترقية v${targetVer || ""}`,
+          lastError: null,
         });
       } else {
         setBuildBanner({
           ok: true,
           text: `تم تنزيل (${res.filename}) بنجاح.`,
         });
+        emitAutoUpdateState({
+          installing: false,
+          progressPct: 100,
+          progressText: `تم تنزيل (${res.filename})`,
+          lastError: null,
+        });
       }
       await loadEnvironmentAndStatus();
     } catch (err: any) {
-      setUpdateCheckError(err?.message || "تعذر تنزيل أو فتح حزمة ترقية النظام.");
+      if (opts?.isAuto) {
+        clearAutoNativeUpgradeAttemptedKey();
+      }
+      const errMsg = err?.message || "تعذر تنزيل أو فتح حزمة ترقية النظام.";
+      setUpdateCheckError(errMsg);
+      if (opts?.isAuto) {
+        emitAutoUpdateState({
+          installing: false,
+          progressPct: 0,
+          progressText: "",
+          lastError: errMsg,
+        });
+      }
     } finally {
+      nativeUpgradeInFlightRef.current = false;
       setInstallingNativeUpgrade(false);
     }
   };
@@ -1451,7 +1688,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     setBumpingVersion(bumpType);
     setVersionBanner(null);
     try {
-      const nextSnap = await bumpAllPlatformVersionsApi(bumpType);
+      const nextSnap = await bumpAllPlatformVersionsApi(bumpType, highestKnownVersion);
       setVersionSnapshot(nextSnap);
       await loadEnvironmentAndStatus();
       setVersionBanner({
@@ -1462,6 +1699,28 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       setVersionBanner({
         ok: false,
         text: err?.message || "تعذر ترقية رقم الإصدار الموحّد عبر الخادم المحلي.",
+      });
+    } finally {
+      setBumpingVersion(null);
+    }
+  };
+
+  const handleSyncUnifiedVersionToReal = async () => {
+    if (!highestKnownVersion) return;
+    setBumpingVersion("patch");
+    setVersionBanner(null);
+    try {
+      const nextSnap = await syncAllPlatformVersionsApi(highestKnownVersion);
+      setVersionSnapshot(nextSnap);
+      await loadEnvironmentAndStatus();
+      setVersionBanner({
+        ok: true,
+        text: `تمت مزامنة رقم الإصدار في جميع المنصات إلى الإصدار الفعّال v${formatDigits(nextSnap.version, digitStyle)} (#${formatDigits(nextSnap.buildCode, digitStyle)}).`,
+      });
+    } catch (err: any) {
+      setVersionBanner({
+        ok: false,
+        text: err?.message || "تعذر مزامنة رقم الإصدار الموحّد مع الإصدار الفعّال.",
       });
     } finally {
       setBumpingVersion(null);
@@ -1924,22 +2183,16 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     )}
                   </div>
 
-                  {canInstallGithubOta && (
+                  {canInstallGithubOta && githubUpdateResult.hasUpdate && (
                     <button
                       type="button"
                       disabled={installingGithubUpdate || checkingUpdates}
                       onClick={() => void handleInstallGithubUpdate()}
-                      className={`min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                        githubUpdateResult.hasUpdate
-                          ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                          : "bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700"
-                      }`}
+                      className="min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 disabled:opacity-60 bg-emerald-600 hover:bg-emerald-700 text-white"
                     >
                       {installingGithubUpdate ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
                       <span>
-                        {githubUpdateResult.hasUpdate
-                          ? `تثبيت التحديث الآن (v${formatDigits(githubUpdateResult.latestVersion || effectiveCurrentVersion, digitStyle)})`
-                          : "إعادة تثبيت نفس الإصدار"}
+                        {`تثبيت التحديث الآن (v${formatDigits(githubUpdateResult.latestVersion || effectiveCurrentVersion, digitStyle)})`}
                       </span>
                     </button>
                   )}
@@ -1964,6 +2217,12 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                           : runtimePlatform === "electron"
                             ? "التحديث السريع (OTA) يحدّث الواجهة الداخلية فقط، بينما تشغيل ملف التثبيت EXE يحدّث رقم الإصدار في البرامج المثبّتة بويندوز."
                             : "حزمة IPA تحدّث نسخة النظام الأصلية على آيفون."}
+                        {formData.autoInstallCloudUpdates &&
+                          (runtimePlatform === "android" || runtimePlatform === "electron") && (
+                            <span className="block mt-1 font-bold text-emerald-700 dark:text-emerald-300">
+                              مربوط بالتحديث التلقائي: يبدأ التنزيل وفتح مثبّت النظام تلقائياً بدون تدخل عند توفر ترقية جديدة.
+                            </span>
+                          )}
                       </p>
                     </div>
 
@@ -1980,11 +2239,13 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     >
                       {installingNativeUpgrade ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
                       <span>
-                        {runtimePlatform === "android"
-                          ? `تحديث نسخة النظام (APK v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
-                          : runtimePlatform === "electron"
-                            ? `ترقية وتثبيت EXE (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
-                            : `تنزيل حزمة IPA (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`}
+                        {installingNativeUpgrade
+                          ? "جاري التحديث التلقائي من داخل النظام..."
+                          : runtimePlatform === "android"
+                            ? `تحديث نسخة النظام (APK v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
+                            : runtimePlatform === "electron"
+                              ? `ترقية وتثبيت EXE (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
+                              : `تنزيل حزمة IPA (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`}
                       </span>
                     </button>
                   </div>
@@ -2012,39 +2273,133 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
         {/* Auto-Update Policy Controls */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 cursor-pointer min-h-[54px]">
-            <div className="space-y-0.5">
-              <div className="text-xs font-bold text-slate-800 dark:text-white">
-                البحث التلقائي عن تحديثات GitHub
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-2">
+            <label className="flex items-center justify-between gap-3 cursor-pointer min-h-[42px]">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                  <span>البحث التلقائي عن تحديثات GitHub</span>
+                  {autoUpdateState.checking && (
+                    <Loader2 size={12} className="animate-spin text-amber-600 shrink-0" />
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  يفحص صفحة الإصدارات في GitHub تلقائياً عند تشغيل التطبيق
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                يفحص صفحة الإصدارات في GitHub تلقائياً عند تشغيل التطبيق
-              </div>
+              <input
+                type="checkbox"
+                checked={formData.autoCheckUpdates !== false}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  updatePreference({
+                    autoCheckUpdates: enabled,
+                    ...(!enabled && formData.autoInstallCloudUpdates
+                      ? { autoInstallCloudUpdates: false }
+                      : {}),
+                  });
+                  if (!enabled) {
+                    emitAutoUpdateState({ checking: false });
+                  }
+                }}
+                className="w-5 h-5 accent-amber-600 cursor-pointer shrink-0"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2 text-[10px] pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+              <span
+                className={
+                  formData.autoCheckUpdates === false
+                    ? "text-slate-400 font-bold"
+                    : autoUpdateState.checking
+                      ? "text-amber-600 dark:text-amber-400 font-bold"
+                      : autoUpdateState.lastError
+                        ? "text-red-500 font-bold truncate"
+                        : "text-emerald-600 dark:text-emerald-400 font-bold"
+                }
+              >
+                {formData.autoCheckUpdates === false
+                  ? "متوقف يدوياً"
+                  : autoUpdateState.checking
+                    ? "جاري الفحص التلقائي الآن..."
+                    : autoUpdateState.lastError
+                      ? autoUpdateState.lastError
+                      : `مفعّل في جميع البيئات · ${PLATFORM_LABELS[runtimePlatform]}`}
+              </span>
+              {(autoUpdateState.lastCheckAt || formData.lastUpdateCheckAt) && (
+                <span className="text-slate-400 shrink-0 tabular-nums">
+                  {formatDateShort(autoUpdateState.lastCheckAt || formData.lastUpdateCheckAt)}
+                </span>
+              )}
             </div>
-            <input
-              type="checkbox"
-              checked={formData.autoCheckUpdates !== false}
-              onChange={(e) => updatePreference({ autoCheckUpdates: e.target.checked })}
-              className="w-5 h-5 accent-amber-600 cursor-pointer shrink-0"
-            />
-          </label>
+          </div>
 
-          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 cursor-pointer min-h-[54px]">
-            <div className="space-y-0.5">
-              <div className="text-xs font-bold text-slate-800 dark:text-white">
-                التثبيت التلقائي الصامت للتحديثات الجديدة
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-2">
+            <label className="flex items-center justify-between gap-3 cursor-pointer min-h-[42px]">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                  <span>التثبيت التلقائي الصامت للتحديثات الجديدة</span>
+                  {autoUpdateState.installing && (
+                    <Loader2 size={12} className="animate-spin text-emerald-600 shrink-0" />
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ينزل التحديث فور صدوره على GitHub ويجهزه للتشغيل مباشرة
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                ينزل التحديث فور صدوره على GitHub ويجهزه للتشغيل مباشرة
+              <input
+                type="checkbox"
+                checked={Boolean(formData.autoInstallCloudUpdates)}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  updatePreference({
+                    autoInstallCloudUpdates: enabled,
+                    ...(enabled ? { autoCheckUpdates: true } : {}),
+                  });
+                }}
+                className="w-5 h-5 accent-amber-600 cursor-pointer shrink-0"
+              />
+            </label>
+            <div className="space-y-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[10px]">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={
+                    !formData.autoInstallCloudUpdates
+                      ? "text-slate-400 font-bold"
+                      : autoUpdateState.installing
+                        ? "text-emerald-600 dark:text-emerald-400 font-bold"
+                        : autoUpdateState.preparedVersion
+                          ? "text-emerald-700 dark:text-emerald-300 font-bold"
+                          : "text-emerald-600 dark:text-emerald-400 font-bold"
+                  }
+                >
+                  {!formData.autoInstallCloudUpdates
+                    ? "يتطلب تفعيل الخيار للتنزيل الصامت"
+                    : autoUpdateState.installing
+                      ? autoUpdateState.progressText ||
+                        `جاري التنزيل الصامت (${formatDigits(autoUpdateState.progressPct, digitStyle)}%)`
+                      : autoUpdateState.preparedVersion
+                        ? `تم تجهيز v${formatDigits(autoUpdateState.preparedVersion, digitStyle)} للتشغيل`
+                        : "مفعّل · جاهز لتنزيل أي إصدار جديد فوراً"}
+                </span>
+                {autoUpdateState.preparedVersion && (
+                  <button
+                    type="button"
+                    onClick={() => void reloadAppIntoNewVersion()}
+                    className="px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold shrink-0 transition"
+                  >
+                    تشغيل الآن
+                  </button>
+                )}
               </div>
+              {autoUpdateState.installing && (
+                <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-600 transition-all duration-200"
+                    style={{ width: `${Math.max(5, Math.min(100, autoUpdateState.progressPct))}%` }}
+                  />
+                </div>
+              )}
             </div>
-            <input
-              type="checkbox"
-              checked={Boolean(formData.autoInstallCloudUpdates)}
-              onChange={(e) => updatePreference({ autoInstallCloudUpdates: e.target.checked })}
-              className="w-5 h-5 accent-amber-600 cursor-pointer shrink-0"
-            />
-          </label>
+          </div>
         </div>
       </section>
 
@@ -3463,9 +3818,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                 <div className="space-y-0.5">
                   <div className="text-xs md:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <span>رقم الإصدار الموحّد في جميع المنصات</span>
-                    <span className="text-[10px] font-mono text-amber-700 dark:text-amber-400" dir="ltr">
-                      (SW v{formatDigits(versionSnapshot?.swCacheVersion ?? 40, digitStyle)})
-                    </span>
+                    {versionSnapshot?.swCacheVersion ? (
+                      <span className="text-[10px] font-mono text-amber-700 dark:text-amber-400" dir="ltr">
+                        (SW v{formatDigits(versionSnapshot.swCacheVersion, digitStyle)})
+                      </span>
+                    ) : null}
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                     يُوحَّد ويُرفع تلقائياً مع كل بناء، كما يمكنك ترقية الرقم يدوياً قبل المزامنة إلى GitHub.
@@ -3500,6 +3857,32 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                 )}
               </div>
 
+              {isLocalSourceBehind && (
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-[11px]">
+                  <div className="text-amber-900 dark:text-amber-200 font-bold leading-relaxed flex items-start gap-2">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      ملفات الكود المحلي على <span dir="ltr" className="font-mono">v{formatDigits(versionSnapshot?.version || "", digitStyle)}</span> بينما الإصدار الفعّال / المنشور هو <span dir="ltr" className="font-mono">v{formatDigits(highestKnownVersion, digitStyle)}</span>.
+                    </span>
+                  </div>
+                  {envInfo && (
+                    <button
+                      type="button"
+                      disabled={Boolean(bumpingVersion) || Boolean(runningTarget) || Boolean(cloudTriggeringTarget)}
+                      onClick={() => void handleSyncUnifiedVersionToReal()}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 transition"
+                    >
+                      {bumpingVersion ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <RefreshCw size={12} />
+                      )}
+                      <span>مزامنة إلى v{formatDigits(highestKnownVersion, digitStyle)}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               {versionBanner && (
                 <div
                   className={`p-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-2 ${
@@ -3519,12 +3902,21 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                   <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
                     v{formatDigits(versionSnapshot?.platforms.web || effectiveCurrentVersion, digitStyle)}
                   </span>
+                  {isLocalSourceBehind && effectiveCurrentVersion !== (versionSnapshot?.platforms.web || "") && (
+                    <span className="block text-[9px] text-emerald-600 dark:text-emerald-400 font-bold" dir="ltr">
+                      OTA: v{formatDigits(effectiveCurrentVersion, digitStyle)}
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="block text-slate-400">أندرويد APK</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
                     v{formatDigits(versionSnapshot?.platforms.androidVersion || effectiveCurrentVersion, digitStyle)}
-                    {versionSnapshot?.platforms.androidCode ? ` (#${formatDigits(versionSnapshot.platforms.androidCode, digitStyle)})` : ""}
+                    {versionSnapshot?.platforms.androidCode
+                      ? ` (#${formatDigits(versionSnapshot.platforms.androidCode, digitStyle)})`
+                      : nativeBuildCode
+                        ? ` (#${formatDigits(nativeBuildCode, digitStyle)})`
+                        : ""}
                   </span>
                 </div>
                 <div>
@@ -3537,7 +3929,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                   <span className="block text-slate-400">آيفون IPA</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
                     v{formatDigits(versionSnapshot?.platforms.iosVersion || effectiveCurrentVersion, digitStyle)}
-                    {versionSnapshot?.platforms.iosBuildNumber ? ` (#${formatDigits(versionSnapshot.platforms.iosBuildNumber, digitStyle)})` : ""}
+                    {versionSnapshot?.platforms.iosBuildNumber
+                      ? ` (#${formatDigits(versionSnapshot.platforms.iosBuildNumber, digitStyle)})`
+                      : nativeBuildCode
+                        ? ` (#${formatDigits(nativeBuildCode, digitStyle)})`
+                        : ""}
                   </span>
                 </div>
               </div>

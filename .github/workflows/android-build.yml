@@ -82,7 +82,7 @@ jobs:
       - name: Prepare Clean APK & Drive OTA Zip
         shell: bash
         run: |
-          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
+          APP_VER=$(node -e "console.log(require('./package.json').version || '1.0.0')")
           echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
           mkdir -p build_out
           APK_PATH="${APK_SRC:-android/app/build/outputs/apk/debug/app-debug.apk}"
@@ -122,8 +122,8 @@ jobs:
             const publishedAt = new Date().toISOString();
             const meta = {
               schemaVersion: 1,
-              appVersion: pkg.version || "3.2.5",
-              buildId: `${pkg.version || "3.2.5"}+${publishedAt.replace(/[-:T.Z]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`,
+              appVersion: pkg.version || "1.0.0",
+              buildId: `${pkg.version || "1.0.0"}+${publishedAt.replace(/[-:T.Z]/g, "").slice(0, 14)}.${checksum.slice(0, 6)}`,
               publishedAt,
               releaseNotes: "تحديث تلقائي مبني من السحابة",
               filesCount: Object.keys(zipMap).length,

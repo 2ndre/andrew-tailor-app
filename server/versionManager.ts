@@ -23,11 +23,20 @@ export interface MultiPlatformVersionSnapshot {
   updatedFiles: string[];
 }
 
+export function extractSemverFromTag(raw?: string | null): string {
+  const str = String(raw || "").trim();
+  if (!str) return "";
+  const direct = str.match(/^v?(\d+\.\d+\.\d+)(?:$|[+-])/i);
+  if (direct?.[1]) return direct[1];
+  const embedded = str.match(/(?:^|[-_/v])(\d+\.\d+\.\d+)(?:$|[-_+/])/i);
+  if (embedded?.[1]) return embedded[1];
+  const any = str.match(/(\d+\.\d+\.\d+)/);
+  return any?.[1] || "";
+}
+
 export function parseSemver(raw?: string | null): [number, number, number] {
-  const m = String(raw || "")
-    .trim()
-    .match(/(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return [3, 2, 5];
+  const m = extractSemverFromTag(raw).match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return [0, 0, 0];
   return [
     Math.max(0, Number(m[1]) || 0),
     Math.max(0, Number(m[2]) || 0),
@@ -74,11 +83,24 @@ export function getMultiPlatformVersions(
   const swPath = path.join(cwd, "public", "sw.js");
   const versionJsonPath = path.join(cwd, "public", "version.json");
 
-  let pkgVersion = "3.2.5";
+  let vJson: any = {};
+  try {
+    vJson = JSON.parse(readSafe(versionJsonPath) || "{}");
+  } catch {}
+
+  const vJsonVersion =
+    typeof vJson?.version === "string" && /^\d+\.\d+\.\d+$/.test(vJson.version.trim())
+      ? vJson.version.trim()
+      : "0.0.0";
+  let pkgVersion = vJsonVersion;
   try {
     const pkg = JSON.parse(readSafe(pkgPath) || "{}");
-    if (typeof pkg.version === "string" && pkg.version.trim()) {
-      pkgVersion = pkg.version.trim();
+    if (typeof pkg.version === "string" && /^\d+\.\d+\.\d+$/.test(pkg.version.trim())) {
+      const candidate = pkg.version.trim();
+      pkgVersion =
+        vJsonVersion !== "0.0.0" && compareSemverNumbers(vJsonVersion, candidate) > 0
+          ? vJsonVersion
+          : candidate;
     }
   } catch {}
 
@@ -86,31 +108,49 @@ export function getMultiPlatformVersions(
   const otaMatch =
     otaSrc.match(/APP_BUNDLE_VERSION_FALLBACK\s*=\s*["'](\d+\.\d+\.\d+)["']/) ||
     otaSrc.match(/APP_BUNDLE_VERSION(?:\s*:\s*string)?\s*=\s*["'](\d+\.\d+\.\d+)["']/);
-  const webVersion = otaMatch?.[1] || pkgVersion;
+  const webVersion =
+    otaMatch?.[1] && compareSemverNumbers(otaMatch[1], pkgVersion) >= 0
+      ? otaMatch[1]
+      : pkgVersion;
+
+  const fallbackBuildCode = computeBuildCodeFromSemver(parseSemver(pkgVersion));
 
   const gradleSrc = readSafe(gradlePath);
   const androidVerMatch = gradleSrc.match(/versionName\s+"([^"]+)"/);
   const androidCodeMatch = gradleSrc.match(/versionCode\s+(\d+)/);
-  const androidVersion = androidVerMatch?.[1] || pkgVersion;
-  const androidCode = androidCodeMatch?.[1] ? Number(androidCodeMatch[1]) : 30205;
+  const rawAndroidVer = androidVerMatch?.[1] || pkgVersion;
+  const androidVersion =
+    compareSemverNumbers(pkgVersion, rawAndroidVer) > 0 ? pkgVersion : rawAndroidVer;
+  const rawAndroidCode = androidCodeMatch?.[1] ? Number(androidCodeMatch[1]) : fallbackBuildCode;
+  const androidCode = Math.max(
+    rawAndroidCode,
+    typeof vJson?.buildCode === "number" ? vJson.buildCode : 0,
+    fallbackBuildCode
+  );
 
   const pbxSrc = readSafe(pbxprojPath);
   const iosVerMatch = pbxSrc.match(/MARKETING_VERSION\s*=\s*([^;\s]+)\s*;/);
   const iosCodeMatch = pbxSrc.match(/CURRENT_PROJECT_VERSION\s*=\s*(\d+)\s*;/);
-  const iosVersion = iosVerMatch?.[1] || pkgVersion;
-  const iosBuildNumber = iosCodeMatch?.[1] ? Number(iosCodeMatch[1]) : 30205;
+  const rawIosVer = iosVerMatch?.[1] || pkgVersion;
+  const iosVersion =
+    compareSemverNumbers(pkgVersion, rawIosVer) > 0 ? pkgVersion : rawIosVer;
+  const rawIosCode = iosCodeMatch?.[1] ? Number(iosCodeMatch[1]) : fallbackBuildCode;
+  const iosBuildNumber = Math.max(
+    rawIosCode,
+    typeof vJson?.buildCode === "number" ? vJson.buildCode : 0,
+    fallbackBuildCode
+  );
 
   const swSrc = readSafe(swPath);
   const swMatch = swSrc.match(/const\s+CACHE_NAME\s*=\s*"andrew-app-v(\d+)-offline"/);
-  const swCacheVersion = swMatch?.[1] ? Number(swMatch[1]) : 40;
+  const swCacheVersion = swMatch?.[1]
+    ? Number(swMatch[1])
+    : typeof vJson?.swCacheVersion === "number"
+      ? vJson.swCacheVersion
+      : 1;
 
-  let updatedAt = new Date().toISOString();
-  try {
-    const vJson = JSON.parse(readSafe(versionJsonPath) || "{}");
-    if (typeof vJson.updatedAt === "string") {
-      updatedAt = vJson.updatedAt;
-    }
-  } catch {}
+  const updatedAt =
+    typeof vJson?.updatedAt === "string" ? vJson.updatedAt : new Date().toISOString();
 
   return {
     version: pkgVersion,
@@ -169,18 +209,23 @@ export function applyMultiPlatformVersion(
   const updatedFiles: string[] = [];
 
   // 1. package.json (Web + Node + Electron Windows Builder)
+  // Write in-place only after structured JSON parse and scripts.build verification to prevent inode replacement or truncation.
   const pkgPath = path.join(cwd, "package.json");
   if (fs.existsSync(pkgPath)) {
     const raw = fs.readFileSync(pkgPath, "utf8");
-    const updated = raw.replace(
-      /("version"\s*:\s*)"[^"]+"/,
-      `$1"${normalizedVersion}"`
-    );
-    if (updated !== raw) {
-      JSON.parse(updated);
-      const tmpPkgPath = `${pkgPath}.tmp-${process.pid}-${Date.now()}`;
-      fs.writeFileSync(tmpPkgPath, updated, "utf8");
-      fs.renameSync(tmpPkgPath, pkgPath);
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.scripts &&
+      typeof parsed.scripts.build === "string" &&
+      parsed.scripts.build.trim().length > 0 &&
+      parsed.version !== normalizedVersion
+    ) {
+      parsed.version = normalizedVersion;
+      const serialized = JSON.stringify(parsed, null, 2) + "\n";
+      JSON.parse(serialized);
+      fs.writeFileSync(pkgPath, serialized, "utf8");
       updatedFiles.push("package.json");
     }
   }
@@ -347,4 +392,83 @@ export function bumpAllPlatformVersions(
     previousVersion: formatSemver(highest),
     cwd,
   });
+}
+
+export function syncMultiPlatformVersionIfNewer(
+  targetVersion: string,
+  options: { cwd?: string; bumpSwCache?: boolean; updateSourceFiles?: boolean } = {}
+): { synced: boolean; snapshot: MultiPlatformVersionSnapshot } {
+  const cwd = options.cwd || process.cwd();
+  const cleanTarget = extractSemverFromTag(targetVersion);
+  const current = getMultiPlatformVersions(cwd);
+  if (!cleanTarget || !/^\d+\.\d+\.\d+$/.test(cleanTarget)) {
+    return { synced: false, snapshot: current };
+  }
+  if (compareSemverNumbers(cleanTarget, current.version) <= 0) {
+    return { synced: false, snapshot: current };
+  }
+
+  // Passive checks update only public/version.json so package.json is never mutated behind the bundler/deployer's back.
+  if (!options.updateSourceFiles) {
+    const parts = parseSemver(cleanTarget);
+    const normalizedVersion = formatSemver(parts);
+    const nextBuildCode = computeBuildCodeFromSemver(
+      parts,
+      Math.max(current.platforms.androidCode, current.platforms.iosBuildNumber) + 1
+    );
+    const nextSwVersion = options.bumpSwCache
+      ? current.swCacheVersion + 1
+      : current.swCacheVersion;
+    const updatedAt = new Date().toISOString();
+    const versionJsonPath = path.join(cwd, "public", "version.json");
+    try {
+      fs.writeFileSync(
+        versionJsonPath,
+        JSON.stringify(
+          {
+            version: normalizedVersion,
+            buildCode: nextBuildCode,
+            swCacheVersion: nextSwVersion,
+            updatedAt,
+            platforms: {
+              web: normalizedVersion,
+              electron: normalizedVersion,
+              android: `${normalizedVersion} (${nextBuildCode})`,
+              ios: `${normalizedVersion} (${nextBuildCode})`,
+            },
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+    } catch {}
+    return {
+      synced: true,
+      snapshot: {
+        version: normalizedVersion,
+        previousVersion: current.version,
+        buildCode: nextBuildCode,
+        swCacheVersion: nextSwVersion,
+        updatedAt,
+        platforms: {
+          web: normalizedVersion,
+          electron: normalizedVersion,
+          androidVersion: normalizedVersion,
+          androidCode: nextBuildCode,
+          iosVersion: normalizedVersion,
+          iosBuildNumber: nextBuildCode,
+          swCacheVersion: nextSwVersion,
+        },
+        updatedFiles: ["public/version.json"],
+      },
+    };
+  }
+
+  const snapshot = applyMultiPlatformVersion(cleanTarget, {
+    bumpSwCache: options.bumpSwCache ?? false,
+    previousVersion: current.version,
+    cwd,
+  });
+  return { synced: true, snapshot };
 }

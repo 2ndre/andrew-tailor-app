@@ -159,7 +159,23 @@ interface BackgroundNotificationsPlugin {
   setCustomAppLogo?(options: {
     logoBase64: string;
     appName?: string;
+    logoBgColor?: string;
+    splashBgColor?: string;
+    logoMaskColor?: string;
   }): Promise<{ updated: boolean; cleared?: boolean }>;
+  setMainLauncherIcon?(options: {
+    logoBgColor?: string;
+    splashBgColor?: string;
+    logoMaskColor?: string;
+  }): Promise<{
+    supported: boolean;
+    updated: boolean;
+    alias?: string;
+    currentAlias?: string;
+    changed?: boolean;
+    scheduledOnExit?: boolean;
+    error?: string;
+  }>;
   checkShortcutPinPermission?(): Promise<{ supported: boolean }>;
   openAppNotificationSettings?(): Promise<{ opened: boolean }>;
   checkRuntimeHardwarePermissions?(): Promise<{
@@ -428,6 +444,12 @@ export interface IosNativeBridgePlugin {
     success: boolean;
     method?: string;
     error?: string;
+  }>;
+  setBrandingColors?(options: {
+    splashBgColor?: string;
+  }): Promise<{
+    updated: boolean;
+    splashBgColor?: string;
   }>;
 }
 

@@ -44,8 +44,11 @@ import {
   syncAndroidKeystoreToGithub,
 } from "./server/androidKeystore.ts";
 import {
+  applyMultiPlatformVersion,
   bumpAllPlatformVersions,
+  compareSemverNumbers,
   getMultiPlatformVersions,
+  syncMultiPlatformVersionIfNewer,
   type VersionBumpKind,
 } from "./server/versionManager.ts";
 
@@ -360,10 +363,39 @@ async function startServer() {
       const rawType = String(req.body?.bumpType || "patch");
       const bumpType: VersionBumpKind =
         rawType === "major" || rawType === "minor" ? rawType : "patch";
-      const snapshot = bumpAllPlatformVersions({ bumpType });
+      const rawMinBase =
+        typeof req.body?.minBaseVersion === "string" ? req.body.minBaseVersion.trim() : "";
+      const minBaseVersion = /^\d+\.\d+\.\d+$/.test(rawMinBase) ? rawMinBase : undefined;
+      const snapshot = bumpAllPlatformVersions({ bumpType, minBaseVersion });
       res.json({ ok: true, ...snapshot });
     } catch (err: any) {
       res.status(500).json({ ok: false, message: err?.message || "تعذر ترقية رقم الإصدار." });
+    }
+  });
+
+  app.post("/api/version/sync", (req, res) => {
+    try {
+      const rawTarget =
+        typeof req.body?.targetVersion === "string" ? req.body.targetVersion.trim() : "";
+      if (!/^\d+\.\d+\.\d+$/.test(rawTarget)) {
+        return res.status(400).json({ ok: false, message: "صيغة رقم الإصدار غير صالحة." });
+      }
+      const manifestOnly = req.body?.manifestOnly === true;
+      const current = getMultiPlatformVersions();
+      if (compareSemverNumbers(rawTarget, current.version) <= 0) {
+        return res.json({ ok: true, alreadySynced: true, ...current });
+      }
+      if (manifestOnly) {
+        const result = syncMultiPlatformVersionIfNewer(rawTarget, { updateSourceFiles: false });
+        return res.json({ ok: true, ...result.snapshot });
+      }
+      const snapshot = applyMultiPlatformVersion(rawTarget, {
+        bumpSwCache: false,
+        previousVersion: current.version,
+      });
+      res.json({ ok: true, ...snapshot });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, message: err?.message || "تعذر مزامنة رقم الإصدار." });
     }
   });
 

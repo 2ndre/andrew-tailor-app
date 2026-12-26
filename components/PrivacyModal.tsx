@@ -13,14 +13,30 @@ import {
 import { useAppStore } from "../store/useAppStore";
 import { playCancel } from "../services/audioService";
 import { useBackButton } from "../hooks/useBackButton";
-import { getEffectiveAppVersion } from "../services/otaUpdateService";
+import {
+  fetchMultiPlatformVersions,
+  getEffectiveAppVersion,
+  subscribeToAppVersionChange,
+} from "../services/otaUpdateService";
 
 const PrivacyModal: React.FC = () => {
   const isOpen = useAppStore((state) => state.privacyOpen);
   const setOpen = useAppStore((state) => state.setPrivacyOpen);
   const appSettings = useAppStore((state) => state.settings);
   const appName = appSettings.appName?.trim() || "أندرو";
-  const currentVersion = getEffectiveAppVersion();
+  const [currentVersion, setCurrentVersion] = React.useState(() => getEffectiveAppVersion());
+
+  useEffect(() => {
+    return subscribeToAppVersionChange((ver) => setCurrentVersion(ver));
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCurrentVersion(getEffectiveAppVersion());
+    void fetchMultiPlatformVersions().then(() => {
+      setCurrentVersion(getEffectiveAppVersion());
+    });
+  }, [isOpen]);
 
   const handleClose = () => {
     playCancel();

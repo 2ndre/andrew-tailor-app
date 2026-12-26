@@ -2479,33 +2479,83 @@ ipcMain.handle("google-auth", async (_event, config = {}) => {
 });
 
 const refreshExistingDesktopShortcuts = (appName, iconPath) => {
-  if (process.platform !== "win32") return;
+  if (process.platform !== "win32") return 0;
+  let updatedCount = 0;
   try {
-    const desktopDir = app.getPath("desktop");
-    const candidates = Array.from(
-      new Set([
-        `${appName || "أندرو"}.lnk`,
-        "أندرو.lnk",
-        "أندرو للخياطة.lnk",
-      ])
-    );
+    const cleanName = String(appName || "").trim() || "أندرو";
+    const expectedExe = path.resolve(process.execPath).toLowerCase();
     const args = app.isPackaged ? "" : getDevAppArg();
-    for (const fileName of candidates) {
-      const safeName = fileName.replace(/[<>:"/\\|?*]/g, "_");
-      const shortcutPath = path.join(desktopDir, safeName);
-      if (fs.existsSync(shortcutPath)) {
-        shell.writeShortcutLink(shortcutPath, "update", {
-          target: process.execPath,
-          args,
-          icon: iconPath,
-          iconIndex: 0,
-          description: appName || "أندرو",
-        });
+    const knownNames = new Set(
+      [`${cleanName}.lnk`, "أندرو.lnk", "أندرو للخياطة.lnk"].map((n) =>
+        n.replace(/[<>:"/\\|?*]/g, "_").toLowerCase()
+      )
+    );
+
+    const scanDirs = [];
+    try {
+      scanDirs.push(app.getPath("desktop"));
+    } catch {}
+    try {
+      const appData = app.getPath("appData");
+      if (appData) {
+        scanDirs.push(path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs"));
+      }
+    } catch {}
+
+    const seenPaths = new Set();
+    for (const dir of scanDirs) {
+      if (!dir || !fs.existsSync(dir)) continue;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".lnk")) continue;
+        const shortcutPath = path.join(dir, entry.name);
+        if (seenPaths.has(shortcutPath.toLowerCase())) continue;
+        seenPaths.add(shortcutPath.toLowerCase());
+
+        let shouldUpdate = false;
+        let existingDesc = cleanName;
+        try {
+          const info = shell.readShortcutLink(shortcutPath);
+          const linkTarget = info?.target ? path.resolve(info.target).toLowerCase() : "";
+          const linkArgs = String(info?.args || "");
+          // Never overwrite quick-action shortcuts (--shortcut=...) with the main app icon
+          if (linkArgs.includes("--shortcut=")) continue;
+          if (linkTarget && linkTarget === expectedExe) {
+            shouldUpdate = true;
+            if (info?.description) existingDesc = info.description;
+          } else if (knownNames.has(entry.name.toLowerCase()) && dir === app.getPath("desktop")) {
+            shouldUpdate = true;
+          }
+        } catch {
+          if (knownNames.has(entry.name.toLowerCase())) {
+            shouldUpdate = true;
+          }
+        }
+
+        if (shouldUpdate) {
+          try {
+            const ok = shell.writeShortcutLink(shortcutPath, "update", {
+              target: process.execPath,
+              args,
+              icon: iconPath,
+              iconIndex: 0,
+              description: existingDesc || cleanName,
+              appUserModelId: "com.andrew.tailorapp",
+            });
+            if (ok) updatedCount += 1;
+          } catch {}
+        }
       }
     }
   } catch (err) {
     console.warn("Desktop shortcut refresh notice:", err);
   }
+  return updatedCount;
 };
 
 const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = {}) => {
@@ -2544,13 +2594,13 @@ const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = 
       tray.setToolTip(cleanName);
     }
     setupWindowsJumpList();
-    refreshExistingDesktopShortcuts(cleanName, defaultIconPath);
-    return true;
+    const updatedShortcuts = refreshExistingDesktopShortcuts(cleanName, defaultIconPath);
+    return { success: true, updatedShortcuts };
   }
 
-  if (!iconBase64.startsWith("data:image/")) return false;
+  if (!iconBase64.startsWith("data:image/")) return { success: false, updatedShortcuts: 0 };
   const img = nativeImage.createFromDataURL(iconBase64);
-  if (img.isEmpty()) return false;
+  if (img.isEmpty()) return { success: false, updatedShortcuts: 0 };
 
   const resized = img.resize({ width: 256, height: 256, quality: "best" });
   const pngBuf = resized.toPNG();
@@ -2571,8 +2621,8 @@ const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = 
     tray.setToolTip(cleanName);
   }
   setupWindowsJumpList();
-  refreshExistingDesktopShortcuts(cleanName, persistentIcon);
-  return true;
+  const updatedShortcuts = refreshExistingDesktopShortcuts(cleanName, persistentIcon);
+  return { success: true, updatedShortcuts };
 };
 
 // 3b. Dynamic App Icon & Tray Icon Handler (Windows / Desktop)
@@ -2581,7 +2631,7 @@ ipcMain.handle("set-app-icon", async (_event, payload = {}) => {
     return await applyCustomElectronLogo(payload || {});
   } catch (err) {
     console.error("Failed to update Electron app icon:", err);
-    return false;
+    return { success: false, updatedShortcuts: 0, error: err?.message || "Icon error" };
   }
 });
 

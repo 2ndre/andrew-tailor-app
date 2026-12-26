@@ -48,6 +48,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BackgroundNotificationPlugin.class);
         super.onCreate(savedInstanceState);
 
+        // Apply persisted splash background color to native window & system bars immediately
+        BackgroundNotificationPlugin.applySavedBrandWindowColors(this);
+
         // Register JavaScript Interface for native printing when WebView bridge is available
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
@@ -83,6 +86,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onStop() {
+        BackgroundNotificationPlugin.applyPendingLauncherAliasIfNeeded(getApplicationContext());
         if (isFinishing()) {
             CloudSyncForegroundService.handoffJsSyncToNative(getApplicationContext());
         }

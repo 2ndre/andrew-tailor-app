@@ -38,7 +38,178 @@ const FACTORY_BUILT_AT_MS = (() => {
 const LS_INSTALLED_OTA_KEY = "andrew_ota_installed_v1";
 const LS_PUBLISHED_OTA_KEY = "andrew_ota_last_published_v1";
 const LS_ACKNOWLEDGED_UPDATE_KEY = "andrew_ota_acknowledged_v1";
+const LS_LIVE_VERSION_KEY = "andrew_live_app_version_v1";
+const LS_AUTO_CHECK_LAST_AT_KEY = "andrew_ota_last_auto_check_at_v1";
+const LS_PENDING_RESTART_KEY = "andrew_ota_pending_restart_v1";
+const LS_AUTO_NATIVE_UPGRADE_ATTEMPTED_KEY = "andrew_auto_native_upgrade_attempted_v1";
+const LS_PENDING_NATIVE_AUTO_UPGRADE_KEY = "andrew_pending_native_auto_upgrade_v1";
 const OTA_WEB_CACHE_NAME = "andrew-ota-live-v1";
+export const APP_VERSION_CHANGED_EVENT = "andrew-app-version-changed";
+export const AUTO_UPDATE_STATE_EVENT = "andrew-auto-update-state";
+
+export interface AutoUpdateRuntimeState {
+  checking: boolean;
+  installing: boolean;
+  progressPct: number;
+  progressText: string;
+  lastCheckAt: string | null;
+  lastError: string | null;
+  preparedVersion: string | null;
+  preparedBuildId: string | null;
+  lastResult: GithubOtaCheckResult | null;
+}
+
+let cachedAutoUpdateState: AutoUpdateRuntimeState = (() => {
+  let lastCheckAt: string | null = null;
+  let preparedVersion: string | null = null;
+  let preparedBuildId: string | null = null;
+  try {
+    const rawTs = localStorage.getItem(LS_AUTO_CHECK_LAST_AT_KEY);
+    if (rawTs) {
+      const n = Number(rawTs);
+      if (!Number.isNaN(n) && n > 0) lastCheckAt = new Date(n).toISOString();
+    }
+    const rawPending = localStorage.getItem(LS_PENDING_RESTART_KEY);
+    if (rawPending) {
+      const parsed = JSON.parse(rawPending);
+      if (parsed?.appVersion && parsed?.buildId) {
+        preparedVersion = String(parsed.appVersion);
+        preparedBuildId = String(parsed.buildId);
+      }
+    }
+  } catch {}
+  return {
+    checking: false,
+    installing: false,
+    progressPct: 0,
+    progressText: "",
+    lastCheckAt,
+    lastError: null,
+    preparedVersion,
+    preparedBuildId,
+    lastResult: null,
+  };
+})();
+
+export function getLastAutoUpdateCheckAtMs(): number {
+  try {
+    const raw = localStorage.getItem(LS_AUTO_CHECK_LAST_AT_KEY);
+    const n = raw ? Number(raw) : 0;
+    return !Number.isNaN(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLastAutoUpdateCheckAtMs(ts: number): void {
+  try {
+    if (ts > 0) localStorage.setItem(LS_AUTO_CHECK_LAST_AT_KEY, String(ts));
+    else localStorage.removeItem(LS_AUTO_CHECK_LAST_AT_KEY);
+  } catch {}
+}
+
+export function clearPendingRestartOta(): void {
+  try {
+    localStorage.removeItem(LS_PENDING_RESTART_KEY);
+  } catch {}
+  emitAutoUpdateState({ preparedVersion: null, preparedBuildId: null });
+}
+
+export function getAutoNativeUpgradeAttemptedKey(): string {
+  try {
+    return localStorage.getItem(LS_AUTO_NATIVE_UPGRADE_ATTEMPTED_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAutoNativeUpgradeAttemptedKey(key: string): void {
+  try {
+    if (key) localStorage.setItem(LS_AUTO_NATIVE_UPGRADE_ATTEMPTED_KEY, key);
+    else localStorage.removeItem(LS_AUTO_NATIVE_UPGRADE_ATTEMPTED_KEY);
+  } catch {}
+}
+
+export function clearAutoNativeUpgradeAttemptedKey(): void {
+  try {
+    localStorage.removeItem(LS_AUTO_NATIVE_UPGRADE_ATTEMPTED_KEY);
+  } catch {}
+}
+
+export function getPendingNativeAutoUpgradeKey(): string {
+  try {
+    return localStorage.getItem(LS_PENDING_NATIVE_AUTO_UPGRADE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setPendingNativeAutoUpgradeKey(key: string): void {
+  try {
+    if (key) localStorage.setItem(LS_PENDING_NATIVE_AUTO_UPGRADE_KEY, key);
+    else localStorage.removeItem(LS_PENDING_NATIVE_AUTO_UPGRADE_KEY);
+  } catch {}
+}
+
+export function clearPendingNativeAutoUpgradeKey(): void {
+  try {
+    localStorage.removeItem(LS_PENDING_NATIVE_AUTO_UPGRADE_KEY);
+  } catch {}
+}
+
+export function getAutoUpdateState(): AutoUpdateRuntimeState {
+  return cachedAutoUpdateState;
+}
+
+export function emitAutoUpdateState(patch: Partial<AutoUpdateRuntimeState>): AutoUpdateRuntimeState {
+  if (patch.preparedVersion && patch.preparedBuildId) {
+    try {
+      localStorage.setItem(
+        LS_PENDING_RESTART_KEY,
+        JSON.stringify({ appVersion: patch.preparedVersion, buildId: patch.preparedBuildId })
+      );
+    } catch {}
+  } else if (patch.preparedVersion === null && patch.preparedBuildId === null) {
+    try {
+      localStorage.removeItem(LS_PENDING_RESTART_KEY);
+    } catch {}
+  }
+  if (patch.lastCheckAt) {
+    const ms = Date.parse(patch.lastCheckAt);
+    if (!Number.isNaN(ms) && ms > 0) setLastAutoUpdateCheckAtMs(ms);
+  }
+  cachedAutoUpdateState = { ...cachedAutoUpdateState, ...patch };
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent(AUTO_UPDATE_STATE_EVENT, { detail: cachedAutoUpdateState })
+    );
+  }
+  return cachedAutoUpdateState;
+}
+
+export function subscribeAutoUpdateState(
+  listener: (state: AutoUpdateRuntimeState) => void
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => {
+    try {
+      listener(cachedAutoUpdateState);
+    } catch {}
+  };
+  window.addEventListener(AUTO_UPDATE_STATE_EVENT, handler);
+  return () => window.removeEventListener(AUTO_UPDATE_STATE_EVENT, handler);
+}
+
+export function extractSemverFromTag(raw?: string | null): string {
+  const str = String(raw || "").trim();
+  if (!str) return "";
+  const direct = str.match(/^v?(\d+\.\d+\.\d+)(?:$|[+-])/i);
+  if (direct?.[1]) return direct[1];
+  const embedded = str.match(/(?:^|[-_/v])(\d+\.\d+\.\d+)(?:$|[-_+/])/i);
+  if (embedded?.[1]) return embedded[1];
+  const any = str.match(/(\d+\.\d+\.\d+)/);
+  return any?.[1] || "";
+}
 
 export type VersionBumpKind = "patch" | "minor" | "major";
 
@@ -1187,15 +1358,86 @@ export function getStoredInstalledOta(): InstalledOtaRecord | null {
   }
 }
 
+interface StoredLiveVersionRecord {
+  version: string;
+  buildCode?: number;
+  swCacheVersion?: number;
+  updatedAt: string;
+}
+
+export function getStoredLiveAppVersion(): StoredLiveVersionRecord | null {
+  try {
+    const raw = localStorage.getItem(LS_LIVE_VERSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const ver = typeof parsed?.version === "string" ? extractSemverFromTag(parsed.version) : "";
+    if (!ver) return null;
+    return {
+      version: ver,
+      buildCode: typeof parsed.buildCode === "number" ? parsed.buildCode : undefined,
+      swCacheVersion: typeof parsed.swCacheVersion === "number" ? parsed.swCacheVersion : undefined,
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function recordLiveAppVersion(
+  rawVersion?: string | null,
+  meta?: { buildCode?: number; swCacheVersion?: number; allowDowngrade?: boolean }
+): string {
+  const clean = extractSemverFromTag(rawVersion);
+  if (!clean) return getEffectiveAppVersion();
+  try {
+    const prev = getStoredLiveAppVersion();
+    const shouldWrite =
+      !prev ||
+      Boolean(meta?.allowDowngrade) ||
+      compareSemver(clean, prev.version) > 0 ||
+      (meta?.buildCode && meta.buildCode !== prev.buildCode) ||
+      (meta?.swCacheVersion && meta.swCacheVersion !== prev.swCacheVersion);
+    if (shouldWrite) {
+      const next: StoredLiveVersionRecord = {
+        version: clean,
+        buildCode: meta?.buildCode ?? prev?.buildCode,
+        swCacheVersion: meta?.swCacheVersion ?? prev?.swCacheVersion,
+        updatedAt: new Date().toISOString(),
+      };
+      localStorage.setItem(LS_LIVE_VERSION_KEY, JSON.stringify(next));
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(APP_VERSION_CHANGED_EVENT, { detail: next }));
+      }
+    }
+  } catch {}
+  return getEffectiveAppVersion();
+}
+
+export function subscribeToAppVersionChange(listener: (version: string) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => {
+    try {
+      listener(getEffectiveAppVersion());
+    } catch {}
+  };
+  window.addEventListener(APP_VERSION_CHANGED_EVENT, handler);
+  return () => window.removeEventListener(APP_VERSION_CHANGED_EVENT, handler);
+}
+
 export function getEffectiveAppVersion(): string {
   const factoryVer = getEffectiveFactoryVersion();
   const installed = getStoredInstalledOta();
+  const live = getStoredLiveAppVersion();
+  let best = factoryVer;
   if (installed && !isFactoryStrictlyNewerThanOta(installed) && installed.appVersion) {
-    return compareSemver(installed.appVersion, factoryVer) >= 0
-      ? installed.appVersion
-      : factoryVer;
+    if (compareSemver(installed.appVersion, best) > 0) {
+      best = installed.appVersion;
+    }
   }
-  return factoryVer;
+  if (live?.version && compareSemver(live.version, best) > 0) {
+    best = live.version;
+  }
+  return best;
 }
 
 export async function reconcileStaleOtaRecord(): Promise<InstalledOtaRecord | null> {
@@ -2235,6 +2477,7 @@ export async function deleteRemoteOtaUpdate(): Promise<boolean> {
 }
 
 export async function reloadAppIntoNewVersion(): Promise<void> {
+  clearPendingRestartOta();
   emitAppUpdateProgress({
     active: true,
     mode: "install",
@@ -2263,26 +2506,96 @@ export async function reloadAppIntoNewVersion(): Promise<void> {
 export async function fetchMultiPlatformVersions(): Promise<MultiPlatformVersionSnapshot | null> {
   try {
     const res = await fetchApiWithFallback("/api/version/status", { cache: "no-store" });
+    if (res.ok) {
+      const snap = (await res.json()) as MultiPlatformVersionSnapshot;
+      if (snap?.version) {
+        recordLiveAppVersion(snap.version, {
+          buildCode: snap.buildCode,
+          swCacheVersion: snap.swCacheVersion,
+        });
+        return snap;
+      }
+    }
+  } catch {}
+  try {
+    const res = await fetch(`./version.json?ts=${Date.now()}`, { cache: "no-store" });
     if (!res.ok) return null;
-    return (await res.json()) as MultiPlatformVersionSnapshot;
+    const raw = await res.json();
+    const ver = extractSemverFromTag(raw?.version);
+    if (!ver) return null;
+    const parts = ver.split(".").map(Number);
+    const derivedCode = (parts[0] || 0) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
+    const buildCode = typeof raw?.buildCode === "number" ? raw.buildCode : derivedCode;
+    const swCacheVersion = typeof raw?.swCacheVersion === "number" ? raw.swCacheVersion : 0;
+    const snap: MultiPlatformVersionSnapshot = {
+      version: ver,
+      buildCode,
+      swCacheVersion,
+      updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
+      platforms: {
+        web: extractSemverFromTag(raw?.platforms?.web) || ver,
+        electron: extractSemverFromTag(raw?.platforms?.electron) || ver,
+        androidVersion: extractSemverFromTag(raw?.platforms?.android) || ver,
+        androidCode: buildCode,
+        iosVersion: extractSemverFromTag(raw?.platforms?.ios) || ver,
+        iosBuildNumber: buildCode,
+        swCacheVersion,
+      },
+      updatedFiles: [],
+    };
+    recordLiveAppVersion(snap.version, { buildCode, swCacheVersion });
+    return snap;
   } catch {
     return null;
   }
 }
 
 export async function bumpAllPlatformVersionsApi(
-  bumpType: VersionBumpKind = "patch"
+  bumpType: VersionBumpKind = "patch",
+  minBaseVersion?: string
 ): Promise<MultiPlatformVersionSnapshot> {
   const res = await fetchApiWithFallback("/api/version/bump", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ bumpType }),
+    body: JSON.stringify({
+      bumpType,
+      ...(minBaseVersion ? { minBaseVersion } : {}),
+    }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.ok) {
     throw new Error(data?.message || "تعذر ترقية الإصدارات عبر السيرفر.");
   }
-  return data as MultiPlatformVersionSnapshot;
+  const snap = data as MultiPlatformVersionSnapshot;
+  recordLiveAppVersion(snap.version, {
+    buildCode: snap.buildCode,
+    swCacheVersion: snap.swCacheVersion,
+  });
+  return snap;
+}
+
+export async function syncAllPlatformVersionsApi(
+  targetVersion: string,
+  options?: { manifestOnly?: boolean }
+): Promise<MultiPlatformVersionSnapshot> {
+  const res = await fetchApiWithFallback("/api/version/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      targetVersion,
+      ...(options?.manifestOnly ? { manifestOnly: true } : {}),
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || "تعذر مزامنة رقم الإصدار عبر السيرفر.");
+  }
+  const snap = data as MultiPlatformVersionSnapshot;
+  recordLiveAppVersion(snap.version, {
+    buildCode: snap.buildCode,
+    swCacheVersion: snap.swCacheVersion,
+  });
+  return snap;
 }
 
 export async function fetchBuildEnvironment(): Promise<BuildEnvironmentInfo | null> {
@@ -4148,7 +4461,11 @@ export async function checkGithubForAppUpdate(options?: {
 }): Promise<GithubOtaCheckResult> {
   const nativeInfo = await getNativeSystemAppInfo(true);
   const installedOta = await reconcileStaleOtaRecord();
-  const effectiveCurrentVer = installedOta?.appVersion || getEffectiveFactoryVersion();
+  const factoryVer = getEffectiveFactoryVersion();
+  const effectiveCurrentVer =
+    installedOta?.appVersion && compareSemver(installedOta.appVersion, factoryVer) > 0
+      ? installedOta.appVersion
+      : factoryVer;
   const cleanToken = (options?.token || "").trim();
   const cleanSlug = (options?.repoSlug || "").trim();
 
@@ -4395,7 +4712,7 @@ export async function checkGithubForAppUpdate(options?: {
       remotePubMs > 0 &&
       currentBuildMs > 0 &&
       remotePubMs > currentBuildMs + 300_000;
-    if (semverDiff < 0 && !isStrictlyNewerTimestamp) {
+    if (semverDiff < 0) {
       isAlreadyInstalled = true;
     } else if (
       remoteAssetPkgId &&
@@ -4424,6 +4741,11 @@ export async function checkGithubForAppUpdate(options?: {
       isAlreadyInstalled = true;
     } else if (
       semverDiff === 0 &&
+      !isStrictlyNewerTimestamp
+    ) {
+      isAlreadyInstalled = true;
+    } else if (
+      semverDiff === 0 &&
       !installedOta &&
       FACTORY_BUILT_AT_MS > 0 &&
       !Number.isNaN(remotePubMs) &&
@@ -4443,8 +4765,7 @@ export async function checkGithubForAppUpdate(options?: {
         : currentRuntimePlatform === "ios"
           ? (payload.ipaAsset || null)
           : null;
-  const extractSemver = (raw?: string | null): string =>
-    String(raw || "").replace(/^v/i, "").match(/\d+\.\d+\.\d+/)?.[0] || "";
+  const extractSemver = extractSemverFromTag;
   const nativeUpgradeVersion =
     extractSemver(nativeInstallerAsset?.tagName) ||
     extractSemver(nativeInstallerAsset?.name) ||
@@ -4469,6 +4790,8 @@ export async function checkGithubForAppUpdate(options?: {
       : reason === "no_remote_package"
         ? payload.message || "لا توجد حزمة تحديث سحابية جاهزة على GitHub بعد."
         : `تطبيقك محدّث بالكامل بأحدث إصدار منشور على GitHub (${payload.tagName || `v${remoteVer}`}).`;
+
+  emitOtaAvailabilityChange(hasUpdate);
 
   return {
     ...payload,

@@ -359,7 +359,7 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 ألوان الشعار والأيقونة والشاشة الافتتاحية (الهاتف والكمبيوتر)
               </h4>
               <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
-                تنعكس فوراً على الشعار المثبت على شاشة الهاتف والكمبيوتر، الإشعارات الخارجية، وشاشة الافتتاحية عند التشغيل
+                تُطبَّق مباشرة على الأيقونة الرئيسية للتطبيق، الشاشة الافتتاحية، الويدجت، والإشعارات الخارجية دون إنشاء اختصارات مكررة
               </p>
             </div>
             <button
@@ -606,7 +606,7 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
               className="px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 transition active:scale-95"
             >
               <Smartphone size={14} />
-              تطبيق الشعار والألوان على شاشة الهاتف / الكمبيوتر
+              تطبيق الشعار والألوان على الأيقونة الرئيسية
             </button>
 
             {onOpenPermissions && (

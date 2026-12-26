@@ -18,9 +18,11 @@ class AndrewBridgeViewController: CAPBridgeViewController {
             wv.allowsBackForwardNavigationGestures = false
             wv.scrollView.contentInsetAdjustmentBehavior = .never
             wv.isOpaque = false
-            let darkBg = UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1.0)
-            wv.backgroundColor = darkBg
-            wv.scrollView.backgroundColor = darkBg
+            let savedHex = UserDefaults.standard.string(forKey: IosNativeBridgePlugin.splashBgDefaultsKey) ?? "#0f172a"
+            let bgColor = IosNativeBridgePlugin.colorFromHex(savedHex) ?? UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1.0)
+            wv.backgroundColor = bgColor
+            wv.scrollView.backgroundColor = bgColor
+            self.view.backgroundColor = bgColor
         }
     }
 }
@@ -38,10 +40,47 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "requestRuntimePermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getPhoneContacts", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBadgeCount", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "shareImageToWhatsApp", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "shareImageToWhatsApp", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setBrandingColors", returnType: CAPPluginReturnPromise)
     ]
 
     static let pendingShortcutDefaultsKey = "andrew_ios_pending_shortcut_v1"
+    static let splashBgDefaultsKey = "andrew_ios_splash_bg_color_v1"
+
+    static func colorFromHex(_ hex: String) -> UIColor? {
+        var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("#") {
+            clean.removeFirst()
+        }
+        guard clean.count == 6, let rgb = UInt64(clean, radix: 16) else {
+            return nil
+        }
+        let r = CGFloat((rgb & 0xFF0000) >> 16) / 255.0
+        let g = CGFloat((rgb & 0x00FF00) >> 8) / 255.0
+        let b = CGFloat(rgb & 0x0000FF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    @objc func setBrandingColors(_ call: CAPPluginCall) {
+        let splashHex = (call.getString("splashBgColor") ?? "#0f172a").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let color = IosNativeBridgePlugin.colorFromHex(splashHex) {
+            UserDefaults.standard.set(splashHex, forKey: IosNativeBridgePlugin.splashBgDefaultsKey)
+            UserDefaults.standard.synchronize()
+            DispatchQueue.main.async {
+                if let vc = self.bridge?.viewController {
+                    vc.view.backgroundColor = color
+                    vc.view.window?.backgroundColor = color
+                }
+                if let wv = self.bridge?.webView {
+                    wv.backgroundColor = color
+                    wv.scrollView.backgroundColor = color
+                }
+                call.resolve(["updated": true, "splashBgColor": splashHex])
+            }
+        } else {
+            call.resolve(["updated": false])
+        }
+    }
 
     @objc func printHTML(_ call: CAPPluginCall) {
         let htmlContent = call.getString("html") ?? ""
@@ -151,7 +190,7 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func updateDynamicShortcuts(_ call: CAPPluginCall) {
-        let items = call.getArray("shortcuts", JSObject.self) ?? []
+        let items = call.getArray("shortcuts")?.compactMap { $0 as? [String: Any] } ?? []
         var shortcutItems: [UIApplicationShortcutItem] = []
 
         for item in items.prefix(4) {
@@ -380,7 +419,7 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-@UIApplicationMain
+@main
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="icon_bg_bg_navy">#0F172A</color>
+    <color name="icon_bg_bg_midnight">#020617</color>
+    <color name="icon_bg_bg_black">#000000</color>
+    <color name="icon_bg_bg_slate">#1E293B</color>
+    <color name="icon_bg_bg_indigo">#1E1B4B</color>
+    <color name="icon_bg_bg_emerald">#062C21</color>
+    <color name="icon_bg_bg_amber">#451A03</color>
+    <color name="icon_bg_bg_stone">#1C1917</color>
+    <color name="icon_bg_bg_cream">#FEF3C7</color>
+    <color name="icon_bg_bg_white">#FFFFFF</color>
+    <color name="icon_bg_mask_silver">#0F172A</color>
+    <color name="icon_bg_mask_rose_gold">#0F172A</color>
+    <color name="icon_bg_mask_emerald">#0F172A</color>
+    <color name="icon_bg_mask_bronze">#0F172A</color>
+    <color name="icon_bg_mask_royal_blue">#0F172A</color>
+    <color name="icon_bg_mask_white">#0F172A</color>
+    <color name="icon_bg_mask_black">#FFFFFF</color>
+</resources>

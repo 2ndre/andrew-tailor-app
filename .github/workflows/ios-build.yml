@@ -39,50 +39,77 @@ jobs:
 
       - name: Prepare & Sync iOS Project (CocoaPods)
         run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcode-select -p || true
           xcodebuild -version || true
+          swift --version || true
           pod --version || true
           if [ ! -d "ios" ]; then
             npx cap add ios
           fi
-          npx cap sync ios || npx cap copy ios
+          npx cap copy ios
           cd ios/App
-          pod install || pod install --repo-update
-
-      - name: Build Unsigned iOS Archive
-        run: |
-          mkdir -p build
-          cd ios/App
-          if [ ! -d "App.xcworkspace" ]; then
-            echo "::error::App.xcworkspace not found after CocoaPods install"
+          if [ ! -f "Podfile" ]; then
+            echo "::error::ios/App/Podfile not found"
             exit 1
           fi
+          pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update)
+          if [ ! -f "App.xcworkspace/contents.xcworkspacedata" ]; then
+            echo "::error::App.xcworkspace/contents.xcworkspacedata not found after CocoaPods install"
+            exit 1
+          fi
+
+      - name: Build Unsigned iOS App Bundle
+        run: |
+          set -euo pipefail
+          rm -rf build/DerivedData build/Payload build/*.ipa
+          mkdir -p build
+          cd ios/App
           xcodebuild \
             -workspace App.xcworkspace \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
-            -archivePath ../../build/Andrew-Tailor.xcarchive \
-            archive \
-            IPHONEOS_DEPLOYMENT_TARGET=13.0 \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ../../build/DerivedData \
+            build \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
             ONLY_ACTIVE_ARCH=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_BITCODE=NO \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES \
+            GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
+            SWIFT_STRICT_CONCURRENCY=minimal \
             DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Package IPA Payload
         run: |
-          APP_VER=$(node -e "console.log(require('./package.json').version || '3.2.5')")
+          set -euo pipefail
+          APP_VER=$(node -e "console.log(require('./package.json').version || '1.0.0')")
           echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
-          APP_BUNDLE=$(find build/Andrew-Tailor.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
+          APP_BUNDLE=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1 || true)
+          if [ -z "$APP_BUNDLE" ]; then
+            APP_BUNDLE=$(find build/DerivedData -name "*.app" -type d | head -n 1 || true)
+          fi
           if [ -z "$APP_BUNDLE" ] || [ ! -d "$APP_BUNDLE" ]; then
-            echo "::error::Built .app bundle not found in xcarchive"
+            echo "::error::Built .app bundle not found in DerivedData"
+            find build/DerivedData -maxdepth 4 2>/dev/null || true
             exit 1
           fi
           rm -rf build/Payload
           mkdir -p build/Payload
           cp -R "$APP_BUNDLE" build/Payload/
           cd build && zip -qry "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa" Payload
+          ls -lh "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa"
 
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4

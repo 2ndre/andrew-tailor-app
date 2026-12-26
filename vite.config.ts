@@ -8,14 +8,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 function readCurrentAppVersion(): string {
-  try {
-    const raw = fs.readFileSync(path.resolve(__dirname, "package.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    if (typeof parsed?.version === "string" && parsed.version.trim()) {
-      return parsed.version.trim();
-    }
-  } catch {}
-  return "3.2.5";
+  for (const rel of ["package.json", "public/version.json"]) {
+    try {
+      const raw = fs.readFileSync(path.resolve(__dirname, rel), "utf8");
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.version === "string" && /^\d+\.\d+\.\d+$/.test(parsed.version.trim())) {
+        return parsed.version.trim();
+      }
+    } catch {}
+  }
+  return "0.0.0";
 }
 
 // https://vitejs.dev/config/

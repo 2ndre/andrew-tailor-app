@@ -13,6 +13,7 @@ import {
   isElectron,
   getIpcRenderer,
   getNativeBackgroundNotificationsPlugin,
+  getNativeIosBridgePlugin,
 } from "./platformService";
 import {
   extractCleanLogoMaskDataUrl,
@@ -387,7 +388,12 @@ export async function syncBrandLogoAcrossPlatforms(options: {
     );
 
     updateElectronAppIcon(pngIconUrl, appName, splashBg);
-    await updateAndroidNativeLogo(pngIconUrl, appName);
+    await updateAndroidNativeLogo(pngIconUrl, appName, {
+      logoBgColor: logoBg,
+      splashBgColor: splashBg,
+      logoMaskColor: maskColor,
+    });
+    await updateIosNativeBranding(splashBg);
     notifyServiceWorkerLogoChanged(hasCustomLogo, updatedAt, appName);
 
     return pngIconUrl;
@@ -415,7 +421,12 @@ function notifyServiceWorkerLogoChanged(
 
 async function updateAndroidNativeLogo(
   pngDataUrl: string | null,
-  appName: string
+  appName: string,
+  brandColors?: {
+    logoBgColor?: string;
+    splashBgColor?: string;
+    logoMaskColor?: string;
+  }
 ): Promise<void> {
   const nativeBg = getNativeBackgroundNotificationsPlugin();
   if (!nativeBg?.setCustomAppLogo) return;
@@ -423,9 +434,23 @@ async function updateAndroidNativeLogo(
     await nativeBg.setCustomAppLogo({
       logoBase64: pngDataUrl || "",
       appName,
+      logoBgColor: brandColors?.logoBgColor,
+      splashBgColor: brandColors?.splashBgColor,
+      logoMaskColor: brandColors?.logoMaskColor,
     });
   } catch (err) {
     console.warn("Android setCustomAppLogo failed:", err);
+  }
+}
+
+async function updateIosNativeBranding(splashBgColor: string): Promise<void> {
+  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== "ios") return;
+  const iosBridge = getNativeIosBridgePlugin();
+  if (!iosBridge?.setBrandingColors) return;
+  try {
+    await iosBridge.setBrandingColors({ splashBgColor });
+  } catch (err) {
+    console.warn("iOS setBrandingColors failed:", err);
   }
 }
 
@@ -611,8 +636,8 @@ function updateElectronAppIcon(
 }
 
 /**
- * Installs, creates, or updates the App Icon on the user's Device Screen
- * (Windows Desktop .lnk shortcut, Android Home Screen Pinned Icon + Widget, or Web/iOS PWA Home Icon).
+ * Updates the MAIN App Icon, Window/Taskbar/Tray, Splash Screen, Widget & Notifications
+ * across all platforms WITHOUT creating any duplicate shortcut icons.
  */
 export async function installOrUpdateScreenAppIcon(options?: {
   logo?: string;
@@ -628,77 +653,83 @@ export async function installOrUpdateScreenAppIcon(options?: {
   message: string;
 }> {
   const name = (options?.appName || "").trim() || DEFAULT_APP_NAME;
-  const shortLabel = name.length > 14 ? name.slice(0, 14) : name;
+  const logoBgColor = (options?.logoBgColor || "").trim() || "transparent";
+  const splashBgColor = (options?.splashBgColor || "").trim() || "#0f172a";
+  const logoMaskColor = (options?.logoMaskColor || "").trim() || "gold";
 
   const syncedPng = await syncBrandLogoAcrossPlatforms({
     logo: options?.logo,
     appName: name,
     appDescription: options?.appDescription,
     theme: options?.theme,
-    logoBgColor: options?.logoBgColor,
-    splashBgColor: options?.splashBgColor,
-    logoMaskColor: options?.logoMaskColor,
+    logoBgColor,
+    splashBgColor,
+    logoMaskColor,
   });
 
-  // 1. Windows Electron Desktop Shortcut (.lnk on Desktop + Taskbar/Tray update)
+  // 1. Windows Electron: update main window, taskbar, tray, jump list, splash bg & EXISTING shortcuts only (never create a new .lnk)
   if (isElectron()) {
     const ipc = getIpcRenderer();
     if (ipc) {
       try {
-        const res = await ipc.invoke("create-desktop-shortcut", {
+        const res = await ipc.invoke("set-app-icon", {
           appName: name,
           iconBase64: syncedPng && syncedPng.startsWith("data:image/") ? syncedPng : null,
-          splashBgColor: (options?.splashBgColor || "").trim() || "#0f172a",
+          splashBgColor,
         });
-        if (res?.success) {
+        const ok = typeof res === "boolean" ? res : Boolean(res?.success);
+        const updatedShortcuts =
+          typeof res === "object" && res !== null ? Number(res.updatedShortcuts || 0) : 0;
+        if (ok) {
           return {
             success: true,
             platform: "windows",
             message:
-              "تم تحديث أيقونة شريط المهام وإنشاء اختصار التطبيق بالشعار والألوان المحددة على سطح المكتب.",
+              updatedShortcuts > 0
+                ? "تم تحديث الأيقونة الرئيسية للتطبيق وشريط المهام وصينية النظام ولون الشاشة الافتتاحية وتحديث الاختصارات الموجودة مسبقاً دون إنشاء اختصار جديد."
+                : "تم تحديث الأيقونة الرئيسية للتطبيق وشريط المهام وصينية النظام ولون خلفية النافذة الافتتاحية بنجاح دون إنشاء اختصار جديد.",
           };
         }
       } catch (err: any) {
         return {
           success: false,
           platform: "windows",
-          message: `تعذر إنشاء اختصار سطح المكتب: ${err?.message || "خطأ غير معروف"}`,
+          message: `تعذر تحديث أيقونة التطبيق الرئيسية: ${err?.message || "خطأ غير معروف"}`,
         };
       }
     }
   }
 
-  // 2. Android Native (Pin custom app launch icon on Home Screen + refresh Home Widget)
+  // 2. Android Native: switch MAIN launcher icon via <activity-alias> + update splash/widget/notifications (NO pinAppShortcut!)
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
     const nativeBg = getNativeBackgroundNotificationsPlugin();
-    if (nativeBg) {
+    if (nativeBg?.setMainLauncherIcon) {
       try {
-        const pinRes = await nativeBg.pinAppShortcut({
-          id: "app_home_icon",
-          action: "app_launch",
-          shortLabel,
-          longLabel: name,
-          useCustomLogo: true,
+        const res = await nativeBg.setMainLauncherIcon({
+          logoBgColor,
+          splashBgColor,
+          logoMaskColor,
         });
-        if (pinRes?.pinned) {
+        if (res?.updated) {
           return {
             success: true,
             platform: "android",
-            message:
-              "تم إرسال أيقونة التطبيق بالشعار وألوان المظهر المحددة إلى الشاشة الرئيسية وتحديث الويدجت بنجاح.",
+            message: res.changed
+              ? "تم اعتماد الألوان للأيقونة الرئيسية للتطبيق وتحديث الشاشة الافتتاحية والويدجت والإشعارات. ستتبدل الأيقونة الرئيسية تلقائياً فور خروجك إلى شاشة الهاتف بدون إنشاء اختصار مكرر."
+              : "الأيقونة الرئيسية للتطبيق مفعّلة بالفعل بهذا المظهر، وتم تحديث الشاشة الافتتاحية والويدجت والإشعارات بنجاح.",
           };
         }
-        return {
-          success: false,
-          platform: "android",
-          message:
-            "تعذر تثبيت الأيقونة تلقائياً لأن مشغل الشاشة الرئيسية يقيّد التثبيت؛ تم تحديث الويدجت والإشعارات بالشعار المرفق.",
-        };
       } catch {}
     }
+    return {
+      success: true,
+      platform: "android",
+      message:
+        "تم حفظ ألوان الشعار والشاشة الافتتاحية وتحديث الويدجت والإشعارات. يرجى تحديث التطبيق لآخر نسخة APK لتفعيل تبديل الأيقونة الرئيسية تلقائياً.",
+    };
   }
 
-  // 3. Web / PWA / iPhone Safari
+  // 3. iPhone / iPad (Native IPA & Safari PWA)
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const isIos =
     Capacitor.getPlatform() === "ios" ||
@@ -708,11 +739,19 @@ export async function installOrUpdateScreenAppIcon(options?: {
       navigator.maxTouchPoints > 1);
 
   if (isIos) {
+    if (Capacitor.isNativePlatform()) {
+      return {
+        success: true,
+        platform: "ios",
+        message:
+          "تم تحديث الشعار وخلفية الشاشة الافتتاحية داخل تطبيق الآيفون بنجاح دون إنشاء اختصارات. ملاحظة: يقيّد نظام iOS تغيير الأيقونة الرئيسية للتطبيق المثبت برمجياً خارج ملف البناء.",
+      };
+    }
     return {
       success: true,
       platform: "ios",
       message:
-        "تم تجهيز الشعار وخلفية الشاشة الافتتاحية لأيقونة الآيفون؛ افتح قائمة المشاركة في Safari ثم اختر (إضافة إلى الشاشة الرئيسية Add to Home Screen).",
+        "تم تحديث شعار التطبيق وألوان الشاشة الافتتاحية لمتصفح Safari والأيقونة الرئيسية. لم تُنشأ أي اختصارات إضافية.",
     };
   }
 
@@ -720,7 +759,7 @@ export async function installOrUpdateScreenAppIcon(options?: {
     success: true,
     platform: "web",
     message:
-      "تم تحديث شعار التطبيق ولون خلفيته والشاشة الافتتاحية على المتصفح وملف التثبيت (PWA) وجميع الإشعارات الخارجية.",
+      "تم تحديث الأيقونة الرئيسية للتطبيق ولون خلفيته والشاشة الافتتاحية على المتصفح وملف التثبيت (PWA) وجميع الإشعارات الخارجية دون إنشاء اختصارات مكررة.",
   };
 }
 

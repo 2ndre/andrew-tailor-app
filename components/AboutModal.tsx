@@ -17,7 +17,12 @@ import {
 import { useAppStore } from "../store/useAppStore";
 import { playCancel } from "../services/audioService";
 import { useBackButton } from "../hooks/useBackButton";
-import { getEffectiveAppVersion, getNativeSystemAppInfo } from "../services/otaUpdateService";
+import {
+  fetchMultiPlatformVersions,
+  getEffectiveAppVersion,
+  getNativeSystemAppInfo,
+  subscribeToAppVersionChange,
+} from "../services/otaUpdateService";
 
 const AboutModal: React.FC = () => {
   const isOpen = useAppStore((state) => state.aboutOpen);
@@ -29,8 +34,17 @@ const AboutModal: React.FC = () => {
   const [currentVersion, setCurrentVersion] = React.useState(() => getEffectiveAppVersion());
 
   useEffect(() => {
+    const unsub = subscribeToAppVersionChange((ver) => setCurrentVersion(ver));
+    return unsub;
+  }, []);
+
+  useEffect(() => {
     if (!isOpen) return;
-    void getNativeSystemAppInfo(true).then(() => {
+    setCurrentVersion(getEffectiveAppVersion());
+    void Promise.all([
+      getNativeSystemAppInfo(true).catch(() => null),
+      fetchMultiPlatformVersions().catch(() => null),
+    ]).then(() => {
       setCurrentVersion(getEffectiveAppVersion());
     });
   }, [isOpen]);

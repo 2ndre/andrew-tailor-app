@@ -132,13 +132,25 @@ import * as liveBackup from "./services/liveBackupService";
 import * as backgroundSync from "./services/backgroundSyncService";
 import {
   checkGithubForAppUpdate,
+  clearAutoNativeUpgradeAttemptedKey,
+  clearPendingNativeAutoUpgradeKey,
   downloadAndInstallGithubUpdate,
   downloadCloudReleaseAsset,
+  emitAutoUpdateState,
+  emitOtaAvailabilityChange,
+  fetchMultiPlatformVersions,
+  getAutoNativeUpgradeAttemptedKey,
   getEffectiveAppVersion,
+  getLastAutoUpdateCheckAtMs,
   getNativeSystemAppInfo,
+  getPendingNativeAutoUpgradeKey,
   getRuntimePlatform,
   reloadAppIntoNewVersion,
+  setAutoNativeUpgradeAttemptedKey,
+  setLastAutoUpdateCheckAtMs,
+  setPendingNativeAutoUpgradeKey,
   subscribeOtaAvailabilityChange,
+  subscribeToAppVersionChange,
 } from "./services/otaUpdateService";
 import {
   encryptData,
@@ -594,6 +606,25 @@ const App: React.FC = () => {
     }
   });
   const [appSettings, setAppSettings] = useState<AppSettings>(settings);
+  const [liveAppVersion, setLiveAppVersion] = useState<string>(() => getEffectiveAppVersion());
+
+  useEffect(() => {
+    const unsub = subscribeToAppVersionChange((ver) => setLiveAppVersion(ver));
+    const refreshLive = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void fetchMultiPlatformVersions().then((snap) => {
+        if (snap?.version) setLiveAppVersion(getEffectiveAppVersion());
+      });
+    };
+    refreshLive();
+    window.addEventListener("focus", refreshLive);
+    document.addEventListener("visibilitychange", refreshLive);
+    return () => {
+      unsub();
+      window.removeEventListener("focus", refreshLive);
+      document.removeEventListener("visibilitychange", refreshLive);
+    };
+  }, []);
   const [pinVerifyModal, setPinVerifyModal] = useState<{
     isOpen: boolean;
     onSuccess: () => void;
@@ -745,7 +776,12 @@ const App: React.FC = () => {
 
     void getNativeSystemAppInfo(true);
 
-    let otaStartupTimer: ReturnType<typeof setTimeout> | null = null;
+    // Run GitHub update check independently from Google Drive so it works in every environment
+    const hasPendingNativeUpgrade = Boolean(getPendingNativeAutoUpgradeKey());
+    const otaStartupTimer = setTimeout(() => {
+      void runAutomaticDriveOtaCheckRef.current?.(hasPendingNativeUpgrade);
+    }, hasPendingNativeUpgrade ? 1200 : 4500);
+
     // Restore Drive connection state and backup list silently without forcing an unscheduled sync
     googleDrive.restoreSession().then(async (restored) => {
       const health = await googleDrive.getSessionHealth().catch(() => null);
@@ -763,31 +799,23 @@ const App: React.FC = () => {
             .listBackups()
             .then((files) => setCloudFiles(files || []))
             .catch(() => {});
-
-          // Schedule background GitHub OTA check cleanly (never interrupts startup immediately)
-          otaStartupTimer = setTimeout(() => {
-            void runAutomaticDriveOtaCheck();
-          }, 7000);
         }
       } else if (health?.needsReconnect) {
         setIsDriveConnected(false);
       }
-      if (isOnlineNow && !otaStartupTimer) {
-        otaStartupTimer = setTimeout(() => {
-          void runAutomaticDriveOtaCheck();
-        }, 8000);
-      }
     }).catch(() => {});
 
     return () => {
-      if (otaStartupTimer) clearTimeout(otaStartupTimer);
+      clearTimeout(otaStartupTimer);
       unsubscribeDriveConn();
     };
   }, []);
 
   const [hasAvailableDriveUpdate, setHasAvailableDriveUpdate] = useState(false);
   const otaPromptedBuildRef = useRef<string | null>(null);
-  const otaLastCheckAtRef = useRef<number>(0);
+  const otaLastCheckAtRef = useRef<number>(getLastAutoUpdateCheckAtMs());
+  const otaCheckInFlightRef = useRef<boolean>(false);
+  const nativeUpgradeInFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
     return subscribeOtaAvailabilityChange((hasUpdate) => {
@@ -796,48 +824,127 @@ const App: React.FC = () => {
   }, []);
 
   const runAutomaticDriveOtaCheck = useCallback(async (force = false) => {
+    if (otaCheckInFlightRef.current) return;
     try {
       const freshSettings = useAppStore.getState().settings;
-      if (!force && freshSettings?.autoCheckUpdates === false) return;
+      const pendingNativeKey = getPendingNativeAutoUpgradeKey();
+      const bypassForPendingNative =
+        Boolean(pendingNativeKey) && Boolean(freshSettings?.autoInstallCloudUpdates);
+      if (!force && !bypassForPendingNative && freshSettings?.autoCheckUpdates === false) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const now = Date.now();
-      if (!force && now - otaLastCheckAtRef.current < 3 * 60 * 60 * 1000) return;
-      otaLastCheckAtRef.current = now;
+      const persistedLast = Math.max(otaLastCheckAtRef.current, getLastAutoUpdateCheckAtMs());
+      const COOLDOWN_MS = 20 * 60 * 1000;
+      if (
+        !force &&
+        !bypassForPendingNative &&
+        persistedLast > 0 &&
+        now - persistedLast < COOLDOWN_MS
+      ) {
+        return;
+      }
+
+      otaCheckInFlightRef.current = true;
+      emitAutoUpdateState({ checking: true, lastError: null });
 
       // Check GitHub Releases / Cloud Builds for newer updates automatically
       const ghCheck = await checkGithubForAppUpdate({
         token: freshSettings?.githubWorkflowToken || "",
         repoSlug: freshSettings?.githubRepoSlug || "",
-      }).catch(() => null);
-      if (ghCheck?.hasUpdate && (ghCheck.otaReleaseAsset || ghCheck.otaArtifact) && ghCheck.remoteMeta) {
+      }).catch((err: any) => {
+        emitAutoUpdateState({
+          checking: false,
+          lastError: err?.message || "تعذر فحص تحديثات GitHub تلقائياً.",
+        });
+        return null;
+      });
+      if (!ghCheck) return;
+
+      const checkedAtIso = new Date().toISOString();
+      const checkedAtMs = Date.now();
+      otaLastCheckAtRef.current = checkedAtMs;
+      setLastAutoUpdateCheckAtMs(checkedAtMs);
+      emitAutoUpdateState({
+        checking: false,
+        lastCheckAt: checkedAtIso,
+        lastResult: ghCheck,
+        lastError: null,
+      });
+      void updateSettings({ lastUpdateCheckAt: checkedAtIso });
+
+      if (!ghCheck.hasUpdate) {
+        setHasAvailableDriveUpdate(false);
+        emitOtaAvailabilityChange(false);
+      }
+
+      if (ghCheck.hasUpdate && (ghCheck.otaReleaseAsset || ghCheck.otaArtifact) && ghCheck.remoteMeta) {
         setHasAvailableDriveUpdate(true);
-        if (!force && otaPromptedBuildRef.current === ghCheck.remoteMeta.buildId) return;
+        emitOtaAvailabilityChange(true);
+        const allowSilentInstall = Boolean(freshSettings?.autoInstallCloudUpdates);
+        if (!force && !allowSilentInstall && otaPromptedBuildRef.current === ghCheck.remoteMeta.buildId) {
+          return;
+        }
         otaPromptedBuildRef.current = ghCheck.remoteMeta.buildId;
 
-        if (freshSettings?.autoInstallCloudUpdates) {
-          const res = await downloadAndInstallGithubUpdate({
-            token: freshSettings?.githubWorkflowToken || "",
-            repoSlug: ghCheck.repoSlug,
-            releaseAsset: ghCheck.otaReleaseAsset,
-            artifact: ghCheck.otaArtifact,
-            remoteMeta: ghCheck.remoteMeta,
+        if (allowSilentInstall) {
+          emitAutoUpdateState({
+            installing: true,
+            progressPct: 8,
+            progressText: `جاري تنزيل الإصدار v${ghCheck.remoteMeta.appVersion} بصمت في الخلفية...`,
+            lastError: null,
           });
-          if (res.installed) {
-            setHasAvailableDriveUpdate(false);
-            void updateSettings({
-              installedOtaBuildId: res.record.buildId,
-              installedOtaVersion: res.record.appVersion,
-              lastUpdateCheckAt: new Date().toISOString(),
-            });
-            showDialog({
-              title: "تم تنزيل تحديث جديد من GitHub",
-              message: `${ghCheck.remoteMeta.releaseNotes || "يتوفر إصدار محدث"} (v${res.record.appVersion}). اضغط لإعادة التشغيل وتفعيل التحديث فوراً.`,
-              variant: "success",
-              confirmText: "تحديث وإعادة التشغيل الآن",
-              cancelText: "لاحقاً",
-              onConfirm: async () => {
-                await reloadAppIntoNewVersion();
+          try {
+            const res = await downloadAndInstallGithubUpdate({
+              token: freshSettings?.githubWorkflowToken || "",
+              repoSlug: ghCheck.repoSlug,
+              releaseAsset: ghCheck.otaReleaseAsset,
+              artifact: ghCheck.otaArtifact,
+              remoteMeta: ghCheck.remoteMeta,
+              onProgress: (pct, msg) => {
+                emitAutoUpdateState({
+                  installing: true,
+                  progressPct: pct,
+                  progressText: msg,
+                });
               },
+            });
+            if (res.installed) {
+              const runtimePlatAfterOta = getRuntimePlatform();
+              const shouldChainNativeUpgrade = Boolean(
+                ghCheck.hasNativeSystemUpgrade &&
+                  ghCheck.nativeInstallerAsset &&
+                  (runtimePlatAfterOta === "android" || runtimePlatAfterOta === "electron")
+              );
+              if (shouldChainNativeUpgrade && ghCheck.nativeInstallerAsset) {
+                const nextUpgradeVer =
+                  ghCheck.nativeUpgradeVersion || ghCheck.latestVersion || "";
+                setPendingNativeAutoUpgradeKey(
+                  `${ghCheck.nativeInstallerAsset.id}:${nextUpgradeVer}`
+                );
+              }
+              setHasAvailableDriveUpdate(false);
+              emitAutoUpdateState({
+                installing: false,
+                progressPct: 100,
+                progressText: `تم تجهيز الإصدار v${res.record.appVersion} — جاري التفعيل تلقائياً...`,
+                preparedVersion: res.record.appVersion,
+                preparedBuildId: res.record.buildId,
+                lastError: null,
+              });
+              await updateSettings({
+                installedOtaBuildId: res.record.buildId,
+                installedOtaVersion: res.record.appVersion,
+                lastUpdateCheckAt: new Date().toISOString(),
+              });
+              await new Promise((resolve) => setTimeout(resolve, 900));
+              await reloadAppIntoNewVersion();
+            }
+          } catch (installErr: any) {
+            emitAutoUpdateState({
+              installing: false,
+              progressPct: 0,
+              progressText: "",
+              lastError: installErr?.message || "تعذر التثبيت التلقائي الصامت للتحديث.",
             });
           }
           return;
@@ -890,6 +997,76 @@ const App: React.FC = () => {
         const upgradeVer = ghCheck.nativeUpgradeVersion || ghCheck.latestVersion || "";
         const sysVer = ghCheck.nativeSystemVersion || "";
         const upgradeKey = `${ghCheck.nativeInstallerAsset.id}:${upgradeVer}`;
+        const isAndroid = runtimePlat === "android";
+        const wasPendingAfterOta = Boolean(getPendingNativeAutoUpgradeKey());
+        const allowSilentNativeUpgrade =
+          Boolean(freshSettings?.autoInstallCloudUpdates) || wasPendingAfterOta;
+        if (wasPendingAfterOta) {
+          clearPendingNativeAutoUpgradeKey();
+        }
+
+        if (allowSilentNativeUpgrade) {
+          const alreadyAttempted = getAutoNativeUpgradeAttemptedKey() === upgradeKey;
+          if (!alreadyAttempted && !nativeUpgradeInFlightRef.current) {
+            nativeUpgradeInFlightRef.current = true;
+            setAutoNativeUpgradeAttemptedKey(upgradeKey);
+            emitAutoUpdateState({
+              installing: true,
+              progressPct: 35,
+              progressText: isAndroid
+                ? `جاري تنزيل ترقية النظام (APK v${upgradeVer}) وتشغيل المثبّت تلقائياً...`
+                : `جاري تنزيل ترقية ويندوز (EXE v${upgradeVer}) وتشغيل المثبّت تلقائياً...`,
+              lastError: null,
+            });
+            try {
+              const res = await downloadCloudReleaseAsset({
+                token: freshSettings?.githubWorkflowToken || "",
+                repoSlug: ghCheck.repoSlug,
+                assetId: ghCheck.nativeInstallerAsset.id,
+                fallbackFilename: ghCheck.nativeInstallerAsset.name,
+                apiUrl: ghCheck.nativeInstallerAsset.apiUrl,
+                browserDownloadUrl: ghCheck.nativeInstallerAsset.browserDownloadUrl,
+              });
+              if (res.needsInstallPermission) {
+                emitAutoUpdateState({
+                  installing: false,
+                  progressPct: 0,
+                  progressText: "",
+                  lastError: "فعّل خيار «السماح بتثبيت التطبيقات من هذا المصدر» لإتمام الترقية التلقائية.",
+                });
+                showDialog({
+                  title: "مطلوب السماح بالتثبيت من هذا المصدر",
+                  message:
+                    "تم فتح إعدادات أندرويد. فعّل خيار «السماح بتثبيت التطبيقات من هذا المصدر» ثم اضغط زر تحديث نسخة النظام (APK) مرة واحدة لإكمال التثبيت.",
+                  variant: "info",
+                  showCancel: false,
+                  onConfirm: () => {},
+                });
+              } else {
+                emitAutoUpdateState({
+                  installing: false,
+                  progressPct: 100,
+                  progressText: isAndroid
+                    ? `تم فتح مثبّت نظام أندرويد لترقية التطبيق إلى v${upgradeVer}`
+                    : `تم تشغيل مثبّت ويندوز لترقية التطبيق إلى v${upgradeVer}`,
+                  lastError: null,
+                });
+              }
+            } catch (err: any) {
+              clearAutoNativeUpgradeAttemptedKey();
+              emitAutoUpdateState({
+                installing: false,
+                progressPct: 0,
+                progressText: "",
+                lastError: err?.message || "تعذر تنزيل حزمة ترقية النظام تلقائياً.",
+              });
+            } finally {
+              nativeUpgradeInFlightRef.current = false;
+            }
+          }
+          return;
+        }
+
         let alreadyPrompted = false;
         try {
           alreadyPrompted =
@@ -899,7 +1076,6 @@ const App: React.FC = () => {
           try {
             localStorage.setItem("andrew_prompted_native_upgrade_v1", upgradeKey);
           } catch {}
-          const isAndroid = runtimePlat === "android";
           showDialog({
             title: isAndroid
               ? "تحديث نسخة النظام للتطبيق (APK)"
@@ -942,9 +1118,14 @@ const App: React.FC = () => {
             },
           });
         }
+      } else if (getPendingNativeAutoUpgradeKey()) {
+        clearPendingNativeAutoUpgradeKey();
       }
     } catch {
       // Silent background check failure should not disturb user workflow
+      emitAutoUpdateState({ checking: false, installing: false });
+    } finally {
+      otaCheckInFlightRef.current = false;
     }
   }, [showDialog, updateSettings]);
 
@@ -959,9 +1140,37 @@ const App: React.FC = () => {
         void runAutomaticDriveOtaCheck();
       }
     };
+    const onOnlineCheckUpdates = () => {
+      void runAutomaticDriveOtaCheck();
+    };
+    const periodicTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      void runAutomaticDriveOtaCheck();
+    }, 25 * 60 * 1000);
+
+    let capAppStateHandle: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener("appStateChange", (state) => {
+        if (state.isActive && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+          void runAutomaticDriveOtaCheck();
+        }
+      })
+        .then((h) => {
+          capAppStateHandle = h;
+        })
+        .catch(() => {});
+    }
+
     document.addEventListener("visibilitychange", onResumeCheckUpdates);
+    window.addEventListener("online", onOnlineCheckUpdates);
     return () => {
+      clearInterval(periodicTimer);
       document.removeEventListener("visibilitychange", onResumeCheckUpdates);
+      window.removeEventListener("online", onOnlineCheckUpdates);
+      if (capAppStateHandle) {
+        void capAppStateHandle.remove().catch(() => {});
+      }
     };
   }, [runAutomaticDriveOtaCheck]);
   useEffect(() => {
@@ -8014,7 +8223,7 @@ const App: React.FC = () => {
                   {appSettings.appName || "أندرو"} — نظام إدارة محلات ومشاغل الخياطة وتفصيل الملابس (الويب، أندرويد، آيفون، ويندوز) مع المزامنة والتحديث الاختياري عبر Google Drive.
                 </p>
                 <p dir="ltr" className="text-[10.5px] text-slate-500 dark:text-slate-400 m-0">
-                  <strong>{appSettings.appName || "أندرو"} (Andrew) v{getEffectiveAppVersion()}</strong> Tailoring System · Offline-first across Web, Android, iOS &amp; Windows · Optional Google Drive &amp; Gmail sync.
+                  <strong>{appSettings.appName || "أندرو"} (Andrew) v{liveAppVersion}</strong> Tailoring System · Offline-first across Web, Android, iOS &amp; Windows · Optional Google Drive &amp; Gmail sync.
                 </p>
               </div>
               <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800 flex flex-col md:flex-row items-center justify-between gap-3">
@@ -8184,6 +8393,17 @@ const App: React.FC = () => {
                 void syncAllScheduledNotifications(
                   updatedSettings.repeatIntervalHours ?? updatedSettings.reminderInterval
                 );
+              }
+              if (updatedSettings.autoCheckUpdates === false) {
+                emitAutoUpdateState({ checking: false });
+              }
+              if (
+                updatedSettings.autoCheckUpdates === true ||
+                updatedSettings.autoInstallCloudUpdates === true
+              ) {
+                setTimeout(() => {
+                  void runAutomaticDriveOtaCheckRef.current?.(true);
+                }, 120);
               }
             }}
             onClose={() => {

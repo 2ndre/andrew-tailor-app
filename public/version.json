@@ -1,8 +1,8 @@
 {
   "version": "3.2.8",
   "buildCode": 30208,
-  "swCacheVersion": 41,
-  "updatedAt": "2026-12-24T18:12:03.783Z",
+  "swCacheVersion": 40,
+  "updatedAt": "2026-12-26T00:06:35.665Z",
   "platforms": {
     "web": "3.2.8",
     "electron": "3.2.8",
