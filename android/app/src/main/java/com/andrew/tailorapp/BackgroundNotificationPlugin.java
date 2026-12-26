@@ -2051,6 +2051,9 @@ public class BackgroundNotificationPlugin extends Plugin {
                 String inClientSecret = creds.optString("clientSecret", "");
                 if (!inClientSecret.isEmpty()) mergedCreds.put("clientSecret", inClientSecret);
 
+                String inEmail = creds.optString("email", "");
+                if (!inEmail.isEmpty()) mergedCreds.put("email", inEmail);
+
                 String inProxyUrl = creds.optString("proxyUrl", "");
                 if (!inProxyUrl.isEmpty()) mergedCreds.put("proxyUrl", inProxyUrl);
 
@@ -4084,9 +4087,37 @@ public class BackgroundNotificationPlugin extends Plugin {
                     configConnected = cfg.optBoolean("isConnected", false);
                 } catch (Exception ignored) {}
             }
+
+            boolean hasNativeAccount = false;
+            String nativeEmail = "";
+            try {
+                Class<?> signInClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignIn");
+                Method getLast = signInClass.getMethod("getLastSignedInAccount", Context.class);
+                Object accountObj = getLast.invoke(null, context);
+                if (accountObj != null) {
+                    hasNativeAccount = true;
+                    try {
+                        Object emailObj = accountObj.getClass().getMethod("getEmail").invoke(accountObj);
+                        if (emailObj instanceof String && !((String) emailObj).trim().isEmpty()) {
+                            nativeEmail = ((String) emailObj).trim();
+                        }
+                    } catch (Throwable ignored) {}
+                    if (nativeEmail.isEmpty()) {
+                        try {
+                            Object androidAcc = accountObj.getClass().getMethod("getAccount").invoke(accountObj);
+                            if (androidAcc instanceof Account && ((Account) androidAcc).name != null) {
+                                nativeEmail = ((Account) androidAcc).name.trim();
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
+
             if (credsRaw == null || credsRaw.trim().isEmpty()) {
                 ret.put("hasCredentials", false);
-                ret.put("isConnected", configConnected);
+                ret.put("hasNativeAccount", hasNativeAccount);
+                ret.put("isConnected", configConnected || hasNativeAccount);
+                ret.put("email", nativeEmail);
                 call.resolve(ret);
                 return;
             }
@@ -4097,18 +4128,23 @@ public class BackgroundNotificationPlugin extends Plugin {
             String clientId = creds.optString("clientId", "");
             String clientSecret = creds.optString("clientSecret", "");
             String proxyUrl = creds.optString("proxyUrl", "");
+            String savedEmail = creds.optString("email", "").trim();
+            String effectiveEmail = !savedEmail.isEmpty() ? savedEmail : nativeEmail;
             boolean hasAny = !accessToken.isEmpty() || !refreshToken.isEmpty();
             ret.put("hasCredentials", hasAny);
-            ret.put("isConnected", configConnected || hasAny);
+            ret.put("hasNativeAccount", hasNativeAccount);
+            ret.put("isConnected", configConnected || hasAny || hasNativeAccount);
             ret.put("accessToken", accessToken);
             ret.put("refreshToken", refreshToken);
             ret.put("expiresAt", expiresAt);
             ret.put("clientId", clientId);
             ret.put("clientSecret", clientSecret);
             ret.put("proxyUrl", proxyUrl);
+            ret.put("email", effectiveEmail);
             call.resolve(ret);
         } catch (Exception e) {
             ret.put("hasCredentials", false);
+            ret.put("hasNativeAccount", false);
             ret.put("error", e.getMessage() != null ? e.getMessage() : "read_failed");
             call.resolve(ret);
         }
@@ -4141,37 +4177,66 @@ public class BackgroundNotificationPlugin extends Plugin {
                 Method getLast = signInClass.getMethod("getLastSignedInAccount", Context.class);
                 Object accountObj = getLast.invoke(null, context);
 
-                // If Android cold restart cleared the cached in-process account, attempt silentSignIn
+                // If Android cold restart cleared the cached in-process account, attempt multi-tier silentSignIn
                 if (accountObj == null) {
+                    String serverClientId = "";
                     try {
-                        Class<?> gsoClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions");
-                        Object defaultSignIn = gsoClass.getField("DEFAULT_SIGN_IN").get(null);
-                        Class<?> gsoBuilderClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions$Builder");
-                        Object builder = gsoBuilderClass.getConstructor(gsoClass).newInstance(defaultSignIn);
-                        builder.getClass().getMethod("requestEmail").invoke(builder);
+                        int resId = context.getResources().getIdentifier("server_client_id", "string", context.getPackageName());
+                        if (resId != 0) {
+                            String val = context.getString(resId);
+                            if (val != null) serverClientId = val.trim();
+                        }
+                    } catch (Throwable ignored) {}
 
-                        Class<?> scopeClass = Class.forName("com.google.android.gms.common.api.Scope");
-                        Object driveScope = scopeClass.getConstructor(String.class)
-                            .newInstance("https://www.googleapis.com/auth/drive.file");
-                        Object gmailScope = scopeClass.getConstructor(String.class)
-                            .newInstance("https://www.googleapis.com/auth/gmail.send");
-                        Object extraScopes = java.lang.reflect.Array.newInstance(scopeClass, 1);
-                        java.lang.reflect.Array.set(extraScopes, 0, gmailScope);
-                        builder.getClass()
-                            .getMethod("requestScopes", scopeClass, extraScopes.getClass())
-                            .invoke(builder, driveScope, extraScopes);
+                    int[] tiers = serverClientId.isEmpty()
+                        ? new int[] { 1, 2, 3 }
+                        : new int[] { 0, 1, 2, 3 };
+                    for (int tier : tiers) {
+                        if (accountObj != null) break;
+                        try {
+                            Class<?> gsoClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions");
+                            Object defaultSignIn = gsoClass.getField("DEFAULT_SIGN_IN").get(null);
+                            Class<?> gsoBuilderClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions$Builder");
+                            Object builder = gsoBuilderClass.getConstructor(gsoClass).newInstance(defaultSignIn);
+                            builder.getClass().getMethod("requestEmail").invoke(builder);
 
-                        Object gso = builder.getClass().getMethod("build").invoke(builder);
-                        Method getClient = signInClass.getMethod("getClient", Context.class, gsoClass);
-                        Object signInClient = getClient.invoke(null, context, gso);
-                        Object task = signInClient.getClass().getMethod("silentSignIn").invoke(signInClient);
+                            if (tier == 0 && !serverClientId.isEmpty()) {
+                                builder.getClass().getMethod("requestIdToken", String.class).invoke(builder, serverClientId);
+                            }
 
-                        Class<?> tasksClass = Class.forName("com.google.android.gms.tasks.Tasks");
-                        Class<?> taskBaseClass = Class.forName("com.google.android.gms.tasks.Task");
-                        Method awaitMethod = tasksClass.getMethod("await", taskBaseClass, long.class, java.util.concurrent.TimeUnit.class);
-                        accountObj = awaitMethod.invoke(null, task, 8L, java.util.concurrent.TimeUnit.SECONDS);
-                    } catch (Throwable silentErr) {
-                        android.util.Log.d("BackgroundNotifPlugin", "silentSignIn fallback unavailable: " + silentErr.getMessage());
+                            if (tier == 0 || tier == 1) {
+                                Class<?> scopeClass = Class.forName("com.google.android.gms.common.api.Scope");
+                                Object driveScope = scopeClass.getConstructor(String.class)
+                                    .newInstance("https://www.googleapis.com/auth/drive.file");
+                                Object gmailScope = scopeClass.getConstructor(String.class)
+                                    .newInstance("https://www.googleapis.com/auth/gmail.send");
+                                Object extraScopes = java.lang.reflect.Array.newInstance(scopeClass, 1);
+                                java.lang.reflect.Array.set(extraScopes, 0, gmailScope);
+                                builder.getClass()
+                                    .getMethod("requestScopes", scopeClass, extraScopes.getClass())
+                                    .invoke(builder, driveScope, extraScopes);
+                            } else if (tier == 2) {
+                                Class<?> scopeClass = Class.forName("com.google.android.gms.common.api.Scope");
+                                Object driveScope = scopeClass.getConstructor(String.class)
+                                    .newInstance("https://www.googleapis.com/auth/drive.file");
+                                Object emptyScopes = java.lang.reflect.Array.newInstance(scopeClass, 0);
+                                builder.getClass()
+                                    .getMethod("requestScopes", scopeClass, emptyScopes.getClass())
+                                    .invoke(builder, driveScope, emptyScopes);
+                            }
+
+                            Object gso = builder.getClass().getMethod("build").invoke(builder);
+                            Method getClient = signInClass.getMethod("getClient", Context.class, gsoClass);
+                            Object signInClient = getClient.invoke(null, context, gso);
+                            Object task = signInClient.getClass().getMethod("silentSignIn").invoke(signInClient);
+
+                            Class<?> tasksClass = Class.forName("com.google.android.gms.tasks.Tasks");
+                            Class<?> taskBaseClass = Class.forName("com.google.android.gms.tasks.Task");
+                            Method awaitMethod = tasksClass.getMethod("await", taskBaseClass, long.class, java.util.concurrent.TimeUnit.class);
+                            accountObj = awaitMethod.invoke(null, task, 8L, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (Throwable silentErr) {
+                            android.util.Log.d("BackgroundNotifPlugin", "silentSignIn tier " + tier + " unavailable: " + silentErr.getMessage());
+                        }
                     }
                 }
 
@@ -4227,20 +4292,36 @@ public class BackgroundNotificationPlugin extends Plugin {
                             }
 
                             long newExpiresAt = System.currentTimeMillis() + 50L * 60L * 1000L;
+                            String accountEmail = account.name != null ? account.name.trim() : "";
                             try {
                                 savedCreds.put("accessToken", tok);
                                 savedCreds.put("expiresAt", newExpiresAt);
-                                prefs.edit()
+                                if (!accountEmail.isEmpty()) {
+                                    savedCreds.put("email", accountEmail);
+                                }
+                                SharedPreferences.Editor ed = prefs.edit()
                                     .putString("credentials_json", savedCreds.toString())
-                                    .putInt("session_retry_count", 0)
-                                    .apply();
+                                    .putInt("session_retry_count", 0);
+                                try {
+                                    String cfgRaw = prefs.getString("config_json", null);
+                                    JSONObject cfg = (cfgRaw != null && !cfgRaw.trim().isEmpty())
+                                        ? new JSONObject(cfgRaw)
+                                        : new JSONObject();
+                                    cfg.put("isConnected", true);
+                                    ed.putString("config_json", cfg.toString());
+                                } catch (Exception ignored) {}
+                                ed.commit();
                             } catch (Exception ignored) {}
 
-                            call.resolve(new JSObject()
+                            JSObject okRet = new JSObject()
                                 .put("token", tok)
                                 .put("expiresAt", newExpiresAt)
                                 .put("scope", scope)
-                                .put("needsRecovery", false));
+                                .put("needsRecovery", false);
+                            if (!accountEmail.isEmpty()) {
+                                okRet.put("email", accountEmail);
+                            }
+                            call.resolve(okRet);
                             return;
                         }
                     } catch (InvocationTargetException ite) {

@@ -208,6 +208,10 @@ let keepAliveListenersAttached = false;
 let silentWebRenewalPromise: Promise<string | null> | null = null;
 let lastSilentWebAttemptAt = 0;
 let lastPkceVerifier = '';
+let settingsConfigApplied = false;
+let nativeConfigHydrated = false;
+let nativeHasAccountCached = false;
+let ongoingRestorePromise: Promise<boolean> | null = null;
 const connectionListeners = new Set<(connected: boolean) => void>();
 
 export const subscribeConnectionState = (listener: (connected: boolean) => void): (() => void) => {
@@ -350,10 +354,11 @@ const syncAuthSnapshotToBackground = async (
     options?: { clearRefreshToken?: boolean; clearAccessToken?: boolean }
 ) => {
     try {
-        const [storedToken, storedRefresh, storedExpiresAt, serverUrls] = await Promise.all([
+        const [storedToken, storedRefresh, storedExpiresAt, storedEmail, serverUrls] = await Promise.all([
             getStoredValue(TOKEN_STORAGE_KEY),
             getStoredValue(REFRESH_TOKEN_KEY),
             getStoredValue(TOKEN_EXPIRES_AT_KEY),
+            getStoredValue(USER_EMAIL_KEY),
             getServerUrlsToTry(),
         ]);
 
@@ -371,6 +376,7 @@ const syncAuthSnapshotToBackground = async (
             clientSecret: currentClientSecret,
             redirectUri: currentRedirectUri,
             serverUrls: serverUrls.filter((u) => typeof u === 'string' && u.startsWith('http')),
+            ...(storedEmail ? { email: storedEmail } : {}),
         });
     } catch {}
 };
@@ -832,18 +838,21 @@ const refreshManualToken = async (): Promise<string | null> => {
             // Transient network error on direct Google call
         }
 
-        // Only clear refresh_token when online and Google explicitly confirmed invalid_grant
-        // Keep PERM_CONNECTED_KEY and USER_EMAIL_KEY so silent native/web recovery remains active
+        // Only clear refresh_token when online, config has been applied, AND Google directly confirmed invalid_grant.
+        // Never wipe a valid permanent refresh token due to an unconfigured startup call or proxy-only error.
         if (
             typeof navigator !== 'undefined' &&
             navigator.onLine &&
-            (directInvalidGrant || (sawProxyInvalidGrant && !sawDirectNetworkOk))
+            directInvalidGrant &&
+            (settingsConfigApplied || nativeConfigHydrated)
         ) {
             console.warn("Refresh token was explicitly revoked by Google. Clearing refresh token while preserving account identity.");
             await removeStoredValue(TOKEN_STORAGE_KEY);
             await removeStoredValue(REFRESH_TOKEN_KEY);
             await removeStoredValue(TOKEN_EXPIRES_AT_KEY);
             await syncAuthSnapshotToBackground(0, { clearAccessToken: true, clearRefreshToken: true });
+        } else if (sawProxyInvalidGrant && !sawDirectNetworkOk) {
+            console.warn("Proxy returned invalid_grant but Google direct verification failed; preserving refresh token.");
         }
         
         return null;
@@ -937,10 +946,14 @@ const refreshNativeToken = async (forceBypassCooldown = false): Promise<string |
                 try {
                     const cachedOldToken = accessToken || (await getStoredValue(TOKEN_STORAGE_KEY)) || '';
                     const nativeRes = await nativeBg.getNativeGoogleDriveToken({
-                        forceRefresh: forceBypassCooldown || Boolean(cachedOldToken),
+                        forceRefresh: forceBypassCooldown,
                         oldToken: cachedOldToken,
                     });
                     if (nativeRes?.token) {
+                        if (nativeRes.email && nativeRes.email.trim()) {
+                            await setStoredValue(USER_EMAIL_KEY, nativeRes.email.trim());
+                        }
+                        nativeHasAccountCached = true;
                         const expiresInSec =
                             nativeRes.expiresAt && nativeRes.expiresAt > Date.now() + 60000
                                 ? Math.max(120, Math.round((nativeRes.expiresAt - Date.now()) / 1000) + 480)
@@ -1045,10 +1058,11 @@ export const getSessionHealth = async (): Promise<CloudSessionHealth> => {
     const isTokenUnexpired = Boolean(storedTok && expiresAt > Date.now() + 30000);
     const hasLiveToken = Boolean(accessToken || isTokenUnexpired);
     const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-    const hasSavedIdentity = Boolean(rf || perm === 'true' || email || storedTok);
+    const hasDurableAuth = Boolean(rf || nativeHasAccountCached);
+    const hasSavedIdentity = Boolean(hasDurableAuth || perm === 'true' || email || storedTok);
 
     let sessionState: 'active' | 'offline' | 'needs_reconnect' | 'disconnected' = 'disconnected';
-    if (hasLiveToken || rf) {
+    if (hasLiveToken || hasDurableAuth) {
         sessionState = isOnlineNow ? 'active' : 'offline';
     } else if (!isOnlineNow && hasSavedIdentity) {
         sessionState = 'offline';
@@ -1063,7 +1077,7 @@ export const getSessionHealth = async (): Promise<CloudSessionHealth> => {
         connected,
         hasAccessToken: Boolean(accessToken),
         hasRefreshToken: rf,
-        permanentlyConnected: Boolean(rf || perm === 'true'),
+        permanentlyConnected: Boolean(hasDurableAuth || perm === 'true'),
         needsReconnect,
         sessionState,
         expiresAt,
@@ -1188,6 +1202,7 @@ export const setConfig = (clientId: string, _apiKey: string, clientSecret: strin
   currentClientSecret = finalClientSecret;
   currentRedirectUri = finalRedirectUri;
   currentProxyUrl = finalProxyUrl;
+  settingsConfigApplied = true;
   
   if (typeof window !== 'undefined' && window.location.origin) {
     const origin = window.location.origin;
@@ -1224,6 +1239,7 @@ export const getUserInfo = async (): Promise<{name?: string, email?: string, pic
             const data = await res.json();
             if (data && data.email) {
                 await setStoredValue(USER_EMAIL_KEY, data.email);
+                void syncAuthSnapshotToBackground();
             }
             return data;
         }
@@ -1251,13 +1267,25 @@ const hydrateFromNativeCredentials = async (): Promise<void> => {
     if (!nativeBg?.getStoredCloudCredentials) return;
     try {
         const nativeCreds = await nativeBg.getStoredCloudCredentials();
-        if (!nativeCreds || !nativeCreds.hasCredentials) return;
+        if (!nativeCreds) return;
+
+        nativeHasAccountCached = Boolean(nativeCreds.hasNativeAccount);
+
+        if (
+            !nativeCreds.hasCredentials &&
+            !nativeCreds.hasNativeAccount &&
+            !nativeCreds.isConnected &&
+            !nativeCreds.email
+        ) {
+            return;
+        }
 
         if (nativeCreds.clientId && nativeCreds.clientId.trim()) {
             const normalized = normalizeClientIdForPlatform(nativeCreds.clientId);
             if (!currentClientId || currentClientId === getInitialDefaultClientId()) {
                 currentClientId = normalized;
             }
+            nativeConfigHydrated = true;
         }
         if (nativeCreds.clientSecret && nativeCreds.clientSecret.trim() && !currentClientSecret) {
             currentClientSecret = nativeCreds.clientSecret.trim();
@@ -1266,14 +1294,23 @@ const hydrateFromNativeCredentials = async (): Promise<void> => {
             currentProxyUrl = nativeCreds.proxyUrl.trim();
         }
 
-        const [storedRf, storedTok, storedExpStr] = await Promise.all([
+        const [storedRf, storedTok, storedExpStr, storedEmail] = await Promise.all([
             getStoredValue(REFRESH_TOKEN_KEY),
             getStoredValue(TOKEN_STORAGE_KEY),
             getStoredValue(TOKEN_EXPIRES_AT_KEY),
+            getStoredValue(USER_EMAIL_KEY),
         ]);
+
+        if (nativeCreds.email && nativeCreds.email.trim() && !storedEmail) {
+            await setStoredValue(USER_EMAIL_KEY, nativeCreds.email.trim());
+        }
 
         if (nativeCreds.refreshToken && nativeCreds.refreshToken.trim() && !storedRf) {
             await setStoredValue(REFRESH_TOKEN_KEY, nativeCreds.refreshToken.trim());
+            await setStoredValue(PERM_CONNECTED_KEY, 'true');
+        }
+
+        if (nativeCreds.isConnected || nativeCreds.hasNativeAccount) {
             await setStoredValue(PERM_CONNECTED_KEY, 'true');
         }
 
@@ -1308,70 +1345,95 @@ const ensureNativeGoogleAuthInitialized = () => {
 };
 
 export const restoreSession = async (forceRefresh = false): Promise<boolean> => {
-  try {
-      ensureNativeGoogleAuthInitialized();
-      await hydrateFromNativeCredentials();
+  if (ongoingRestorePromise && !forceRefresh) {
+      return ongoingRestorePromise;
+  }
 
-      const [storedToken, storedRefreshToken, storedExpiresAt, permConnected] = await Promise.all([
-          getStoredValue(TOKEN_STORAGE_KEY),
-          getStoredValue(REFRESH_TOKEN_KEY),
-          getStoredValue(TOKEN_EXPIRES_AT_KEY),
-          getStoredValue(PERM_CONNECTED_KEY),
-      ]);
-      
-      const expiresAt = storedExpiresAt ? parseInt(storedExpiresAt, 10) : 0;
-      const isExpiredOrNearing = !storedToken || !expiresAt || Date.now() >= expiresAt - 30000;
+  const runRestore = async (): Promise<boolean> => {
+      try {
+          ensureNativeGoogleAuthInitialized();
+          await hydrateFromNativeCredentials();
 
-      if (storedToken && !isExpiredOrNearing && !forceRefresh) {
-        accessToken = storedToken;
-        startConnectionKeepAlive();
-        await syncAuthSnapshotToBackground(expiresAt);
-        emitConnectionState(true);
-        return true;
-      }
-      
-      // Permanent Refresh Token or Native/Silent session recovery
-      if (storedRefreshToken || permConnected === 'true') {
-          if (typeof navigator === 'undefined' || navigator.onLine) {
-              const newToken = await refreshNativeToken(forceRefresh);
-              if (newToken) {
-                  accessToken = newToken;
+          const [storedToken, storedRefreshToken, storedExpiresAt, permConnected] = await Promise.all([
+              getStoredValue(TOKEN_STORAGE_KEY),
+              getStoredValue(REFRESH_TOKEN_KEY),
+              getStoredValue(TOKEN_EXPIRES_AT_KEY),
+              getStoredValue(PERM_CONNECTED_KEY),
+          ]);
+          
+          const expiresAt = storedExpiresAt ? parseInt(storedExpiresAt, 10) : 0;
+          const isExpiredOrNearing = !storedToken || !expiresAt || Date.now() >= expiresAt - 30000;
+
+          if (storedToken && !isExpiredOrNearing && !forceRefresh) {
+            accessToken = storedToken;
+            startConnectionKeepAlive();
+            await syncAuthSnapshotToBackground(expiresAt);
+            emitConnectionState(true);
+            return true;
+          }
+          
+          // Permanent Refresh Token or Native/Silent session recovery
+          if (storedRefreshToken || permConnected === 'true' || nativeHasAccountCached) {
+              if (typeof navigator === 'undefined' || navigator.onLine) {
+                  const newToken = await refreshNativeToken(forceRefresh);
+                  if (newToken) {
+                      accessToken = newToken;
+                      startConnectionKeepAlive();
+                      emitConnectionState(true);
+                      return true;
+                  }
+              }
+              // If offline and we have a storedToken, keep it for offline cached operations
+              if (typeof navigator !== 'undefined' && !navigator.onLine && storedToken) {
+                  accessToken = storedToken;
                   startConnectionKeepAlive();
+                  await syncAuthSnapshotToBackground(expiresAt);
                   emitConnectionState(true);
                   return true;
               }
           }
-          // If offline and we have a storedToken, keep it for offline cached operations
-          if (typeof navigator !== 'undefined' && !navigator.onLine && storedToken) {
-              accessToken = storedToken;
-              startConnectionKeepAlive();
-              await syncAuthSnapshotToBackground(expiresAt);
-              emitConnectionState(true);
-              return true;
-          }
-      }
 
-      // If storedToken is still not expired
-      if (storedToken && !isExpiredOrNearing) {
-        accessToken = storedToken;
-        startConnectionKeepAlive();
-        await syncAuthSnapshotToBackground(expiresAt);
-        emitConnectionState(true);
-        return true;
+          // If storedToken is still not expired
+          if (storedToken && !isExpiredOrNearing) {
+            accessToken = storedToken;
+            startConnectionKeepAlive();
+            await syncAuthSnapshotToBackground(expiresAt);
+            emitConnectionState(true);
+            return true;
+          }
+
+          // Preserve connected status if durable credentials still exist (transient refresh failure)
+          const stillHasRefresh = await hasRefreshToken();
+          if (stillHasRefresh || nativeHasAccountCached) {
+              startConnectionKeepAlive();
+              return false;
+          }
+      } catch (e) {
+          console.error("Error restoring session", e);
       }
-  } catch (e) {
-      console.error("Error restoring session", e);
+      accessToken = null;
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          emitConnectionState(false);
+      }
+      return false;
+  };
+
+  if (forceRefresh) {
+      return runRestore();
   }
-  accessToken = null;
-  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-      emitConnectionState(false);
+
+  ongoingRestorePromise = runRestore();
+  try {
+      return await ongoingRestorePromise;
+  } finally {
+      ongoingRestorePromise = null;
   }
-  return false;
 };
 
 export const signOut = async (): Promise<void> => {
     try {
         accessToken = null;
+        nativeHasAccountCached = false;
         if (keepAliveIntervalId) {
             clearInterval(keepAliveIntervalId);
             keepAliveIntervalId = null;

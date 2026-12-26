@@ -782,28 +782,16 @@ const App: React.FC = () => {
       void runAutomaticDriveOtaCheckRef.current?.(hasPendingNativeUpgrade);
     }, hasPendingNativeUpgrade ? 1200 : 4500);
 
-    // Restore Drive connection state and backup list silently without forcing an unscheduled sync
-    googleDrive.restoreSession().then(async (restored) => {
-      const health = await googleDrive.getSessionHealth().catch(() => null);
-      const isOnlineNow = typeof navigator === "undefined" ? true : navigator.onLine !== false;
-      const effectivelyConnected =
-        restored ||
-        Boolean(health?.hasAccessToken) ||
-        Boolean(health?.hasRefreshToken) ||
-        (!isOnlineNow && Boolean(health?.permanentlyConnected));
-
-      if (effectivelyConnected) {
-        setIsDriveConnected(true);
-        if (restored && isOnlineNow) {
-          googleDrive
-            .listBackups()
-            .then((files) => setCloudFiles(files || []))
-            .catch(() => {});
+    // Optimistically reflect locally persisted cloud session on mount.
+    // The configured network restoreSession() runs inside loadAllData() right after googleDrive.setConfig().
+    googleDrive
+      .hasPersistentSession()
+      .then((persisted) => {
+        if (persisted) {
+          setIsDriveConnected(true);
         }
-      } else if (health?.needsReconnect) {
-        setIsDriveConnected(false);
-      }
-    }).catch(() => {});
+      })
+      .catch(() => {});
 
     return () => {
       clearTimeout(otaStartupTimer);
@@ -4161,6 +4149,12 @@ const App: React.FC = () => {
         finalConnected || (await googleDrive.restoreSession());
       if (hasTokenAvailable) {
         setIsDriveConnected(true);
+        if (typeof navigator === "undefined" || navigator.onLine !== false) {
+          googleDrive
+            .listBackups()
+            .then((files) => setCloudFiles(files || []))
+            .catch(() => {});
+        }
         let settingsToSync = useAppStore.getState().settings;
         if (!settingsToSync.googleDriveConnectedUser?.email) {
           try {
@@ -4251,6 +4245,13 @@ const App: React.FC = () => {
               await backgroundSync.markSyncDeferredInIDB(!onlineOk ? "offline" : "waiting-wifi");
             }
           }
+        }
+      } else {
+        const health = await googleDrive.getSessionHealth().catch(() => null);
+        if (health?.connected || health?.hasRefreshToken) {
+          setIsDriveConnected(true);
+        } else if (health?.needsReconnect || health?.sessionState === "disconnected") {
+          setIsDriveConnected(false);
         }
       }
       if (Capacitor.isNativePlatform()) {

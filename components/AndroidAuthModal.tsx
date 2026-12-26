@@ -134,14 +134,15 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
       googleDrive.getLastConnectedEmail().catch(() => null),
       googleDrive.hasClientSecretAvailable(undefined, clientSecret).catch(() => false),
       googleDrive.preparePkcePair().catch(() => null),
+      googleDrive.hasRefreshToken().catch(() => false),
     ])
-      .then(([lastEmail, hasSecret, pkce]) => {
+      .then(([lastEmail, hasSecret, pkce, hasRf]) => {
         if (cancelled) return;
         const url = googleDrive.buildGoogleOAuthUrl({
           clientId: effectiveClientId,
           redirectUri: effectiveRedirect,
           loginHint: lastEmail,
-          forceConsent: false,
+          forceConsent: Boolean(hasSecret && !hasRf),
           responseType: hasSecret ? "code" : "token",
           codeChallenge: hasSecret ? pkce?.challenge : undefined,
         });
@@ -153,7 +154,7 @@ export const AndroidAuthModal: React.FC<AndroidAuthModalProps> = ({
           googleDrive.buildGoogleOAuthUrl({
             clientId: effectiveClientId,
             redirectUri: effectiveRedirect,
-            forceConsent: false,
+            forceConsent: Boolean(clientSecret?.trim()),
             responseType: clientSecret?.trim() ? "code" : "token",
           })
         );

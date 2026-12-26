@@ -4711,11 +4711,14 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                 formData.googleDriveRedirectUri?.trim() ||
                                 (isDesktopId ? "http://localhost" : "https://localhost");
 
+                              const effectiveForceConsent =
+                                forceGoogleConsent ||
+                                (Boolean(serverHasOAuthSecret) && !sessionHealth?.hasRefreshToken);
                               const directAuthLink = googleDrive.buildGoogleOAuthUrl({
                                 clientId: authClientId,
                                 redirectUri: manualRedirectUri,
                                 loginHint: formData.googleDriveConnectedUser?.email || null,
-                                forceConsent: forceGoogleConsent,
+                                forceConsent: effectiveForceConsent,
                                 responseType: serverHasOAuthSecret ? "code" : "token",
                               });
 
@@ -4763,7 +4766,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                                   clientId: authClientId,
                                                   redirectUri: manualRedirectUri,
                                                   loginHint: formData.googleDriveConnectedUser?.email || null,
-                                                  forceConsent: forceGoogleConsent,
+                                                  forceConsent: effectiveForceConsent,
                                                   responseType: "code",
                                                   codeChallenge: pkce.challenge,
                                                 });
@@ -4786,7 +4789,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                                   clientId: authClientId,
                                                   redirectUri: manualRedirectUri,
                                                   loginHint: formData.googleDriveConnectedUser?.email || null,
-                                                  forceConsent: forceGoogleConsent,
+                                                  forceConsent: effectiveForceConsent,
                                                   responseType: "code",
                                                   codeChallenge: pkce.challenge,
                                                 });

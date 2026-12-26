@@ -30,6 +30,7 @@ export interface SyncAuthSnapshot {
   clientSecret: string;
   redirectUri: string;
   serverUrls: string[];
+  email?: string;
   updatedAt: number;
 }
 
@@ -232,6 +233,10 @@ export const saveSyncAuthStateToIDB = async (
       partial.serverUrls && partial.serverUrls.length > 0
         ? partial.serverUrls
         : existing.serverUrls,
+    email:
+      partial.email && partial.email.trim()
+        ? partial.email.trim()
+        : existing.email,
     expiresAt:
       partial.accessToken === null
         ? 0
@@ -262,6 +267,7 @@ export const saveSyncAuthStateToIDB = async (
           clientSecret: merged.clientSecret || "",
           proxyUrl: merged.serverUrls?.[0] || "",
           proxyUrls: merged.serverUrls || [],
+          email: merged.email || "",
         },
       })
       .catch(() => {});
@@ -580,6 +586,7 @@ export const registerBackgroundSync = async (
               clientSecret: auth.clientSecret || "",
               proxyUrl: auth.serverUrls?.[0] || "",
               proxyUrls: auth.serverUrls || [],
+              email: auth.email || "",
             }
           : undefined,
       });

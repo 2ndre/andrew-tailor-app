@@ -333,6 +333,7 @@ interface BackgroundNotificationsPlugin {
   ): Promise<{ remove: () => Promise<void> }>;
   getStoredCloudCredentials?(): Promise<{
     hasCredentials?: boolean;
+    hasNativeAccount?: boolean;
     isConnected?: boolean;
     accessToken?: string;
     refreshToken?: string;
@@ -340,6 +341,7 @@ interface BackgroundNotificationsPlugin {
     clientId?: string;
     clientSecret?: string;
     proxyUrl?: string;
+    email?: string;
     error?: string;
   }>;
   getNativeGoogleDriveToken?(options?: {
@@ -349,6 +351,7 @@ interface BackgroundNotificationsPlugin {
     token?: string;
     expiresAt?: number;
     scope?: string;
+    email?: string;
     needsRecovery?: boolean;
     error?: string;
   }>;

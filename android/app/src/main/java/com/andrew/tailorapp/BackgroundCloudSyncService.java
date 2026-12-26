@@ -851,6 +851,66 @@ public class BackgroundCloudSyncService extends JobService {
             Method getLast = signInClass.getMethod("getLastSignedInAccount", Context.class);
             Object accountObj = getLast.invoke(null, context);
             if (accountObj == null) {
+                String serverClientId = "";
+                try {
+                    int resId = context.getResources().getIdentifier("server_client_id", "string", context.getPackageName());
+                    if (resId != 0) {
+                        String val = context.getString(resId);
+                        if (val != null) serverClientId = val.trim();
+                    }
+                } catch (Throwable ignored) {}
+
+                int[] tiers = serverClientId.isEmpty()
+                    ? new int[] { 1, 2, 3 }
+                    : new int[] { 0, 1, 2, 3 };
+                for (int tier : tiers) {
+                    if (accountObj != null) break;
+                    try {
+                        Class<?> gsoClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions");
+                        Object defaultSignIn = gsoClass.getField("DEFAULT_SIGN_IN").get(null);
+                        Class<?> gsoBuilderClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignInOptions$Builder");
+                        Object builder = gsoBuilderClass.getConstructor(gsoClass).newInstance(defaultSignIn);
+                        builder.getClass().getMethod("requestEmail").invoke(builder);
+
+                        if (tier == 0 && !serverClientId.isEmpty()) {
+                            builder.getClass().getMethod("requestIdToken", String.class).invoke(builder, serverClientId);
+                        }
+                        if (tier == 0 || tier == 1) {
+                            Class<?> scopeClass = Class.forName("com.google.android.gms.common.api.Scope");
+                            Object driveScope = scopeClass.getConstructor(String.class)
+                                .newInstance("https://www.googleapis.com/auth/drive.file");
+                            Object gmailScope = scopeClass.getConstructor(String.class)
+                                .newInstance("https://www.googleapis.com/auth/gmail.send");
+                            Object extraScopes = java.lang.reflect.Array.newInstance(scopeClass, 1);
+                            java.lang.reflect.Array.set(extraScopes, 0, gmailScope);
+                            builder.getClass()
+                                .getMethod("requestScopes", scopeClass, extraScopes.getClass())
+                                .invoke(builder, driveScope, extraScopes);
+                        } else if (tier == 2) {
+                            Class<?> scopeClass = Class.forName("com.google.android.gms.common.api.Scope");
+                            Object driveScope = scopeClass.getConstructor(String.class)
+                                .newInstance("https://www.googleapis.com/auth/drive.file");
+                            Object emptyScopes = java.lang.reflect.Array.newInstance(scopeClass, 0);
+                            builder.getClass()
+                                .getMethod("requestScopes", scopeClass, emptyScopes.getClass())
+                                .invoke(builder, driveScope, emptyScopes);
+                        }
+
+                        Object gso = builder.getClass().getMethod("build").invoke(builder);
+                        Method getClient = signInClass.getMethod("getClient", Context.class, gsoClass);
+                        Object signInClient = getClient.invoke(null, context, gso);
+                        Object task = signInClient.getClass().getMethod("silentSignIn").invoke(signInClient);
+
+                        Class<?> tasksClass = Class.forName("com.google.android.gms.tasks.Tasks");
+                        Class<?> taskBaseClass = Class.forName("com.google.android.gms.tasks.Task");
+                        Method awaitMethod = tasksClass.getMethod("await", taskBaseClass, long.class, java.util.concurrent.TimeUnit.class);
+                        accountObj = awaitMethod.invoke(null, task, 8L, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (Throwable silentErr) {
+                        Log.d(TAG, "silentSignIn tier " + tier + " unavailable: " + silentErr.getMessage());
+                    }
+                }
+            }
+            if (accountObj == null) {
                 return new TokenRefreshResult(null, false);
             }
             Method getAccount = accountObj.getClass().getMethod("getAccount");
