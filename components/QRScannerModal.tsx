@@ -43,10 +43,18 @@ import {
 } from "../services/hapticsService";
 import { formatArabicError } from "../services/errorHelper";
 
+export interface QRScanFeedback {
+  status?: "ok" | "error" | "duplicate";
+  message?: string;
+}
+
 interface QRScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onScan: (code: string, meta?: { continuous?: boolean }) => void;
+  onScan: (
+    code: string,
+    meta?: { continuous?: boolean },
+  ) => void | QRScanFeedback;
   allowContinuous?: boolean;
 }
 
@@ -461,6 +469,8 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
   const [lastScanToast, setLastScanToast] = useState<{
     code: string;
     formatLabel?: string;
+    status?: "ok" | "error" | "duplicate";
+    message?: string;
   } | null>(null);
 
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
@@ -665,27 +675,61 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
         scanCompletedRef.current = true;
       }
 
-      if (appSettings.cameraScanFeedback !== false) {
-        playScanSuccess();
-        hapticNotificationSuccess();
-        if (navigator.vibrate) {
-          try {
-            navigator.vibrate(150);
-          } catch {}
-        }
-      }
-
       if (isContinuous) {
-        setScanCount((c) => c + 1);
-        setLastScanToast({ code: cleaned, formatLabel });
+        let feedback: QRScanFeedback | void;
+        try {
+          feedback = onScanRef.current(cleaned, { continuous: true });
+        } catch (err) {
+          console.warn("Continuous scan handler error:", err);
+          feedback = { status: "error", message: "تعذر معالجة الباركود" };
+        }
+
+        const status = feedback?.status || "ok";
+        if (status === "ok") {
+          setScanCount((c) => c + 1);
+          if (appSettings.cameraScanFeedback !== false) {
+            try {
+              playScanSuccess();
+              hapticNotificationSuccess();
+              if (navigator.vibrate) {
+                navigator.vibrate(150);
+              }
+            } catch {}
+          }
+        } else {
+          if (appSettings.cameraScanFeedback !== false) {
+            try {
+              playError();
+              hapticNotificationError();
+              if (navigator.vibrate) {
+                navigator.vibrate([80, 60, 80]);
+              }
+            } catch {}
+          }
+        }
+
+        setLastScanToast({
+          code: cleaned,
+          formatLabel,
+          status,
+          message: feedback?.message,
+        });
         if (toastTimerRef.current !== null) {
           window.clearTimeout(toastTimerRef.current);
         }
         toastTimerRef.current = window.setTimeout(() => {
           setLastScanToast(null);
         }, 1800);
-        onScanRef.current(cleaned, { continuous: true });
       } else {
+        if (appSettings.cameraScanFeedback !== false) {
+          try {
+            playScanSuccess();
+            hapticNotificationSuccess();
+            if (navigator.vibrate) {
+              navigator.vibrate(150);
+            }
+          } catch {}
+        }
         void stopScanner();
         onCloseRef.current();
         onScanRef.current(cleaned, { continuous: false });
@@ -698,6 +742,9 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
       stopScanner,
     ],
   );
+
+  const handleScanSuccessRef = useRef(handleScanSuccess);
+  handleScanSuccessRef.current = handleScanSuccess;
 
   // Capture external USB/Bluetooth hardware scanners while camera modal is open
   useBarcodeScanner(
@@ -1034,203 +1081,236 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
           targetCtx.drawImage(video, sx, sy, sw, sh, quietZonePx, quietZonePx, drawW, drawH);
         };
 
+        const scheduleNextTick = () => {
+          if (currentSession !== sessionIdRef.current || scanCompletedRef.current) {
+            return;
+          }
+          if (detectorRafRef.current !== null) {
+            cancelAnimationFrame(detectorRafRef.current);
+          }
+          detectorRafRef.current = requestAnimationFrame(tickDetect);
+        };
+
+        let lastResumeCheckTs = 0;
+
         const tickDetect = async (ts: number) => {
+          detectorRafRef.current = null;
           if (currentSession !== sessionIdRef.current || scanCompletedRef.current) {
             return;
           }
 
-          const video = videoRef.current;
-          const activeFilter = formatFilterRef.current;
-          const activeDetector = nativeDetectorRef.current;
-          const syncReader = syncReaderRef.current;
+          try {
+            const video = videoRef.current;
+            const activeFilter = formatFilterRef.current;
+            const activeDetector = nativeDetectorRef.current;
+            const syncReader = syncReaderRef.current;
 
-          if (
-            video &&
-            video.readyState >= 2 &&
-            video.videoWidth > 0 &&
-            video.videoHeight > 0 &&
-            syncReader
-          ) {
-            if (!markedVideoReady) {
-              markedVideoReady = true;
-              setVideoReady(true);
-            }
-            // 1. Native BarcodeDetector pass (full frame every ~85ms)
-            if (activeDetector && ts - lastDetectorTs >= 85) {
-              lastDetectorTs = ts;
-              try {
-                const barcodes = await activeDetector.detect(video);
-                if (
-                  currentSession === sessionIdRef.current &&
-                  Array.isArray(barcodes) &&
-                  barcodes.length > 0 &&
-                  barcodes[0]?.rawValue
-                ) {
-                  handleScanSuccess(
-                    barcodes[0].rawValue,
-                    formatDetectorName(barcodes[0].format),
-                  );
-                  return;
-                }
-              } catch {}
+            if (video && video.paused && !video.ended && video.srcObject && ts - lastResumeCheckTs > 800) {
+              lastResumeCheckTs = ts;
+              video.play().catch(() => {});
             }
 
-            // 2. Multi-pass ROI + Linear Strip + Contrast/Sharpen + Rotate + Invert pipeline
-            if (roiCtx && ts - lastZxingTs >= 80) {
-              lastZxingTs = ts;
-              const pass = cycleStep % 6;
-              cycleStep += 1;
-
-              const dZoom = digitalZoomRef.current;
-              const defaultShape =
-                activeFilter === "1d_only"
-                  ? "linear_strip"
-                  : activeFilter === "qr_only"
-                    ? "qr_square"
-                    : "balanced";
-
-              try {
-                if (pass === 4) {
-                  // Full frame (helps oversized QR sheets or distant barcodes)
-                  drawFrameWithQuietZone(
-                    video,
-                    0,
-                    0,
-                    video.videoWidth,
-                    video.videoHeight,
-                    roiCanvas,
-                    roiCtx,
-                    920,
-                    20,
-                  );
-                } else if (pass === 2 && activeFilter !== "qr_only") {
-                  // Dedicated wide horizontal 1D strip pass (super sharp on Code128 / EAN-13)
-                  const stripRoi = computeVideoScanRoi(video, "linear_strip", dZoom);
-                  drawFrameWithQuietZone(
-                    video,
-                    stripRoi.sx,
-                    stripRoi.sy,
-                    stripRoi.sw,
-                    stripRoi.sh,
-                    roiCanvas,
-                    roiCtx,
-                    1120,
-                    28,
-                  );
-                } else {
-                  const roi = computeVideoScanRoi(video, defaultShape, dZoom);
-                  drawFrameWithQuietZone(
-                    video,
-                    roi.sx,
-                    roi.sy,
-                    roi.sw,
-                    roi.sh,
-                    roiCanvas,
-                    roiCtx,
-                    activeFilter === "1d_only" ? 1120 : 900,
-                    24,
-                  );
-                }
-
-                // Native detector on cropped/zoomed ROI on pass 0
-                if (activeDetector && pass === 0) {
-                  try {
-                    const roiBarcodes = await activeDetector.detect(roiCanvas);
-                    if (
-                      currentSession === sessionIdRef.current &&
-                      Array.isArray(roiBarcodes) &&
-                      roiBarcodes.length > 0 &&
-                      roiBarcodes[0]?.rawValue
-                    ) {
-                      handleScanSuccess(
-                        roiBarcodes[0].rawValue,
-                        formatDetectorName(roiBarcodes[0].format),
-                      );
-                      return;
-                    }
-                  } catch {}
-                }
-
-                if (pass === 0 || pass === 4) {
-                  const found = decodeCanvasSync(roiCanvas, syncReader);
-                  if (found && currentSession === sessionIdRef.current) {
-                    handleScanSuccess(found.text, found.formatLabel);
+            if (
+              video &&
+              video.readyState >= 2 &&
+              video.videoWidth > 0 &&
+              video.videoHeight > 0 &&
+              syncReader
+            ) {
+              if (!markedVideoReady) {
+                markedVideoReady = true;
+                setVideoReady(true);
+              }
+              // 1. Native BarcodeDetector pass (full frame every ~85ms)
+              if (activeDetector && ts - lastDetectorTs >= 85) {
+                lastDetectorTs = ts;
+                try {
+                  const barcodes = await activeDetector.detect(video);
+                  if (
+                    currentSession === sessionIdRef.current &&
+                    Array.isArray(barcodes) &&
+                    barcodes.length > 0 &&
+                    barcodes[0]?.rawValue
+                  ) {
+                    handleScanSuccessRef.current(
+                      barcodes[0].rawValue,
+                      formatDetectorName(barcodes[0].format),
+                    );
                     return;
                   }
-                } else if (pass === 1 || pass === 2) {
-                  // Contrast stretch + horizontal sharpen for thin/faint thermal barcode labels
-                  if (appSettings.cameraHighContrastEnhance !== false) {
-                    applyAdaptiveContrast(roiCanvas, roiCtx);
-                    if (pass === 2 || activeFilter === "1d_only") {
-                      applyHorizontalSharpen(roiCanvas, roiCtx);
-                    }
+                } catch {}
+              }
+
+              // 2. Multi-pass ROI + Linear Strip + Contrast/Sharpen + Rotate + Invert pipeline
+              if (roiCtx && ts - lastZxingTs >= 80) {
+                lastZxingTs = ts;
+                const pass = cycleStep % 6;
+                cycleStep += 1;
+
+                const dZoom = digitalZoomRef.current;
+                const defaultShape =
+                  activeFilter === "1d_only"
+                    ? "linear_strip"
+                    : activeFilter === "qr_only"
+                      ? "qr_square"
+                      : "balanced";
+
+                try {
+                  if (pass === 4) {
+                    // Full frame (helps oversized QR sheets or distant barcodes)
+                    drawFrameWithQuietZone(
+                      video,
+                      0,
+                      0,
+                      video.videoWidth,
+                      video.videoHeight,
+                      roiCanvas,
+                      roiCtx,
+                      920,
+                      20,
+                    );
+                  } else if (pass === 2 && activeFilter !== "qr_only") {
+                    // Dedicated wide horizontal 1D strip pass (super sharp on Code128 / EAN-13)
+                    const stripRoi = computeVideoScanRoi(video, "linear_strip", dZoom);
+                    drawFrameWithQuietZone(
+                      video,
+                      stripRoi.sx,
+                      stripRoi.sy,
+                      stripRoi.sw,
+                      stripRoi.sh,
+                      roiCanvas,
+                      roiCtx,
+                      1120,
+                      28,
+                    );
+                  } else {
+                    const roi = computeVideoScanRoi(video, defaultShape, dZoom);
+                    drawFrameWithQuietZone(
+                      video,
+                      roi.sx,
+                      roi.sy,
+                      roi.sw,
+                      roi.sh,
+                      roiCanvas,
+                      roiCtx,
+                      activeFilter === "1d_only" ? 1120 : 900,
+                      24,
+                    );
                   }
-                  if (activeDetector) {
+
+                  // Native detector on cropped/zoomed ROI on pass 0
+                  if (activeDetector && pass === 0) {
                     try {
-                      const enhancedBarcodes = await activeDetector.detect(roiCanvas);
+                      const roiBarcodes = await activeDetector.detect(roiCanvas);
                       if (
                         currentSession === sessionIdRef.current &&
-                        Array.isArray(enhancedBarcodes) &&
-                        enhancedBarcodes.length > 0 &&
-                        enhancedBarcodes[0]?.rawValue
+                        Array.isArray(roiBarcodes) &&
+                        roiBarcodes.length > 0 &&
+                        roiBarcodes[0]?.rawValue
                       ) {
-                        handleScanSuccess(
-                          enhancedBarcodes[0].rawValue,
-                          formatDetectorName(enhancedBarcodes[0].format),
+                        handleScanSuccessRef.current(
+                          roiBarcodes[0].rawValue,
+                          formatDetectorName(roiBarcodes[0].format),
                         );
                         return;
                       }
                     } catch {}
                   }
-                  const foundEnhanced = decodeCanvasSync(roiCanvas, syncReader);
-                  if (foundEnhanced && currentSession === sessionIdRef.current) {
-                    handleScanSuccess(foundEnhanced.text, foundEnhanced.formatLabel);
-                    return;
-                  }
-                } else if (pass === 3 && rotatedCtx && activeFilter !== "qr_only") {
-                  // 90-degree rotated ROI for vertically held 1D linear tags
-                  const rw = roiCanvas.height;
-                  const rh = roiCanvas.width;
-                  if (rotatedCanvas.width !== rw || rotatedCanvas.height !== rh) {
-                    rotatedCanvas.width = rw;
-                    rotatedCanvas.height = rh;
-                  }
-                  rotatedCtx.save();
-                  rotatedCtx.fillStyle = "#ffffff";
-                  rotatedCtx.fillRect(0, 0, rw, rh);
-                  rotatedCtx.translate(rw / 2, rh / 2);
-                  rotatedCtx.rotate(Math.PI / 2);
-                  rotatedCtx.drawImage(roiCanvas, -roiCanvas.width / 2, -roiCanvas.height / 2);
-                  rotatedCtx.restore();
 
-                  let foundRotated = decodeCanvasSync(rotatedCanvas, syncReader);
-                  if (!foundRotated && appSettings.cameraHighContrastEnhance !== false) {
-                    applyAdaptiveContrast(rotatedCanvas, rotatedCtx);
-                    foundRotated = decodeCanvasSync(rotatedCanvas, syncReader);
+                  if (pass === 0 || pass === 4) {
+                    const found = decodeCanvasSync(roiCanvas, syncReader);
+                    if (found && currentSession === sessionIdRef.current) {
+                      handleScanSuccessRef.current(found.text, found.formatLabel);
+                      return;
+                    }
+                  } else if (pass === 1 || pass === 2) {
+                    // Contrast stretch + horizontal sharpen for thin/faint thermal barcode labels
+                    if (appSettings.cameraHighContrastEnhance !== false) {
+                      applyAdaptiveContrast(roiCanvas, roiCtx);
+                      if (pass === 2 || activeFilter === "1d_only") {
+                        applyHorizontalSharpen(roiCanvas, roiCtx);
+                      }
+                    }
+                    if (activeDetector) {
+                      try {
+                        const enhancedBarcodes = await activeDetector.detect(roiCanvas);
+                        if (
+                          currentSession === sessionIdRef.current &&
+                          Array.isArray(enhancedBarcodes) &&
+                          enhancedBarcodes.length > 0 &&
+                          enhancedBarcodes[0]?.rawValue
+                        ) {
+                          handleScanSuccessRef.current(
+                            enhancedBarcodes[0].rawValue,
+                            formatDetectorName(enhancedBarcodes[0].format),
+                          );
+                          return;
+                        }
+                      } catch {}
+                    }
+                    const foundEnhanced = decodeCanvasSync(roiCanvas, syncReader);
+                    if (foundEnhanced && currentSession === sessionIdRef.current) {
+                      handleScanSuccessRef.current(
+                        foundEnhanced.text,
+                        foundEnhanced.formatLabel,
+                      );
+                      return;
+                    }
+                  } else if (pass === 3 && rotatedCtx && activeFilter !== "qr_only") {
+                    // 90-degree rotated ROI for vertically held 1D linear tags
+                    const rw = roiCanvas.height;
+                    const rh = roiCanvas.width;
+                    if (rotatedCanvas.width !== rw || rotatedCanvas.height !== rh) {
+                      rotatedCanvas.width = rw;
+                      rotatedCanvas.height = rh;
+                    }
+                    rotatedCtx.save();
+                    rotatedCtx.fillStyle = "#ffffff";
+                    rotatedCtx.fillRect(0, 0, rw, rh);
+                    rotatedCtx.translate(rw / 2, rh / 2);
+                    rotatedCtx.rotate(Math.PI / 2);
+                    rotatedCtx.drawImage(
+                      roiCanvas,
+                      -roiCanvas.width / 2,
+                      -roiCanvas.height / 2,
+                    );
+                    rotatedCtx.restore();
+
+                    let foundRotated = decodeCanvasSync(rotatedCanvas, syncReader);
+                    if (!foundRotated && appSettings.cameraHighContrastEnhance !== false) {
+                      applyAdaptiveContrast(rotatedCanvas, rotatedCtx);
+                      foundRotated = decodeCanvasSync(rotatedCanvas, syncReader);
+                    }
+                    if (foundRotated && currentSession === sessionIdRef.current) {
+                      handleScanSuccessRef.current(
+                        foundRotated.text,
+                        foundRotated.formatLabel,
+                      );
+                      return;
+                    }
+                  } else if (pass === 5) {
+                    // Inverted polarity pass for white-on-black dark labels
+                    applyInvertCanvas(roiCanvas, roiCtx);
+                    const foundInverted = decodeCanvasSync(roiCanvas, syncReader);
+                    if (foundInverted && currentSession === sessionIdRef.current) {
+                      handleScanSuccessRef.current(
+                        foundInverted.text,
+                        foundInverted.formatLabel,
+                      );
+                      return;
+                    }
                   }
-                  if (foundRotated && currentSession === sessionIdRef.current) {
-                    handleScanSuccess(foundRotated.text, foundRotated.formatLabel);
-                    return;
-                  }
-                } else if (pass === 5) {
-                  // Inverted polarity pass for white-on-black dark labels
-                  applyInvertCanvas(roiCanvas, roiCtx);
-                  const foundInverted = decodeCanvasSync(roiCanvas, syncReader);
-                  if (foundInverted && currentSession === sessionIdRef.current) {
-                    handleScanSuccess(foundInverted.text, foundInverted.formatLabel);
-                    return;
-                  }
+                } catch {
+                  // Continue seamlessly
                 }
-              } catch {
-                // Continue seamlessly
               }
             }
+          } finally {
+            scheduleNextTick();
           }
-
-          detectorRafRef.current = requestAnimationFrame(tickDetect);
         };
 
-        detectorRafRef.current = requestAnimationFrame(tickDetect);
+        scheduleNextTick();
       } catch (err: any) {
         if (currentSession !== sessionIdRef.current) return;
         console.warn("Web Camera Scan Notice:", err);
@@ -1710,6 +1790,10 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
                 const next = !continuousMode;
                 setContinuousMode(next);
                 continuousModeRef.current = next;
+                if (next) {
+                  scanCompletedRef.current = false;
+                  lastScannedRef.current = { code: "", ts: 0 };
+                }
                 if (isNative && next && usingNativeOverlay) {
                   void stopScanner().then(() => startWebScanner());
                 }
@@ -1814,10 +1898,18 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
             )}
 
             {lastScanToast && continuousMode && (
-              <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap bg-emerald-600/95 text-white px-3.5 py-1.5 rounded-xl text-xs font-black border border-emerald-300/60 animate-fade-in tabular-nums">
-                تم الالتقاط #{scanCount}
-                {lastScanToast.formatLabel ? ` · ${lastScanToast.formatLabel}` : ""}
-                {` · ${lastScanToast.code}`}
+              <div
+                className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 max-w-[92%] truncate whitespace-nowrap text-white px-3.5 py-1.5 rounded-xl text-xs font-black border animate-fade-in tabular-nums ${
+                  lastScanToast.status === "error"
+                    ? "bg-red-600/95 border-red-300/60"
+                    : lastScanToast.status === "duplicate"
+                      ? "bg-amber-600/95 border-amber-300/60"
+                      : "bg-emerald-600/95 border-emerald-300/60"
+                }`}
+              >
+                {lastScanToast.status === "ok" || !lastScanToast.status
+                  ? `تم الالتقاط #${scanCount}${lastScanToast.formatLabel ? ` · ${lastScanToast.formatLabel}` : ""}${lastScanToast.message ? ` · ${lastScanToast.message}` : ` · ${lastScanToast.code}`}`
+                  : `${lastScanToast.message || "تعذر إضافة الباركود"} · ${lastScanToast.code}`}
               </div>
             )}
           </div>

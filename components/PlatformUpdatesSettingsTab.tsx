@@ -3118,11 +3118,14 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                                 <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                   {run.jobs.map((job) => {
                                     const jobOk = job.status === "completed" && job.conclusion === "success";
+                                    const jobCancelled =
+                                      job.status === "completed" && job.conclusion === "cancelled";
                                     const jobFail =
                                       job.status === "completed" &&
                                       Boolean(job.conclusion) &&
                                       job.conclusion !== "success" &&
-                                      job.conclusion !== "skipped";
+                                      job.conclusion !== "skipped" &&
+                                      job.conclusion !== "cancelled";
                                     const jobRunning = job.status === "in_progress" || job.status === "queued";
                                     return (
                                       <button
@@ -3137,15 +3140,17 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                                         className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border transition ${
                                           jobOk
                                             ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60"
-                                            : jobFail
-                                              ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60 hover:bg-red-100"
-                                              : jobRunning
-                                                ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
-                                                : "bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700"
+                                            : jobCancelled
+                                              ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60 hover:bg-amber-100"
+                                              : jobFail
+                                                ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60 hover:bg-red-100"
+                                                : jobRunning
+                                                  ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
+                                                  : "bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700"
                                         }`}
                                       >
                                         <span>{formatJobPlatformShortLabel(job)}</span>
-                                        <span>{jobOk ? "✓" : jobFail ? "✗" : jobRunning ? "…" : "—"}</span>
+                                        <span>{jobOk ? "✓" : jobCancelled ? "⊘" : jobFail ? "✗" : jobRunning ? "…" : "—"}</span>
                                       </button>
                                     );
                                   })}
@@ -3306,11 +3311,14 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                                           selectedDiagJobIdMap[run.id] === job.id ||
                                           (!selectedDiagJobIdMap[run.id] && diag.failedJobName === job.name);
                                         const jobOk = job.status === "completed" && job.conclusion === "success";
+                                        const jobCancelled =
+                                          job.status === "completed" && job.conclusion === "cancelled";
                                         const jobFail =
                                           job.status === "completed" &&
                                           Boolean(job.conclusion) &&
                                           job.conclusion !== "success" &&
-                                          job.conclusion !== "skipped";
+                                          job.conclusion !== "skipped" &&
+                                          job.conclusion !== "cancelled";
                                         return (
                                           <button
                                             key={`diag-job-${job.id}`}
@@ -3328,14 +3336,24 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                                             }${
                                               jobOk
                                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60"
-                                                : jobFail
-                                                  ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60"
-                                                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                                                : jobCancelled
+                                                  ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
+                                                  : jobFail
+                                                    ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60"
+                                                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
                                             }`}
                                           >
                                             <span>{formatJobPlatformShortLabel(job)}</span>
                                             <span>
-                                              {jobOk ? "نجح ✓" : jobFail ? "فشل ✗" : job.conclusion === "skipped" ? "تُخطي" : job.status}
+                                              {jobOk
+                                                ? "نجح ✓"
+                                                : jobCancelled
+                                                  ? "ملغى ⊘"
+                                                  : jobFail
+                                                    ? "فشل ✗"
+                                                    : job.conclusion === "skipped"
+                                                      ? "تُخطي"
+                                                      : job.status}
                                             </span>
                                           </button>
                                         );

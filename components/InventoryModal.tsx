@@ -66,7 +66,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import ConfirmModal from "./ConfirmModal";
-import QRScannerModal from "./QRScannerModal";
+import QRScannerModal, { type QRScanFeedback } from "./QRScannerModal";
 import PrintPreviewModal from "./PrintPreviewModal";
 import QuickReturnModal from "./QuickReturnModal";
 import { normalizeSecurityDigits } from "../services/cryptoService";
@@ -880,10 +880,44 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     }
   };
 
+  const getCartUsedBarcodesForItem = (
+    targetCart: typeof cart,
+    itemId: string,
+  ): Set<string> => {
+    const used = new Set<string>();
+    targetCart.forEach((c) => {
+      if (c.item.id === itemId && c.instance?.barcode) {
+        used.add(c.instance.barcode);
+      }
+    });
+    return used;
+  };
+
+  const getCartTotalQtyForItem = (
+    targetCart: typeof cart,
+    itemId: string,
+  ): number =>
+    targetCart.reduce((sum, c) => (c.item.id === itemId ? sum + c.qty : sum), 0);
+
+  const getNextAvailableInstance = (
+    item: InventoryItem,
+    targetCart: typeof cart,
+  ): InventoryInstance | undefined => {
+    if (item.isService) return undefined;
+    const used = getCartUsedBarcodesForItem(targetCart, item.id);
+    const available = item.instances
+      .filter((i) => i.status === "available" && !used.has(i.barcode))
+      .sort((a, b) => a.serial - b.serial);
+    return available[0];
+  };
+
   const addToCart = (item: InventoryItem) => {
-    const stockCount = item.isService
-      ? 9999
-      : item.instances.filter((i) => i.status === "available").length;
+    const availableInstances = item.isService
+      ? []
+      : item.instances
+          .filter((i) => i.status === "available")
+          .sort((a, b) => a.serial - b.serial);
+    const stockCount = item.isService ? 9999 : availableInstances.length;
     if (settings.preventNegativeStock && stockCount <= 0 && !item.isService) {
       showDialog({
         title: "نقص في الكمية",
@@ -901,24 +935,75 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       });
       return;
     }
+
+    const totalInCart = getCartTotalQtyForItem(cart, item.id);
+    const hasInstanceInCart = cart.some(
+      (c) => c.item.id === item.id && Boolean(c.instance?.barcode),
+    );
+
+    if (hasInstanceInCart && !item.isService) {
+      if (totalInCart >= stockCount) {
+        playError();
+        showDialog({
+          title: "باركود مكرر",
+          message:
+            "تمت إضافة جميع القطع المتاحة لهذا الصنف بالفعل في السلة ولا يمكن تكرار نفس الباركود.",
+          variant: "info",
+        });
+        return;
+      }
+      const nextInstance = getNextAvailableInstance(item, cart);
+      if (!nextInstance) {
+        playError();
+        showDialog({
+          title: "باركود مكرر",
+          message:
+            "لا توجد قطع أخرى بباركود مختلف متاحة لهذا الصنف في المخزون.",
+          variant: "info",
+        });
+        return;
+      }
+      setCart((prev) => {
+        const used = getCartUsedBarcodesForItem(prev, item.id);
+        if (used.has(nextInstance.barcode)) return prev;
+        if (getCartTotalQtyForItem(prev, item.id) >= stockCount) return prev;
+        return [
+          ...prev,
+          { item, instance: nextInstance, price: item.sellingPrice, qty: 1 },
+        ];
+      });
+      playScanSuccess();
+      focusPosSearchIfEnabled();
+      return;
+    }
+
+    if (
+      settings.preventNegativeStock &&
+      !item.isService &&
+      totalInCart >= stockCount
+    ) {
+      playError();
+      showDialog({
+        title: "كمية غير كافية",
+        message: "الكمية المطلوبة أكبر من المتاح في المخزون.",
+        variant: "info",
+      });
+      return;
+    }
+
     setCart((prev) => {
+      if (
+        settings.preventNegativeStock &&
+        !item.isService &&
+        getCartTotalQtyForItem(prev, item.id) >= stockCount
+      ) {
+        return prev;
+      }
       const existingIdx = prev.findIndex(
         (c) => c.item.id === item.id && !c.instance,
       );
       if (existingIdx >= 0) {
         const newCart = [...prev];
-        if (
-          settings.preventNegativeStock &&
-          !item.isService &&
-          newCart[existingIdx].qty >= stockCount
-        ) {
-          showDialog({
-            title: "كمية غير كافية",
-            message: "الكمية المطلوبة أكبر من المتاح في المخزون.",
-            variant: "info",
-          });
-          return prev;
-        }
         newCart[existingIdx] = {
           ...newCart[existingIdx],
           qty: newCart[existingIdx].qty + 1,
@@ -1057,13 +1142,28 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     }
     const cartItem = cart[idx];
     if (!cartItem) return;
+    if (cartItem.instance?.barcode && newQty > 1) {
+      playError();
+      showDialog({
+        title: "باركود فريد",
+        message:
+          "هذا السطر مرتبط بقطعة محددة برقم باركود فريد ولا يمكن تكرار نفس الباركود.",
+        variant: "info",
+      });
+      return;
+    }
     const stockCount = cartItem.item.isService
       ? 9999
       : cartItem.item.instances.filter((i) => i.status === "available").length;
+    const otherQtyInCart = cart.reduce(
+      (sum, c, i) =>
+        i !== idx && c.item.id === cartItem.item.id ? sum + c.qty : sum,
+      0,
+    );
     if (
       settings.preventNegativeStock &&
       !cartItem.item.isService &&
-      newQty > stockCount
+      otherQtyInCart + newQty > stockCount
     ) {
       showDialog({
         title: "كمية غير كافية",
@@ -1142,7 +1242,15 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
   };
 
   const handleRetrieveOrder = async (order: HeldOrder) => {
-    setCart(order.items);
+    const seenBarcodes = new Set<string>();
+    const dedupedItems = order.items.filter((c) => {
+      const bc = c.instance?.barcode?.trim().toLowerCase();
+      if (!bc) return true;
+      if (seenBarcodes.has(bc)) return false;
+      seenBarcodes.add(bc);
+      return true;
+    });
+    setCart(dedupedItems);
     setCustomerName(order.customerName === "عميل نقدي" ? "" : order.customerName || "");
     setCustomerPhone(order.customerPhone || "");
     const updated = {
@@ -1271,21 +1379,46 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     };
 
     const updatedInventory = [...inventory];
+    const claimedBarcodesByItem = new Map<string, Set<string>>();
+
+    // Reserve explicit scanned instance barcodes first so generic rows never duplicate them
+    cart.forEach((c) => {
+      if (c.instance?.barcode) {
+        if (!claimedBarcodesByItem.has(c.item.id)) {
+          claimedBarcodesByItem.set(c.item.id, new Set());
+        }
+        claimedBarcodesByItem.get(c.item.id)!.add(c.instance.barcode);
+      }
+    });
+
+    const assignedBarcodesByItem = new Map<string, Set<string>>();
 
     cart.forEach((c) => {
       if (!c.item.isService && !c.item.id.startsWith("ext-")) {
         const itemIndex = updatedInventory.findIndex((i) => i.id === c.item.id);
         if (itemIndex >= 0) {
           const item = updatedInventory[itemIndex];
+          const explicitClaimed =
+            claimedBarcodesByItem.get(c.item.id) || new Set<string>();
+          if (!assignedBarcodesByItem.has(c.item.id)) {
+            assignedBarcodesByItem.set(c.item.id, new Set<string>());
+          }
+          const alreadyAssigned = assignedBarcodesByItem.get(c.item.id)!;
+
           const availableInstances = item.instances
-            .filter((i) => i.status === "available")
+            .filter(
+              (i) => i.status === "available" && !alreadyAssigned.has(i.barcode),
+            )
             .sort((a, b) => a.serial - b.serial);
           const instancesToSell = c.instance
             ? availableInstances.filter((i) => i.barcode === c.instance?.barcode)
-            : availableInstances.slice(0, c.qty);
+            : availableInstances
+                .filter((i) => !explicitClaimed.has(i.barcode))
+                .slice(0, c.qty);
           const soldInstanceBarcodes = new Set(
             instancesToSell.map((i) => i.barcode),
           );
+          soldInstanceBarcodes.forEach((bc) => alreadyAssigned.add(bc));
 
           const newInstances = item.instances.map((inst) => {
             if (soldInstanceBarcodes.has(inst.barcode)) {
@@ -1430,25 +1563,40 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     setShowPrintPreview(true);
   };
 
-  const processBarcode = (rawCode: string) => {
+  const processBarcode = (
+    rawCode: string,
+    opts?: { continuous?: boolean },
+  ): QRScanFeedback => {
+    const isContinuous = Boolean(opts?.continuous);
     const code = normalizeScannedBarcode(rawCode) || rawCode.trim();
-    if (!code) return;
+    if (!code) return { status: "error", message: "باركود فارغ" };
     let foundItem: InventoryItem | undefined;
     let foundInstance: InventoryInstance | undefined;
 
+    const codeLower = code.toLowerCase();
     foundItem = inventory.find(
       (i) =>
+        !i.isDeleted &&
         !i.isDisabled &&
         i.instances.some(
-          (inst) => inst.barcode === code && inst.status === "available",
+          (inst) =>
+            inst.barcode.trim().toLowerCase() === codeLower &&
+            inst.status === "available",
         ),
     );
     if (foundItem) {
-      foundInstance = foundItem.instances.find((inst) => inst.barcode === code);
+      foundInstance = foundItem.instances.find(
+        (inst) =>
+          inst.barcode.trim().toLowerCase() === codeLower &&
+          inst.status === "available",
+      );
     } else {
       foundItem = inventory.find(
         (i) =>
-          !i.isDisabled && (i.baseBarcodePrefix === code || i.name === code),
+          !i.isDeleted &&
+          !i.isDisabled &&
+          (i.baseBarcodePrefix.trim().toLowerCase() === codeLower ||
+            i.name.trim().toLowerCase() === codeLower),
       );
     }
 
@@ -1464,25 +1612,64 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
         stockCount <= 0 &&
         !foundItem.isService
       ) {
-        playError();
-        showDialog({
-          title: "نفاد المخزون",
-          message: `المنتج "${foundItem.name}" غير متوفر حالياً ولا يمكن البيع بالسالب.`,
-          variant: "danger",
-        });
-        return;
+        if (!isContinuous) {
+          playError();
+          showDialog({
+            title: "نفاد المخزون",
+            message: `المنتج "${foundItem.name}" غير متوفر حالياً ولا يمكن البيع بالسالب.`,
+            variant: "danger",
+          });
+        }
+        return {
+          status: "error",
+          message: `نفاد المخزون: ${foundItem.name}`,
+        };
       }
 
-      setCart((prev) => {
-        if (foundInstance) {
-          if (
-            prev.some((c) => c.instance?.barcode === foundInstance?.barcode)
-          ) {
+      const totalInCart = getCartTotalQtyForItem(cart, foundItem.id);
+      const hasInstanceInCart = cart.some(
+        (c) => c.item.id === foundItem!.id && Boolean(c.instance?.barcode),
+      );
+
+      if (foundInstance) {
+        if (cart.some((c) => c.instance?.barcode === foundInstance?.barcode)) {
+          if (!isContinuous) {
             showDialog({
               title: "مكرر",
               message: "هذه القطعة موجودة بالفعل في السلة.",
               variant: "info",
             });
+          }
+          return {
+            status: "duplicate",
+            message: `موجودة بالفعل: ${foundItem.name}`,
+          };
+        }
+        if (!foundItem.isService && totalInCart >= stockCount) {
+          if (!isContinuous) {
+            playError();
+            showDialog({
+              title: "باركود مكرر",
+              message:
+                "هذا الصنف مضاف بالفعل في السلة بكامل الكمية المتاحة ولا يمكن تكرار نفس الباركود.",
+              variant: "info",
+            });
+          }
+          return {
+            status: "duplicate",
+            message: `مضاف بالفعل: ${foundItem.name}`,
+          };
+        }
+        setCart((prev) => {
+          if (
+            prev.some((c) => c.instance?.barcode === foundInstance?.barcode)
+          ) {
+            return prev;
+          }
+          if (
+            !foundItem!.isService &&
+            getCartTotalQtyForItem(prev, foundItem!.id) >= stockCount
+          ) {
             return prev;
           }
           return [
@@ -1494,27 +1681,90 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
               qty: 1,
             },
           ];
-        } else {
-          const existingIdx = prev.findIndex(
+        });
+      } else if (hasInstanceInCart && !foundItem.isService) {
+        if (totalInCart >= stockCount) {
+          if (!isContinuous) {
+            playError();
+            showDialog({
+              title: "باركود مكرر",
+              message:
+                "تمت إضافة جميع القطع المتاحة لهذا الصنف بالفعل في السلة ولا يمكن تكرار نفس الباركود.",
+              variant: "info",
+            });
+          }
+          return {
+            status: "duplicate",
+            message: `مضاف بالفعل: ${foundItem.name}`,
+          };
+        }
+        const nextInstance = getNextAvailableInstance(foundItem, cart);
+        if (!nextInstance) {
+          if (!isContinuous) {
+            playError();
+            showDialog({
+              title: "باركود مكرر",
+              message:
+                "لا توجد قطع أخرى بباركود مختلف متاحة لهذا الصنف في المخزون.",
+              variant: "info",
+            });
+          }
+          return {
+            status: "duplicate",
+            message: `لا توجد قطع إضافية: ${foundItem.name}`,
+          };
+        }
+        setCart((prev) => {
+          const used = getCartUsedBarcodesForItem(prev, foundItem!.id);
+          if (used.has(nextInstance.barcode)) return prev;
+          if (getCartTotalQtyForItem(prev, foundItem!.id) >= stockCount) {
+            return prev;
+          }
+          return [
+            ...prev,
+            {
+              item: foundItem!,
+              instance: nextInstance,
+              price: foundItem!.sellingPrice,
+              qty: 1,
+            },
+          ];
+        });
+      } else {
+        if (
+          settings.preventNegativeStock &&
+          !foundItem.isService &&
+          totalInCart >= stockCount
+        ) {
+          if (!isContinuous) {
+            showDialog({
+              title: "كمية غير كافية",
+              message: "لا يوجد رصيد إضافي لهذا الصنف في المخزن.",
+              variant: "info",
+            });
+          }
+          return {
+            status: "error",
+            message: `لا يوجد رصيد إضافي: ${foundItem.name}`,
+          };
+        }
+
+        setCart((prev) => {
+          if (
+            settings.preventNegativeStock &&
+            !foundItem!.isService &&
+            getCartTotalQtyForItem(prev, foundItem!.id) >= stockCount
+          ) {
+            return prev;
+          }
+          const prevIdx = prev.findIndex(
             (c) => c.item.id === foundItem!.id && !c.instance,
           );
-          if (existingIdx >= 0) {
-            if (
-              settings.preventNegativeStock &&
-              !foundItem!.isService &&
-              prev[existingIdx].qty >= stockCount
-            ) {
-              showDialog({
-                title: "كمية غير كافية",
-                message: "لا يوجد رصيد إضافي لهذا الصنف في المخزن.",
-                variant: "info",
-              });
-              return prev;
-            }
+          if (prevIdx >= 0) {
             const newCart = [...prev];
-            newCart[existingIdx] = {
-              ...newCart[existingIdx],
-              qty: newCart[existingIdx].qty + 1,
+            newCart[prevIdx] = {
+              ...newCart[prevIdx],
+              qty: newCart[prevIdx].qty + 1,
             };
             return newCart;
           }
@@ -1522,17 +1772,30 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
             ...prev,
             { item: foundItem!, price: foundItem!.sellingPrice, qty: 1 },
           ];
-        }
-      });
-      playScanSuccess();
+        });
+      }
+
+      if (!isContinuous) {
+        playScanSuccess();
+      }
       setSearch("");
+      return {
+        status: "ok",
+        message: foundItem.name,
+      };
     } else {
-      playError();
-      showDialog({
-        title: "خطأ",
-        message: "المنتج غير موجود أو معطل أو تم بيعه.",
-        variant: "danger",
-      });
+      if (!isContinuous) {
+        playError();
+        showDialog({
+          title: "خطأ",
+          message: "المنتج غير موجود أو معطل أو تم بيعه.",
+          variant: "danger",
+        });
+      }
+      return {
+        status: "error",
+        message: "المنتج غير موجود",
+      };
     }
   };
 
@@ -1880,9 +2143,24 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
 
   const generateRandomBarcode = () => {
     const prefix = (settings.inventoryBarcodePrefix || "").trim();
-    const randomCode = `${prefix}${Math.floor(
-      10000000 + Math.random() * 90000000,
-    ).toString()}`;
+    const existing = new Set(
+      inventory
+        .filter((i) => !i.isDeleted)
+        .map((i) => i.baseBarcodePrefix.trim().toLowerCase()),
+    );
+    let randomCode = "";
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const candidate = `${prefix}${Math.floor(
+        10000000 + Math.random() * 90000000,
+      ).toString()}`;
+      if (!existing.has(candidate.toLowerCase())) {
+        randomCode = candidate;
+        break;
+      }
+    }
+    if (!randomCode) {
+      randomCode = `${prefix}${Date.now().toString().slice(-8)}`;
+    }
     setEditingItem((prev) => ({ ...prev, baseBarcodePrefix: randomCode }));
     playClick();
   };
@@ -2051,13 +2329,24 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
     }, 3000);
   };
 
-  const handleStocktakingScan = (rawCode: string) => {
+  const handleStocktakingScan = (
+    rawCode: string,
+    opts?: { continuous?: boolean },
+  ): QRScanFeedback => {
+    const isContinuous = Boolean(opts?.continuous);
     const code = normalizeScannedBarcode(rawCode) || rawCode.trim();
-    if (!code) return;
+    if (!code) return { status: "error", message: "باركود فارغ" };
     setStocktakingSearch("");
 
+    const codeLower = code.toLowerCase();
     const matchedByInstance = inventory.find(
-      (i) => !i.isDeleted && !i.isService && i.instances.some((inst) => inst.barcode === code),
+      (i) =>
+        !i.isDeleted &&
+        !i.isService &&
+        i.instances.some((inst) => inst.barcode.trim().toLowerCase() === codeLower),
+    );
+    const matchedInstanceObj = matchedByInstance?.instances.find(
+      (inst) => inst.barcode.trim().toLowerCase() === codeLower,
     );
     const item =
       matchedByInstance ||
@@ -2065,29 +2354,31 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
         (i) =>
           !i.isDeleted &&
           !i.isService &&
-          (i.baseBarcodePrefix === code || i.name.toLowerCase() === code.toLowerCase()),
+          (i.baseBarcodePrefix.trim().toLowerCase() === codeLower ||
+            i.name.trim().toLowerCase() === codeLower),
       );
 
     if (!item) {
-      playError();
+      if (!isContinuous) playError();
       showTempStocktakingNotice(`لم يتم العثور على صنف بالباركود: ${code}`);
-      return;
+      return { status: "error", message: "صنف غير موجود" };
     }
 
     // Deduplicate specific serialized piece barcode scans if enabled
+    const canonicalSerial = matchedInstanceObj?.barcode || code;
     if (
       matchedByInstance &&
-      code !== item.baseBarcodePrefix &&
+      canonicalSerial.toLowerCase() !== item.baseBarcodePrefix.trim().toLowerCase() &&
       settings.stocktakingDedupSerials !== false
     ) {
-      if (scannedSerials.has(code)) {
-        playError();
-        showTempStocktakingNotice(`تم مسح القطعة (${code}) مسبقاً في هذا الجرد`);
-        return;
+      if (scannedSerials.has(canonicalSerial)) {
+        if (!isContinuous) playError();
+        showTempStocktakingNotice(`تم مسح القطعة (${canonicalSerial}) مسبقاً في هذا الجرد`);
+        return { status: "duplicate", message: `تم جردها مسبقاً: ${item.name}` };
       }
       setScannedSerials((prev) => {
         const next = new Set(prev);
-        next.add(code);
+        next.add(canonicalSerial);
         return next;
       });
     }
@@ -2098,7 +2389,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       newMap.set(item.baseBarcodePrefix, current + 1);
       return newMap;
     });
-    playScanSuccess();
+    if (!isContinuous) playScanSuccess();
+    return { status: "ok", message: item.name };
   };
 
   const setStocktakingQtyDirect = (code: string, qty: number | null) => {
@@ -2171,15 +2463,21 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
   const handleScanResult = (
     result: string,
     meta?: { continuous?: boolean },
-  ) => {
-    if (view === "stocktaking") handleStocktakingScan(result);
-    else if (view === "pos") processBarcode(result);
-    else if (view === "edit")
+  ): QRScanFeedback | void => {
+    let feedback: QRScanFeedback | undefined;
+    if (view === "stocktaking") {
+      feedback = handleStocktakingScan(result, meta);
+    } else if (view === "pos") {
+      feedback = processBarcode(result, meta);
+    } else if (view === "edit") {
       setEditingItem((prev) => ({ ...prev, baseBarcodePrefix: result }));
-    else if (view === "list") setSearch(result);
+    } else if (view === "list") {
+      setSearch(result);
+    }
     if (!meta?.continuous) {
       setShowScanner(false);
     }
+    return feedback;
   };
 
   const commitStocktaking = (auditNote?: string) => {
@@ -3935,7 +4233,11 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                             </div>
                             <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5 flex-wrap">
                               <span className="flex items-center gap-1">
-                                <Barcode size={10} /> {c.instance?.barcode || "عام/خدمة"}
+                                <Barcode size={10} />{" "}
+                                {c.instance?.barcode ||
+                                  (c.item.isService
+                                    ? "خدمة"
+                                    : c.item.baseBarcodePrefix || "عام")}
                               </span>
                               {settings.posAllowPriceEdit !== false && (
                                 editingCartPriceIdx === idx ? (

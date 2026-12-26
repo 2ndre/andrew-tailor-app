@@ -117,6 +117,10 @@ jobs:
               }
             }
             walk(distDir);
+            if (!zipMap["index.html"]) {
+              console.error("::error::dist/index.html is missing from OTA package!");
+              process.exit(1);
+            }
             const compressed = zipSync(zipMap, { level: 6 });
             const checksum = crypto.createHash("sha256").update(compressed).digest("hex").slice(0, 16);
             const publishedAt = new Date().toISOString();

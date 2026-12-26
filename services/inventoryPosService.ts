@@ -127,9 +127,7 @@ export const calculatePosTotals = (params: {
   const roundingAdjustment =
     Math.round((finalNet - rawNet) * 100) / 100;
 
-  const revenueExclTax = taxInclusive
-    ? finalNet - taxAmount
-    : finalNet - taxAmount;
+  const revenueExclTax = finalNet - taxAmount;
   const estimatedProfit =
     Math.round((revenueExclTax - totalCost) * 100) / 100;
   const profitMarginPercent =
@@ -238,10 +236,20 @@ export const computeShiftLiveStats = (
   let grossSalesTotal = 0;
   const saleIds: string[] = [];
 
+  let cashReturnsTotal = 0;
+
   shiftSales.forEach((sale) => {
     saleIds.push(sale.id);
     if (sale.isReturn) {
-      returnsTotal += Math.abs(sale.netAmount || 0);
+      const retAmount = Math.abs(sale.netAmount || 0);
+      returnsTotal += retAmount;
+      if (sale.payments && sale.payments.length > 0) {
+        sale.payments.forEach((p) => {
+          if (p.method === "cash") cashReturnsTotal += Math.abs(p.amount || 0);
+        });
+      } else {
+        cashReturnsTotal += retAmount;
+      }
       return;
     }
     grossSalesTotal += sale.netAmount || 0;
@@ -262,7 +270,7 @@ export const computeShiftLiveStats = (
 
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const expectedCash = round2(
-    (shift.openingCash || 0) + cashSalesTotal - returnsTotal,
+    (shift.openingCash || 0) + cashSalesTotal - cashReturnsTotal,
   );
 
   return {
@@ -722,6 +730,21 @@ export const getSaleAlreadyRefundedNet = (
   return Math.round(refunded * 100) / 100;
 };
 
+export const getSaleReturnedBarcodeSet = (
+  saleId: string,
+  allSales: SalesRecord[],
+): Set<string> => {
+  const barcodes = new Set<string>();
+  allSales.forEach((s) => {
+    if (!s.isDeleted && s.isReturn && s.originalSaleId === saleId) {
+      s.items.forEach((it) => {
+        if (it.barcode) barcodes.add(it.barcode.trim().toLowerCase());
+      });
+    }
+  });
+  return barcodes;
+};
+
 export const isSaleFullyReturned = (
   sale: SalesRecord,
   allSales: SalesRecord[],
@@ -729,8 +752,13 @@ export const isSaleFullyReturned = (
   if (sale.isReturn) return false;
   if (sale.auditLog?.some((l) => l.includes("استرجاع كامل"))) return true;
   if (!sale.items || sale.items.length === 0) return true;
-  const returnedMap = getSaleReturnedQtyMap(sale.id, allSales);
-  return sale.items.every((it) => (returnedMap.get(it.itemId) || 0) >= it.quantity);
+  const returnedRemaining = getSaleReturnedQtyMap(sale.id, allSales);
+  return sale.items.every((it) => {
+    const availRet = returnedRemaining.get(it.itemId) || 0;
+    const consumed = Math.min(availRet, it.quantity);
+    returnedRemaining.set(it.itemId, availRet - consumed);
+    return it.quantity - consumed <= 0;
+  });
 };
 
 export const getReturnedOriginalSaleIds = (
@@ -988,21 +1016,34 @@ export const executeUnitReturn = (params: {
     };
   }
 
-  const soldLine = targetSale.items.find((i) => i.itemId === itemId) || {
-    itemId,
-    itemName: targetItem?.name || "صنف",
-    barcode: targetInstance?.barcode || barcode || "",
-    price: targetItem?.sellingPrice || 0,
-    purchasePrice: targetItem?.purchasePrice || 0,
-    quantity: 1,
-  };
+  const normalizedBarcode = (targetInstance?.barcode || barcode || "").trim().toLowerCase();
+  const soldLine =
+    (normalizedBarcode
+      ? targetSale.items.find(
+          (i) =>
+            i.itemId === itemId &&
+            (i.barcode || "").trim().toLowerCase() === normalizedBarcode,
+        )
+      : undefined) ||
+    targetSale.items.find((i) => i.itemId === itemId) || {
+      itemId,
+      itemName: targetItem?.name || "صنف",
+      barcode: targetInstance?.barcode || barcode || "",
+      price: targetItem?.sellingPrice || 0,
+      purchasePrice: targetItem?.purchasePrice || 0,
+      quantity: 1,
+    };
 
+  const totalSoldUnits = targetSale.items.reduce(
+    (sum, it) => sum + (it.quantity || 0),
+    0,
+  );
   const returnedBefore = getSaleReturnedQtyMap(targetSale.id, sales);
-  const remainingUnitsAfter = targetSale.items.reduce((sum, it) => {
-    const prevRet = returnedBefore.get(it.itemId) || 0;
-    const nextRet = it.itemId === itemId ? prevRet + 1 : prevRet;
-    return sum + Math.max(0, it.quantity - nextRet);
-  }, 0);
+  let totalReturnedBefore = 0;
+  returnedBefore.forEach((qty) => {
+    totalReturnedBefore += qty;
+  });
+  const remainingUnitsAfter = Math.max(0, totalSoldUnits - (totalReturnedBefore + 1));
 
   const isFullCompletion = remainingUnitsAfter === 0;
   const breakdown = computeUnitRefundBreakdown(targetSale, soldLine, inventory, sales);
@@ -1095,11 +1136,38 @@ export const executeFullSaleReturn = (params: {
   const dateAr = new Date().toLocaleString("ar-EG");
   const reasonSuffix = reason?.trim() ? ` (${reason.trim()})` : "";
   const returnedBefore = getSaleReturnedQtyMap(sale.id, sales);
+  const returnedBarcodes = getSaleReturnedBarcodeSet(sale.id, sales);
   const alreadyRefunded = getSaleAlreadyRefundedNet(sale.id, sales);
 
-  const remainingItems = sale.items
+  // Pass 1: deduct lines whose exact serialized barcode was already returned
+  const consumedByItem = new Map<string, number>();
+  const afterExactMatches = sale.items
     .map((it) => {
-      const remQty = Math.max(0, it.quantity - (returnedBefore.get(it.itemId) || 0));
+      const bc = (it.barcode || "").trim().toLowerCase();
+      if (it.quantity === 1 && bc && returnedBarcodes.has(bc)) {
+        const retTotal = returnedBefore.get(it.itemId) || 0;
+        const alreadyConsumed = consumedByItem.get(it.itemId) || 0;
+        if (alreadyConsumed < retTotal) {
+          consumedByItem.set(it.itemId, alreadyConsumed + 1);
+          returnedBarcodes.delete(bc);
+          return null;
+        }
+      }
+      return it;
+    })
+    .filter((it): it is NonNullable<typeof it> => Boolean(it));
+
+  // Pass 2: deduct any remaining unattributed returned qty per itemId sequentially
+  const remainingItems = afterExactMatches
+    .map((it) => {
+      const retLeft = Math.max(
+        0,
+        (returnedBefore.get(it.itemId) || 0) - (consumedByItem.get(it.itemId) || 0),
+      );
+      if (retLeft <= 0) return it;
+      const take = Math.min(retLeft, it.quantity);
+      consumedByItem.set(it.itemId, (consumedByItem.get(it.itemId) || 0) + take);
+      const remQty = it.quantity - take;
       return remQty > 0 ? { ...it, quantity: remQty } : null;
     })
     .filter((it): it is NonNullable<typeof it> => Boolean(it));
@@ -1118,6 +1186,9 @@ export const executeFullSaleReturn = (params: {
     Math.round(
       remainingItems.reduce((sum, it) => sum + (it.purchasePrice || 0) * it.quantity, 0) * 100,
     ) / 100;
+  const returnTaxAmount = alreadyRefunded > 0 ? 0 : sale.taxAmount || 0;
+  const remainingProfit =
+    Math.round((remainingNet - returnTaxAmount - remainingCost) * 100) / 100;
 
   const returnMemoId = `RET-${Date.now().toString().slice(-6)}-${sale.id.slice(-4)}`;
 
@@ -1150,13 +1221,13 @@ export const executeFullSaleReturn = (params: {
     discountType: sale.discountType,
     discountValue: sale.discountValue,
     discountDetails: sale.discountDetails,
-    taxAmount: alreadyRefunded > 0 ? 0 : sale.taxAmount,
+    taxAmount: returnTaxAmount,
     taxRateApplied: sale.taxRateApplied,
     taxInclusiveApplied: sale.taxInclusiveApplied,
     roundingAdjustment: alreadyRefunded > 0 ? 0 : sale.roundingAdjustment,
     netAmount: remainingNet,
     totalCost: remainingCost,
-    profit: Math.round((remainingNet - remainingCost) * 100) / 100,
+    profit: remainingProfit,
     payments: paymentsToRecord,
     shiftId: activeShiftId,
     isReturn: true,
@@ -1175,11 +1246,15 @@ export const executeFullSaleReturn = (params: {
       const invItem = updatedInventory[invItemIdx];
       if (invItem.isService) return;
       let restoredCount = 0;
-      const newInstances = invItem.instances.map((inst) => {
+      const targetBcLower = (soldItem.barcode || "").trim().toLowerCase();
+      // Prefer restoring the exact serialized barcode first if it was recorded on the line
+      let newInstances = invItem.instances.map((inst) => {
         if (
+          targetBcLower &&
+          restoredCount < soldItem.quantity &&
           inst.status === "sold" &&
           inst.soldToOrderId === sale.id &&
-          restoredCount < soldItem.quantity
+          inst.barcode.trim().toLowerCase() === targetBcLower
         ) {
           restoredCount++;
           return {
@@ -1191,6 +1266,24 @@ export const executeFullSaleReturn = (params: {
         }
         return inst;
       });
+      if (restoredCount < soldItem.quantity) {
+        newInstances = newInstances.map((inst) => {
+          if (
+            inst.status === "sold" &&
+            inst.soldToOrderId === sale.id &&
+            restoredCount < soldItem.quantity
+          ) {
+            restoredCount++;
+            return {
+              ...inst,
+              status: "available" as const,
+              soldDate: undefined,
+              soldToOrderId: undefined,
+            };
+          }
+          return inst;
+        });
+      }
       updatedInventory[invItemIdx] = {
         ...invItem,
         instances: newInstances,

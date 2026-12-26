@@ -16,7 +16,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.9";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.8";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -1595,11 +1595,17 @@ function sanitizeArchiveEntries(rawEntries: Record<string, Uint8Array>): Record<
     .map((k) => k.replace(/\\/g, "/").replace(/^\/+/, ""))
     .filter((k) => k && !k.endsWith("/") && !k.includes("..") && !k.startsWith("__MACOSX/"));
 
-  // Auto-strip single leading folder such as "dist/index.html" -> "index.html"
+  const hasExactRootIndex = keys.includes("index.html");
+  const hasAnyRootIndex = keys.some((k) => k.toLowerCase() === "index.html");
+
+  // Auto-strip single leading folder such as "dist/index.html" or "repo-main/dist/index.html" -> "index.html"
   let stripPrefix = "";
-  if (!keys.includes("index.html")) {
-    const idxEntry = keys.find((k) => k.endsWith("/index.html"));
-    if (idxEntry) {
+  if (!hasExactRootIndex && !hasAnyRootIndex) {
+    const nestedMatches = keys
+      .filter((k) => k.toLowerCase().endsWith("/index.html"))
+      .sort((a, b) => a.length - b.length);
+    if (nestedMatches.length > 0) {
+      const idxEntry = nestedMatches[0];
       stripPrefix = idxEntry.slice(0, idxEntry.length - "index.html".length);
     }
   }
@@ -1612,6 +1618,9 @@ function sanitizeArchiveEntries(rawEntries: Record<string, Uint8Array>): Record<
       rel = rel.slice(stripPrefix.length);
     }
     if (!rel) continue;
+    if (rel.toLowerCase() === "index.html") {
+      rel = "index.html";
+    }
     if (rel.endsWith(".map")) continue;
     if (rel.startsWith("assets/aistudio/") && !rel.endsWith("/1024__55_cc0518bd.png")) continue;
     normalized[rel] = rawEntries[rawKey];
@@ -1638,19 +1647,58 @@ async function computeQuickChecksum(bytes: Uint8Array): Promise<string> {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-function unwrapNestedZipIfNeeded(zipBytes: Uint8Array): Record<string, Uint8Array> {
+function unwrapNestedZipIfNeeded(zipBytes: Uint8Array, depth = 0): Record<string, Uint8Array> {
   const unpacked = unzipSync(zipBytes);
   const nonDirKeys = Object.keys(unpacked).filter(
-    (k) => k && !k.endsWith("/") && unpacked[k] && unpacked[k].byteLength > 0
+    (k) =>
+      k &&
+      !k.endsWith("/") &&
+      !k.startsWith("__MACOSX/") &&
+      unpacked[k] &&
+      unpacked[k].byteLength > 0
   );
-  if (
-    !nonDirKeys.some((k) => k.endsWith("index.html")) &&
-    nonDirKeys.length === 1 &&
-    nonDirKeys[0].toLowerCase().endsWith(".zip")
-  ) {
-    return unzipSync(unpacked[nonDirKeys[0]]);
+
+  const hasIndexHtml = nonDirKeys.some((k) => {
+    const lower = k.replace(/\\/g, "/").toLowerCase();
+    return lower === "index.html" || lower.endsWith("/index.html");
+  });
+  if (hasIndexHtml || depth >= 3) {
+    return unpacked;
   }
-  return unpacked;
+
+  // GitHub Actions OTA artifact contains TWO files: Andrew_App_Update_Package.zip + Andrew_App_Update_Meta.json
+  const zipCandidates = nonDirKeys.filter((k) => k.toLowerCase().endsWith(".zip"));
+  if (zipCandidates.length === 0) {
+    return unpacked;
+  }
+
+  const preferredZipKey =
+    zipCandidates.find((k) => /andrew_app_update_package\.zip$/i.test(k)) ||
+    zipCandidates.find((k) => /(ota|update|web|dist|bundle).*\.zip$/i.test(k)) ||
+    zipCandidates.sort((a, b) => (unpacked[b]?.byteLength || 0) - (unpacked[a]?.byteLength || 0))[0];
+
+  if (!preferredZipKey) {
+    return unpacked;
+  }
+
+  try {
+    const inner = unwrapNestedZipIfNeeded(unpacked[preferredZipKey], depth + 1);
+    const innerHasMeta = Object.keys(inner).some((k) => {
+      const lower = k.replace(/\\/g, "/").toLowerCase();
+      return lower === "andrew-ota-meta.json" || lower.endsWith("/andrew-ota-meta.json");
+    });
+    if (!innerHasMeta) {
+      const outerMetaKey = nonDirKeys.find((k) =>
+        /(andrew_app_update_meta|andrew-ota-meta)\.json$/i.test(k)
+      );
+      if (outerMetaKey && unpacked[outerMetaKey]) {
+        inner["andrew-ota-meta.json"] = unpacked[outerMetaKey];
+      }
+    }
+    return inner;
+  } catch {
+    return unpacked;
+  }
 }
 
 export async function publishCurrentBuildToDrive(options: {

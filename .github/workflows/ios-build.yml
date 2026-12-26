@@ -11,12 +11,16 @@ permissions:
 
 concurrency:
   group: ios-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      COCOAPODS_DISABLE_STATS: "1"
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
 
     steps:
       - name: Checkout repository
@@ -37,6 +41,16 @@ jobs:
       - name: Build Web App
         run: npm run build
 
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cocoapods/repos
+            ios/App/Pods
+          key: cocoapods-${{ runner.os }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json') }}
+          restore-keys: |
+            cocoapods-${{ runner.os }}-
+
       - name: Prepare & Sync iOS Project (CocoaPods)
         run: |
           set -euo pipefail
@@ -54,7 +68,7 @@ jobs:
             echo "::error::ios/App/Podfile not found"
             exit 1
           fi
-          pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update)
+          pod install --no-repo-update || pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update)
           if [ ! -f "App.xcworkspace/contents.xcworkspacedata" ]; then
             echo "::error::App.xcworkspace/contents.xcworkspacedata not found after CocoaPods install"
             exit 1
@@ -73,6 +87,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ../../build/DerivedData \
+            -jobs "$(sysctl -n hw.ncpu)" \
             build \
             IPHONEOS_DEPLOYMENT_TARGET=15.0 \
             ONLY_ACTIVE_ARCH=NO \
@@ -80,6 +95,7 @@ jobs:
             ENABLE_BITCODE=NO \
             ENABLE_USER_SCRIPT_SANDBOXING=NO \
             CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES \
+            GCC_WARN_INHIBIT_ALL_WARNINGS=YES \
             GCC_TREAT_WARNINGS_AS_ERRORS=NO \
             SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
             SWIFT_STRICT_CONCURRENCY=minimal \

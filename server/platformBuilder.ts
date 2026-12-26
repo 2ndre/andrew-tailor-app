@@ -1155,11 +1155,15 @@ export async function createPlatformDownloadArtifact(
         "  contents: write",
         "concurrency:",
         "  group: ios-build-${{ github.ref }}",
-        "  cancel-in-progress: true",
+        "  cancel-in-progress: false",
         "jobs:",
         "  build:",
-        "    runs-on: macos-latest",
-        "    timeout-minutes: 45",
+        "    runs-on: macos-15",
+        "    timeout-minutes: 60",
+        "    env:",
+        "      COCOAPODS_DISABLE_STATS: \"1\"",
+        "      LANG: en_US.UTF-8",
+        "      LC_ALL: en_US.UTF-8",
         "    steps:",
         "      - uses: actions/checkout@v4",
         "      - uses: actions/setup-node@v4",
@@ -1169,11 +1173,18 @@ export async function createPlatformDownloadArtifact(
         "      - run: npm install --legacy-peer-deps --no-audit --no-fund",
         "      - run: npm run lint",
         "      - run: npm run build",
+        "      - uses: actions/cache@v4",
+        "        with:",
+        "          path: |",
+        "            ~/.cocoapods/repos",
+        "            ios/App/Pods",
+        "          key: cocoapods-${{ runner.os }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json') }}",
+        "          restore-keys: cocoapods-${{ runner.os }}-",
         "      - run: |",
         "          set -euo pipefail",
         "          if [ ! -d \"ios\" ]; then npx cap add ios; fi",
         "          npx cap copy ios",
-        "          cd ios/App && (pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update))",
+        "          cd ios/App && (pod install --no-repo-update || pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update))",
         "          if [ ! -f \"App.xcworkspace/contents.xcworkspacedata\" ]; then echo \"::error::App.xcworkspace not found\"; exit 1; fi",
         "      - name: Build Unsigned iOS App Bundle",
         "        run: |",
@@ -1181,7 +1192,7 @@ export async function createPlatformDownloadArtifact(
         "          rm -rf build/DerivedData build/Payload build/*.ipa",
         "          mkdir -p build",
         "          cd ios/App",
-        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ../../build/DerivedData build IPHONEOS_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_BITCODE=NO ENABLE_USER_SCRIPT_SANDBOXING=NO CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES GCC_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_STRICT_CONCURRENCY=minimal DEVELOPMENT_TEAM=\"\" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=\"\" EXPANDED_CODE_SIGN_IDENTITY=\"\" PROVISIONING_PROFILE_SPECIFIER=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
+        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ../../build/DerivedData -jobs \"$(sysctl -n hw.ncpu)\" build IPHONEOS_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_BITCODE=NO ENABLE_USER_SCRIPT_SANDBOXING=NO CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES GCC_WARN_INHIBIT_ALL_WARNINGS=YES GCC_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_STRICT_CONCURRENCY=minimal DEVELOPMENT_TEAM=\"\" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=\"\" EXPANDED_CODE_SIGN_IDENTITY=\"\" PROVISIONING_PROFILE_SPECIFIER=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
         "      - name: Package IPA Payload",
         "        run: |",
         "          set -euo pipefail",
@@ -2843,11 +2854,19 @@ export async function downloadCloudBuildArtifactPayload(options: {
     try {
       const unpacked = unzipSync(new Uint8Array(zipBuffer));
       const fileEntries = Object.entries(unpacked).filter(
-        ([entryName, bytes]) => !entryName.endsWith("/") && bytes && bytes.byteLength > 0
+        ([entryName, bytes]) => !entryName.endsWith("/") && !entryName.startsWith("__MACOSX/") && bytes && bytes.byteLength > 0
       );
+      const hasRootIndexHtml = fileEntries.some(([n]) => {
+        const lower = n.replace(/\\/g, "/").toLowerCase();
+        return lower === "index.html" || lower.endsWith("/index.html");
+      });
       const installerEntry =
         fileEntries.find(([n]) => /setup.*\.exe$/i.test(n)) ||
         fileEntries.find(([n]) => /\.(apk|exe|ipa)$/i.test(n)) ||
+        (!hasRootIndexHtml
+          ? fileEntries.find(([n]) => /andrew_app_update_package\.zip$/i.test(n)) ||
+            fileEntries.find(([n]) => /\.zip$/i.test(n) && fileEntries.length <= 3)
+          : null) ||
         (fileEntries.length === 1 ? fileEntries[0] : null);
 
       if (installerEntry) {
@@ -3447,6 +3466,8 @@ function diagnoseCloudBuildFailureAr(options: {
   failedJobName: string | null;
   failedStepName: string | null;
   cleanLog: string;
+  durationSec?: number | null;
+  steps?: CloudBuildJobStepDiag[];
 }): {
   diagnosisTitleAr: string;
   diagnosisAr: string;
@@ -3621,10 +3642,43 @@ function diagnoseCloudBuildFailureAr(options: {
   }
 
   if (options.conclusion === "cancelled") {
+    const isIosJob = (options.failedJobName || "").toLowerCase().includes("ios");
+    const durationMin =
+      typeof options.durationSec === "number" && options.durationSec >= 0
+        ? Math.round(options.durationSec / 60)
+        : null;
+    const ranAnyStep = Array.isArray(options.steps) && options.steps.length > 0;
+    const cancelledBeforeSteps = !ranAnyStep || (durationMin !== null && durationMin <= 1 && !options.failedStepName);
+    const likelyTimeout = durationMin !== null && durationMin >= 40;
+
+    if (likelyTimeout) {
+      return {
+        diagnosisTitleAr: `انتهت مهلة البناء (${durationMin} دقيقة)`,
+        diagnosisAr: options.failedStepName
+          ? `استغرقت خطوة «${options.failedStepName}» وقتاً أطول من المهلة المحددة فتوقفت المهمة تلقائياً.`
+          : "تجاوز البناء المهلة المحددة على خادم GitHub فتوقف تلقائياً.",
+        solutionAr:
+          "اضغط «مزامنة الكود إلى GitHub» لتفعيل ذاكرة CocoaPods المؤقتة (Cache) ورفع المهلة إلى 60 دقيقة ثم أعد المحاولة.",
+      };
+    }
+
+    if (cancelledBeforeSteps && isIosJob) {
+      return {
+        diagnosisTitleAr: "أُلغيت مهمة بناء الآيفون (macOS) قبل اكتمالها",
+        diagnosisAr:
+          "قد يحدث ذلك بسبب تشغيل عملية بناء ثانية بالتزامن، أو نفاد/تقييد دقائق خادم macOS في المستودع الخاص، أو إيقاف البناء يدوياً.",
+        solutionAr:
+          "اضغط «مزامنة الكود إلى GitHub» لمنع الإلغاء المتزامن وتحسين سرعة CocoaPods، ثم أعد تشغيل بناء iOS بمفرده وتأكد من توفر دقائق Actions.",
+      };
+    }
+
     return {
-      diagnosisTitleAr: "تم إيقاف البناء يدوياً أو انتهت المهلة",
-      diagnosisAr: "أُلغيت عملية البناء قبل اكتمال جميع خطواتها.",
-      solutionAr: "اضغط «إعادة» لتشغيل البناء مرة أخرى.",
+      diagnosisTitleAr: "تم إيقاف البناء يدوياً أو بسبب تعارض عملية أخرى",
+      diagnosisAr: options.failedStepName
+        ? `أُلغيت عملية البناء أثناء خطوة «${options.failedStepName}»${durationMin !== null ? ` بعد ${durationMin} دقيقة` : ""}.`
+        : "أُلغيت عملية البناء قبل اكتمال جميع خطواتها.",
+      solutionAr:
+        "اضغط «مزامنة الكود إلى GitHub» (لمنع إلغاء المهام الجارية) ثم اضغط «إعادة» لتشغيل البناء مرة أخرى.",
     };
   }
 
@@ -3749,13 +3803,54 @@ export async function getCloudBuildRunDiagnostics(options: {
 
   const errorLines = cleanLog ? extractErrorLinesFromLog(cleanLog) : [];
   const logTailLines = cleanLog ? cleanLog.split(/\r?\n/).slice(-75) : [];
-  const logTail = logTailLines.join("\n").trim();
+
+  let durationSec: number | null = null;
+  if (targetJob?.startedAt && targetJob?.completedAt) {
+    const startMs = Date.parse(targetJob.startedAt);
+    const endMs = Date.parse(targetJob.completedAt);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      durationSec = Math.round((endMs - startMs) / 1000);
+    }
+  }
+
+  let logTail = logTailLines.join("\n").trim();
+  if (!logTail && targetJob) {
+    const summaryParts: string[] = [];
+    summaryParts.push(`المهمة: ${targetJob.name}`);
+    summaryParts.push(`الحالة: ${targetJob.conclusion || targetJob.status || "unknown"}`);
+    if (durationSec !== null) {
+      const mins = Math.floor(durationSec / 60);
+      const secs = durationSec % 60;
+      summaryParts.push(`المدة: ${mins} دقيقة و ${secs} ثانية`);
+    }
+    if (targetJob.steps.length > 0) {
+      summaryParts.push("— ملخص الخطوات —");
+      for (const s of targetJob.steps) {
+        const icon =
+          s.conclusion === "success"
+            ? "✓"
+            : s.conclusion === "failure"
+              ? "✗"
+              : s.conclusion === "cancelled"
+                ? "⊘"
+                : s.conclusion === "skipped"
+                  ? "—"
+                  : "…";
+        summaryParts.push(`${icon} ${s.name} (${s.conclusion || s.status})`);
+      }
+    } else {
+      summaryParts.push("لم تُسجَّل خطوات (ربما أُلغيت المهمة أثناء انتظار الخادم أو قبل البدء).");
+    }
+    logTail = summaryParts.join("\n");
+  }
 
   const diagnosis = diagnoseCloudBuildFailureAr({
     conclusion: requestedJob?.conclusion ?? targetJob?.conclusion ?? runRes.data.conclusion ?? null,
     failedJobName: targetJob?.name || null,
     failedStepName: targetJob?.failedStepName || null,
     cleanLog,
+    durationSec,
+    steps: targetJob?.steps || [],
   });
 
   return {
