@@ -1,12 +1,12 @@
 {
-  "version": "3.2.11",
-  "buildCode": 30211,
-  "swCacheVersion": 40,
-  "updatedAt": "2026-12-27T22:02:33.037Z",
+  "version": "4.0.0",
+  "buildCode": 40000,
+  "swCacheVersion": 41,
+  "updatedAt": "2026-12-27T22:03:19.044Z",
   "platforms": {
-    "web": "3.2.11",
-    "electron": "3.2.11",
-    "android": "3.2.11 (30211)",
-    "ios": "3.2.11 (30211)"
+    "web": "4.0.0",
+    "electron": "4.0.0",
+    "android": "4.0.0 (40000)",
+    "ios": "4.0.0 (40000)"
   }
 }
