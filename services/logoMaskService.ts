@@ -12,6 +12,7 @@ const BOOT_MASK_CACHE_KEY = "andrew_boot_logo_mask";
 
 const cleanMaskCache = new Map<string, string>();
 const blackPrintCache = new Map<string, string>();
+const tintedLogoCache = new Map<string, string>();
 const externalIconCache = new Map<string, string>();
 const inflightPromises = new Map<string, Promise<string>>();
 
@@ -38,12 +39,16 @@ export function invalidateLogoMaskCache(src?: string): void {
   if (!src) {
     cleanMaskCache.clear();
     blackPrintCache.clear();
+    tintedLogoCache.clear();
     externalIconCache.clear();
     return;
   }
   const key = normalizeLogoSource(src);
   cleanMaskCache.delete(key);
   blackPrintCache.delete(key);
+  for (const k of Array.from(tintedLogoCache.keys())) {
+    if (k.startsWith(`${key}|`)) tintedLogoCache.delete(k);
+  }
   externalIconCache.delete(key);
 }
 
@@ -637,6 +642,115 @@ export async function generatePrintBlackLogoDataUrl(
       const result = maskCanvas.toDataURL("image/png");
       blackPrintCache.set(normalized, result);
       trimCache(blackPrintCache);
+      return result;
+    } catch {
+      return normalized;
+    } finally {
+      inflightPromises.delete(inflightKey);
+    }
+  })();
+
+  inflightPromises.set(inflightKey, task);
+  return task;
+}
+
+/**
+ * Generates a transparent-background app logo PNG tinted to a chosen preset gradient
+ * ('black', 'gold', 'silver', 'rose_gold', 'bronze', 'emerald', 'royal_blue', 'crimson', 'white')
+ * or any custom hex color. Used for the bottom-right gallery watermark logo.
+ */
+export async function generateTintedLogoDataUrl(
+  src?: string,
+  outputSize: number = 480,
+  colorSpec: string = "black"
+): Promise<string> {
+  const cleanSpec = (colorSpec || "black").trim().toLowerCase();
+  if (!cleanSpec || cleanSpec === "black" || cleanSpec === "#000000" || cleanSpec === "#000") {
+    return generatePrintBlackLogoDataUrl(src, outputSize);
+  }
+
+  const normalized = normalizeLogoSource(src);
+  const cacheKey = `${normalized}|${outputSize}|${cleanSpec}`;
+  const cached = tintedLogoCache.get(cacheKey);
+  if (cached) return cached;
+
+  const inflightKey = `tint:${cacheKey}`;
+  const existing = inflightPromises.get(inflightKey);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const img = await loadImageElement(normalized);
+      if (!img) return normalized;
+
+      const maskCanvas = processImageToCleanMaskCanvas(img, outputSize);
+      if (!maskCanvas) return normalized;
+
+      const tintedCanvas = document.createElement("canvas");
+      tintedCanvas.width = outputSize;
+      tintedCanvas.height = outputSize;
+      const tCtx = tintedCanvas.getContext("2d");
+      if (!tCtx) return normalized;
+
+      tCtx.imageSmoothingEnabled = true;
+      tCtx.imageSmoothingQuality = "high";
+      tCtx.drawImage(maskCanvas, 0, 0, outputSize, outputSize);
+      tCtx.globalCompositeOperation = "source-in";
+
+      if (cleanSpec === "gold") {
+        const grad = tCtx.createLinearGradient(0, 0, outputSize, 0);
+        grad.addColorStop(0, "#fbbf24");
+        grad.addColorStop(0.5, "#fde047");
+        grad.addColorStop(1, "#b45309");
+        tCtx.fillStyle = grad;
+      } else if (cleanSpec === "silver") {
+        const grad = tCtx.createLinearGradient(0, 0, outputSize, 0);
+        grad.addColorStop(0, "#94a3b8");
+        grad.addColorStop(0.5, "#e2e8f0");
+        grad.addColorStop(1, "#64748b");
+        tCtx.fillStyle = grad;
+      } else if (cleanSpec === "rose_gold") {
+        const grad = tCtx.createLinearGradient(0, 0, outputSize, 0);
+        grad.addColorStop(0, "#fda4af");
+        grad.addColorStop(0.5, "#fb7185");
+        grad.addColorStop(1, "#be123c");
+        tCtx.fillStyle = grad;
+      } else if (cleanSpec === "emerald") {
+        const grad = tCtx.createLinearGradient(0, 0, outputSize, 0);
+        grad.addColorStop(0, "#34d399");
+        grad.addColorStop(0.5, "#10b981");
+        grad.addColorStop(1, "#047857");
+        tCtx.fillStyle = grad;
+      } else if (cleanSpec === "bronze") {
+        const grad = tCtx.createLinearGradient(0, 0, outputSize, 0);
+        grad.addColorStop(0, "#f59e0b");
+        grad.addColorStop(0.5, "#b45309");
+        grad.addColorStop(1, "#78350f");
+        tCtx.fillStyle = grad;
+      } else if (cleanSpec === "royal_blue") {
+        const grad = tCtx.createLinearGradient(0, 0, outputSize, 0);
+        grad.addColorStop(0, "#60a5fa");
+        grad.addColorStop(0.5, "#2563eb");
+        grad.addColorStop(1, "#1e3a8a");
+        tCtx.fillStyle = grad;
+      } else if (cleanSpec === "crimson") {
+        const grad = tCtx.createLinearGradient(0, 0, outputSize, 0);
+        grad.addColorStop(0, "#fb7185");
+        grad.addColorStop(0.5, "#e11d48");
+        grad.addColorStop(1, "#881337");
+        tCtx.fillStyle = grad;
+      } else if (cleanSpec === "white") {
+        tCtx.fillStyle = "#ffffff";
+      } else {
+        tCtx.fillStyle = colorSpec;
+      }
+
+      tCtx.fillRect(0, 0, outputSize, outputSize);
+      tCtx.globalCompositeOperation = "source-over";
+
+      const result = tintedCanvas.toDataURL("image/png");
+      tintedLogoCache.set(cacheKey, result);
+      trimCache(tintedLogoCache);
       return result;
     } catch {
       return normalized;

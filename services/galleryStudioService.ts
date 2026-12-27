@@ -14,7 +14,7 @@ import {
   Order,
   SalesRecord,
 } from "../types";
-import { generatePrintBlackLogoDataUrl } from "./logoMaskService";
+import { generateTintedLogoDataUrl } from "./logoMaskService";
 import { resolveLinearBarcodePayload } from "./printStylesHelper";
 import {
   getIpcRenderer,
@@ -71,6 +71,7 @@ export const DEFAULT_GALLERY_STUDIO_OPTIONS: GalleryStudioOptions = {
   showBarcode: true,
   barcodeFormat: "qr",
   showLogo: true,
+  logoColor: "black",
   showShopName: false,
   exportFormat: "png",
 };
@@ -90,6 +91,7 @@ export const getDefaultStudioOptionsWithSavedPref = (
           ...(pref.backdropGraphicColor !== undefined
             ? { backdropGraphicColor: pref.backdropGraphicColor }
             : {}),
+          ...(pref.logoColor !== undefined ? { logoColor: pref.logoColor } : {}),
           ...(typeof pref.backdropOpacity === "number"
             ? { backdropOpacity: pref.backdropOpacity }
             : {}),
@@ -2675,7 +2677,9 @@ export const renderCornerOverlayDataUrls = async (
 
   const [barcodeCanvas, logoDataUrl] = await Promise.all([
     options.showBarcode ? buildBarcodeOverlayCanvas(linkValue, options.barcodeFormat || "qr") : Promise.resolve(null),
-    options.showLogo ? generatePrintBlackLogoDataUrl(settings?.logo, 480) : Promise.resolve(null),
+    options.showLogo
+      ? generateTintedLogoDataUrl(settings?.logo, 480, options.logoColor || "black")
+      : Promise.resolve(null),
   ]);
 
   return {
@@ -2823,9 +2827,13 @@ export const composeStudioImage = async (
   let logoBottomOffset = safePad;
   if (options.showLogo) {
     try {
-      const blackLogoUrl = await generatePrintBlackLogoDataUrl(settings?.logo, 480);
-      if (blackLogoUrl) {
-        const logoImg = await loadCachedImage(blackLogoUrl);
+      const tintedLogoUrl = await generateTintedLogoDataUrl(
+        settings?.logo,
+        480,
+        options.logoColor || "black"
+      );
+      if (tintedLogoUrl) {
+        const logoImg = await loadCachedImage(tintedLogoUrl);
         if (logoImg.naturalWidth > 0) {
           const maxLogoW = Math.round(outW * 0.17);
           const maxLogoH = Math.round(outH * 0.12);

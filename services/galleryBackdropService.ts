@@ -201,6 +201,7 @@ export interface GalleryBackdropPreference {
   backdropTheme?: "ivory" | "snow" | "champagne" | "charcoal" | "emerald_velvet" | "royal_navy" | "warm_linen";
   customBackdropColor?: string;
   backdropGraphicColor?: string;
+  logoColor?: string;
   backdropOpacity?: number;
   vignette?: number;
 }

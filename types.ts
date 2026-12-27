@@ -143,6 +143,7 @@ export interface GalleryStudioOptions {
   showBarcode: boolean;
   barcodeFormat: 'qr' | 'code128';
   showLogo: boolean;
+  logoColor?: string; // Color/gradient override for the bottom-right app logo ('black', 'gold', 'white', 'silver', etc., or custom hex)
   showShopName: boolean;
   exportFormat?: 'png' | 'jpeg';
   extraBgColors?: Array<[number, number, number]>;

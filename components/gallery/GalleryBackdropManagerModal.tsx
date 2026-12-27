@@ -24,6 +24,7 @@ import {
 import {
   BACKDROP_GRAPHIC_COLOR_PRESETS,
   BACKDROP_THEMES,
+  GALLERY_LOGO_COLOR_PRESETS,
   getBackdropPreviewBgHex,
 } from "./galleryConstants";
 
@@ -374,6 +375,64 @@ export const GalleryBackdropManagerModal: React.FC<
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Bottom-Right App Logo Color */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-slate-800 dark:text-white">
+                    لون شعار التطبيق (أسفل اليمين)
+                  </span>
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <span>لون حر</span>
+                    <input
+                      type="color"
+                      value={
+                        draft.logoColor?.startsWith("#")
+                          ? draft.logoColor
+                          : GALLERY_LOGO_COLOR_PRESETS.find(
+                              (g) => g.id === (draft.logoColor || "black")
+                            )?.hex || "#000000"
+                      }
+                      onChange={(e) =>
+                        onChangeDraft((p) => ({
+                          ...p,
+                          logoColor: e.target.value,
+                        }))
+                      }
+                      className="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent p-0.5"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {GALLERY_LOGO_COLOR_PRESETS.map((lc) => {
+                    const active = (draft.logoColor || "black") === lc.id;
+                    return (
+                      <button
+                        key={lc.id}
+                        type="button"
+                        onClick={() => {
+                          playClick();
+                          onChangeDraft((p) => ({
+                            ...p,
+                            logoColor: lc.id,
+                          }));
+                        }}
+                        className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition ${
+                          active
+                            ? "border-amber-500 bg-amber-500/15 text-slate-900 dark:text-white"
+                            : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/15 shrink-0"
+                          style={{ backgroundColor: lc.hex }}
+                        />
+                        <span>{lc.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">

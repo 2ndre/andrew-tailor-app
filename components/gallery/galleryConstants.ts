@@ -103,6 +103,22 @@ export const BACKDROP_GRAPHIC_COLOR_PRESETS: Array<{
   { id: "crimson", label: "عنابي", hex: "#e11d48" },
 ];
 
+export const GALLERY_LOGO_COLOR_PRESETS: Array<{
+  id: string;
+  label: string;
+  hex: string;
+}> = [
+  { id: "black", label: "أسود", hex: "#000000" },
+  { id: "gold", label: "ذهبي ملكي", hex: "#d4af37" },
+  { id: "white", label: "أبيض", hex: "#ffffff" },
+  { id: "silver", label: "فضي", hex: "#cbd5e1" },
+  { id: "bronze", label: "برونزي", hex: "#b87333" },
+  { id: "rose_gold", label: "ذهبي وردي", hex: "#e11d48" },
+  { id: "emerald", label: "زمردي", hex: "#10b981" },
+  { id: "royal_blue", label: "أزرق", hex: "#2563eb" },
+  { id: "crimson", label: "عنابي", hex: "#9f1239" },
+];
+
 export type GallerySortOption = "newest" | "oldest" | "title" | "favorites";
 
 export const getBackdropPreviewBgHex = (

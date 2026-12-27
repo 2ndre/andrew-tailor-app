@@ -847,19 +847,35 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
               })}
             </div>
 
-            {currentSlide?.subImageId && onSetPrimarySubImage && (
-              <button
-                type="button"
-                onClick={() => {
-                  playClick();
-                  onSetPrimarySubImage(currentItem, currentSlide.subImageId!);
-                  setSubIndex(0);
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 text-[11px] font-bold whitespace-nowrap shrink-0"
-              >
-                تعيين كغلاف
-              </button>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onAddPhotosToModel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    onAddPhotosToModel(currentItem);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>إضافة صورة للمجموعة</span>
+                </button>
+              )}
+
+              {currentSlide?.subImageId && onSetPrimarySubImage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    onSetPrimarySubImage(currentItem, currentSlide.subImageId!);
+                    setSubIndex(0);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 text-[11px] font-bold whitespace-nowrap shrink-0"
+                >
+                  تعيين كغلاف
+                </button>
+              )}
+            </div>
           </div>
         )}
 

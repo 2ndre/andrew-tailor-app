@@ -519,6 +519,7 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
   const nativeDetectorRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const focusResetTimerRef = useRef<number | null>(null);
+  const switchingEngineRef = useRef(false);
 
   const [isNative] = useState(Capacitor.isNativePlatform());
   const [isMobile, setIsMobile] = useState(false);
@@ -529,7 +530,11 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
       const initialFilter = appSettings.cameraBarcodeFormatFilter || "all";
       setActiveFormatFilter(initialFilter);
       formatFilterRef.current = initialFilter;
-      setContinuousMode(Boolean(allowContinuous && appSettings.cameraContinuousScan));
+      const initialContinuous = Boolean(
+        allowContinuous && appSettings.cameraContinuousScan,
+      );
+      setContinuousMode(initialContinuous);
+      continuousModeRef.current = initialContinuous;
       setScanCount(0);
       setLastScanToast(null);
       lastScannedRef.current = { code: "", ts: 0 };
@@ -563,7 +568,42 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
     }
   };
 
-  const stopWebResources = useCallback(() => {
+  const withTimeout = useCallback(<T,>(promise: Promise<T>, ms: number): Promise<T | void> => {
+    return Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, ms);
+      }),
+    ]);
+  }, []);
+
+  const waitForVideoElement = useCallback(
+    (expectedSession: number, maxWaitMs = 900): Promise<HTMLVideoElement | null> => {
+      if (videoRef.current) return Promise.resolve(videoRef.current);
+      const startedAt = Date.now();
+      return new Promise((resolve) => {
+        const check = () => {
+          if (expectedSession !== sessionIdRef.current) {
+            resolve(null);
+            return;
+          }
+          if (videoRef.current) {
+            resolve(videoRef.current);
+            return;
+          }
+          if (Date.now() - startedAt >= maxWaitMs) {
+            resolve(null);
+            return;
+          }
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      });
+    },
+    [],
+  );
+
+  const stopWebResources = useCallback((opts?: { preserveToastTimer?: boolean }) => {
     if (detectorRafRef.current !== null) {
       cancelAnimationFrame(detectorRafRef.current);
       detectorRafRef.current = null;
@@ -572,7 +612,7 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
       window.clearTimeout(focusResetTimerRef.current);
       focusResetTimerRef.current = null;
     }
-    if (toastTimerRef.current !== null) {
+    if (!opts?.preserveToastTimer && toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
@@ -608,29 +648,32 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
     setVideoReady(false);
   }, []);
 
-  const stopScanner = useCallback(async () => {
-    sessionIdRef.current += 1;
-    stopWebResources();
+  const stopScanner = useCallback(
+    async (opts?: { preserveToastTimer?: boolean }) => {
+      sessionIdRef.current += 1;
+      stopWebResources(opts);
 
-    if (isNative) {
-      try {
-        if (torchOnRef.current) {
-          await BarcodeScanner.disableTorch().catch(() => {});
+      if (isNative) {
+        try {
+          if (torchOnRef.current) {
+            await withTimeout(BarcodeScanner.disableTorch().catch(() => {}), 600);
+          }
+          await withTimeout(BarcodeScanner.showBackground().catch(() => {}), 700);
+          await withTimeout(BarcodeScanner.stopScan().catch(() => {}), 700);
+        } catch (e) {
+          console.warn("Error stopping native scanner", e);
         }
-        await BarcodeScanner.showBackground().catch(() => {});
-        await BarcodeScanner.stopScan().catch(() => {});
-      } catch (e) {
-        console.warn("Error stopping native scanner", e);
+        document.body.classList.remove("scanner-active");
+        document.documentElement.classList.remove("scanner-active");
+        toggleAppVisibility(false);
+        setUsingNativeOverlay(false);
       }
-      document.body.classList.remove("scanner-active");
-      document.documentElement.classList.remove("scanner-active");
-      toggleAppVisibility(false);
-      setUsingNativeOverlay(false);
-    }
 
-    torchOnRef.current = false;
-    setTorchOn(false);
-  }, [isNative, stopWebResources]);
+      torchOnRef.current = false;
+      setTorchOn(false);
+    },
+    [isNative, stopWebResources, withTimeout],
+  );
 
   const handleClose = useCallback(() => {
     void stopScanner();
@@ -928,9 +971,15 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
   };
 
   const startWebScanner = useCallback(
-    async (preferredDeviceId?: string) => {
+    async (
+      preferredDeviceId?: string,
+      opts?: { preserveToastTimer?: boolean },
+    ) => {
       const currentSession = ++sessionIdRef.current;
-      stopWebResources();
+      stopWebResources(opts);
+      document.body.classList.remove("scanner-active");
+      document.documentElement.classList.remove("scanner-active");
+      toggleAppVisibility(false);
       setUsingNativeOverlay(false);
       setLoading(true);
       setError("");
@@ -1003,12 +1052,21 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
         inspectTrackCapabilities(stream);
 
-        if (!videoRef.current) {
-          setLoading(false);
+        const videoEl = await waitForVideoElement(currentSession);
+        if (!videoEl) {
+          stream.getTracks().forEach((t) => {
+            try {
+              t.stop();
+            } catch {}
+          });
+          if (activeStreamRef.current === stream) {
+            activeStreamRef.current = null;
+          }
+          if (currentSession === sessionIdRef.current) {
+            setLoading(false);
+          }
           return;
         }
-
-        const videoEl = videoRef.current;
         videoEl.setAttribute("playsinline", "true");
         videoEl.setAttribute("webkit-playsinline", "true");
         videoEl.muted = true;
@@ -1357,8 +1415,27 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
       handleScanSuccess,
       inspectTrackCapabilities,
       stopWebResources,
+      waitForVideoElement,
     ],
   );
+
+  const switchNativeToWebContinuous = useCallback(async () => {
+    if (switchingEngineRef.current) return;
+    switchingEngineRef.current = true;
+    try {
+      scanCompletedRef.current = false;
+      await stopScanner({ preserveToastTimer: true });
+      const settledSession = sessionIdRef.current;
+      // Allow native camera hardware to release cleanly before WebView getUserMedia
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 120);
+      });
+      if (settledSession !== sessionIdRef.current) return;
+      await startWebScanner(undefined, { preserveToastTimer: true });
+    } finally {
+      switchingEngineRef.current = false;
+    }
+  }, [startWebScanner, stopScanner]);
 
   const startNativeScanner = useCallback(async () => {
     const currentSession = ++sessionIdRef.current;
@@ -1374,6 +1451,14 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
       setUsingNativeOverlay(true);
       await BarcodeScanner.hideBackground();
+      if (currentSession !== sessionIdRef.current) {
+        await withTimeout(BarcodeScanner.showBackground().catch(() => {}), 700);
+        document.body.classList.remove("scanner-active");
+        document.documentElement.classList.remove("scanner-active");
+        toggleAppVisibility(false);
+        setUsingNativeOverlay(false);
+        return;
+      }
       document.body.classList.add("scanner-active");
       document.documentElement.classList.add("scanner-active");
       toggleAppVisibility(true);
@@ -1395,6 +1480,13 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
       if (result.hasContent) {
         handleScanSuccess(result.content, formatDetectorName(result.format));
+        if (
+          currentSession === sessionIdRef.current &&
+          allowContinuous &&
+          continuousModeRef.current
+        ) {
+          await switchNativeToWebContinuous();
+        }
       } else {
         void stopScanner();
         onCloseRef.current();
@@ -1409,10 +1501,13 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
       await startWebScanner();
     }
   }, [
+    allowContinuous,
     appSettings.cameraAutoTorch,
     handleScanSuccess,
     startWebScanner,
     stopScanner,
+    switchNativeToWebContinuous,
+    withTimeout,
   ]);
 
   const startScanner = useCallback(() => {
@@ -1795,7 +1890,7 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
                   lastScannedRef.current = { code: "", ts: 0 };
                 }
                 if (isNative && next && usingNativeOverlay) {
-                  void stopScanner().then(() => startWebScanner());
+                  void switchNativeToWebContinuous();
                 }
               }}
               className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-black transition backdrop-blur-md flex items-center gap-1.5 whitespace-nowrap ${

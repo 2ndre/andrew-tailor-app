@@ -59,6 +59,7 @@ import {
   BG_ENGINES,
   BG_REMOVAL_MODES,
   EDITABLE_CATEGORIES,
+  GALLERY_LOGO_COLOR_PRESETS,
   PRESET_LABELS,
   RIM_COLOR_OPTIONS,
   getBackdropPreviewBgHex,
@@ -68,6 +69,7 @@ export interface ComposerState {
   isOpen: boolean;
   editingId: string | null;
   editingSubImageId?: string | null;
+  targetGroupId?: string | null;
   title: string;
   category: string;
   notes: string;
@@ -95,6 +97,7 @@ interface GalleryStudioComposerProps {
   setState: React.Dispatch<React.SetStateAction<ComposerState>>;
   settings: AppSettings;
   databaseRecipients: WhatsAppRecipientEntry[];
+  existingModels?: Array<{ id: string; title: string; count: number; category?: string }>;
   savedBackdrops: SavedGalleryBackdrop[];
   defaultBackdropPref: GalleryBackdropPreference | null;
   onTriggerUploadBackdrop: () => void;
@@ -122,6 +125,7 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
   setState,
   settings,
   databaseRecipients,
+  existingModels,
   savedBackdrops,
   defaultBackdropPref,
   onTriggerUploadBackdrop,
@@ -356,6 +360,7 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
     state.options.showBarcode,
     state.options.barcodeFormat,
     state.options.showLogo,
+    state.options.logoColor,
     settings,
   ]);
 
@@ -1389,6 +1394,48 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                     </div>
                   </div>
 
+                  {/* Save Inside Existing Group Picker (for newly added photos) */}
+                  {!state.editingId && existingModels && existingModels.length > 0 && (
+                    <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 space-y-1.5">
+                      <label className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                        <Layers className="w-3.5 h-3.5 shrink-0" />
+                        <span>إضافة الصورة إلى مجموعة / موديل موجود (اختياري)</span>
+                      </label>
+                      <select
+                        value={state.targetGroupId || ""}
+                        onChange={(e) => {
+                          const chosenId = e.target.value || null;
+                          const matched = chosenId
+                            ? existingModels.find((m) => m.id === chosenId)
+                            : null;
+                          setState((p) => ({
+                            ...p,
+                            targetGroupId: chosenId,
+                            ...(matched
+                              ? {
+                                  title: matched.title,
+                                  category: matched.category || p.category,
+                                }
+                              : {}),
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-500/35 text-xs font-bold text-slate-900 dark:text-white"
+                      >
+                        <option value="">حفظ كموديل منفصل جديد</option>
+                        {existingModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.title} ({m.count} {m.count > 1 ? "صور" : "صورة"})
+                          </option>
+                        ))}
+                      </select>
+                      {state.targetGroupId && (
+                        <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300/90">
+                          ستُضاف هذه الصورة مباشرة إلى داخل المجموعة المختارة ويمكنك إرسال صورها دفعة واحدة.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                       ملاحظات القماش والتفصيل (تظهر في العرض والبحث)
@@ -1820,6 +1867,7 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                               backdropTheme: p.options.backdropTheme,
                               customBackdropColor: p.options.customBackdropColor,
                               backdropGraphicColor: p.options.backdropGraphicColor,
+                              logoColor: p.options.logoColor,
                               customBackdropImage: p.options.customBackdropImage,
                               savedBackdropId: p.options.savedBackdropId,
                               backdropOpacity: p.options.backdropOpacity,
@@ -2464,47 +2512,114 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-                      <div className="flex items-center gap-2">
-                        <Award className="w-4 h-4 text-amber-500 shrink-0" />
-                        <p className="text-xs font-bold text-slate-800 dark:text-white">
-                          الشعار الذهبي واسم المحل أسفل اليمين
-                        </p>
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Award className="w-4 h-4 text-amber-500 shrink-0" />
+                          <p className="text-xs font-bold text-slate-800 dark:text-white">
+                            شعار التطبيق واسم المحل أسفل اليمين
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setState((p) => ({
+                                ...p,
+                                options: { ...p.options, showShopName: !p.options.showShopName },
+                              }))
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
+                              state.options.showShopName
+                                ? "bg-amber-500/15 border-amber-400 text-amber-700 dark:text-amber-300"
+                                : "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-500"
+                            }`}
+                          >
+                            الاسم
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setState((p) => ({
+                                ...p,
+                                options: { ...p.options, showLogo: !p.options.showLogo },
+                              }))
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${
+                              state.options.showLogo
+                                ? "bg-amber-500 text-slate-950"
+                                : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                            }`}
+                          >
+                            {state.options.showLogo ? "الشعار" : "مخفي"}
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setState((p) => ({
-                              ...p,
-                              options: { ...p.options, showShopName: !p.options.showShopName },
-                            }))
-                          }
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
-                            state.options.showShopName
-                              ? "bg-amber-500/15 border-amber-400 text-amber-700 dark:text-amber-300"
-                              : "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-500"
-                          }`}
-                        >
-                          الاسم
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setState((p) => ({
-                              ...p,
-                              options: { ...p.options, showLogo: !p.options.showLogo },
-                            }))
-                          }
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${
-                            state.options.showLogo
-                              ? "bg-amber-500 text-slate-950"
-                              : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
-                          }`}
-                        >
-                          {state.options.showLogo ? "الشعار" : "مخفي"}
-                        </button>
-                      </div>
+
+                      {state.options.showLogo && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              لون شعار التطبيق أسفل اليمين
+                            </span>
+                            <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
+                              <span>لون حر</span>
+                              <input
+                                type="color"
+                                value={
+                                  state.options.logoColor?.startsWith("#")
+                                    ? state.options.logoColor
+                                    : GALLERY_LOGO_COLOR_PRESETS.find(
+                                        (g) => g.id === (state.options.logoColor || "black")
+                                      )?.hex || "#000000"
+                                }
+                                onChange={(e) =>
+                                  setState((p) => ({
+                                    ...p,
+                                    options: {
+                                      ...p.options,
+                                      logoColor: e.target.value,
+                                    },
+                                  }))
+                                }
+                                className="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent p-0.5"
+                              />
+                            </label>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {GALLERY_LOGO_COLOR_PRESETS.map((lc) => {
+                              const active = (state.options.logoColor || "black") === lc.id;
+                              return (
+                                <button
+                                  key={lc.id}
+                                  type="button"
+                                  onClick={() => {
+                                    playClick();
+                                    setState((p) => ({
+                                      ...p,
+                                      options: {
+                                        ...p.options,
+                                        logoColor: lc.id,
+                                      },
+                                    }));
+                                  }}
+                                  className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition ${
+                                    active
+                                      ? "border-amber-500 bg-amber-500/15 text-slate-900 dark:text-white"
+                                      : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                                  }`}
+                                >
+                                  <span
+                                    className="w-3 h-3 rounded-full border border-black/15 shrink-0"
+                                    style={{ backgroundColor: lc.hex }}
+                                  />
+                                  <span>{lc.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

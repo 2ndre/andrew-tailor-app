@@ -108,6 +108,7 @@ const EMPTY_COMPOSER_STATE: ComposerState = {
   isOpen: false,
   editingId: null,
   editingSubImageId: null,
+  targetGroupId: null,
   title: "",
   category: "بدلة",
   notes: "",
@@ -182,6 +183,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     previews: string[];
     title: string;
     category: string;
+    targetGroupId: string;
   } | null>(null);
 
   // Sub-Modal States
@@ -200,6 +202,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       backdropTheme: DEFAULT_GALLERY_STUDIO_OPTIONS.backdropTheme,
       backdropOpacity: DEFAULT_GALLERY_STUDIO_OPTIONS.backdropOpacity,
       backdropGraphicColor: "original",
+      logoColor: "black",
       vignette: DEFAULT_GALLERY_STUDIO_OPTIONS.vignette,
     }));
   const [isApplyingBackdrops, setIsApplyingBackdrops] = useState(false);
@@ -593,6 +596,49 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
         return next;
       });
       showToast("تم تحديث تصميم الصورة وحفظها في المعرض.", "success");
+    } else if (composerState.targetGroupId) {
+      const targetModel = items.find(
+        (it) => it.id === composerState.targetGroupId && !it.isDeleted
+      );
+      if (targetModel) {
+        const newSub: GallerySubImage = {
+          id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          originalImage: composerState.originalImage,
+          processedImage: finalProcessedDataUrl,
+          studioOptions: { ...composerState.options },
+          createdAt: nowIso,
+        };
+        const updated = items.map((it) =>
+          it.id === targetModel.id
+            ? {
+                ...it,
+                extraImages: [...(it.extraImages || []), newSub],
+                lastModified: nowIso,
+              }
+            : it
+        );
+        await onSaveItems(updated);
+        showToast(
+          `تمت إضافة الصورة إلى مجموعة "${targetModel.title}" بنجاح.`,
+          "success"
+        );
+      } else {
+        const newEntry: GalleryItem = {
+          id: `gal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          title: finalTitle,
+          category: composerState.category,
+          notes: composerState.notes.trim(),
+          customerName: composerState.customerName.trim() || undefined,
+          customerPhone: composerState.customerPhone.trim() || undefined,
+          originalImage: composerState.originalImage,
+          processedImage: finalProcessedDataUrl,
+          studioOptions: { ...composerState.options },
+          createdAt: nowIso,
+          lastModified: nowIso,
+        };
+        await onSaveItems([newEntry, ...items]);
+        showToast("تم حفظ الصورة الجديدة في المعرض بنجاح.", "success");
+      }
     } else {
       const newEntry: GalleryItem = {
         id: `gal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -617,6 +663,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       ...prev,
       isOpen: false,
       editingSubImageId: null,
+      targetGroupId: null,
     }));
   };
 
@@ -836,19 +883,13 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     addToModelInputRef.current?.click();
   };
 
-  const handleAddPhotosToExistingModel = async (
-    e: React.ChangeEvent<HTMLInputElement>
+  const processBatchToExistingModel = async (
+    files: File[],
+    targetId: string
   ) => {
-    const fileList = e.target.files;
-    const targetId = addToModelTargetIdRef.current;
-    addToModelTargetIdRef.current = null;
-    e.target.value = "";
-    if (!fileList || fileList.length === 0 || !targetId) return;
-
     const targetItem = items.find((it) => it.id === targetId && !it.isDeleted);
-    if (!targetItem) return;
+    if (!targetItem || files.length === 0) return;
 
-    const files = Array.from(fileList);
     setBatchProgress({
       active: true,
       done: 0,
@@ -913,6 +954,17 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     );
   };
 
+  const handleAddPhotosToExistingModel = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const fileList = e.target.files;
+    const targetId = addToModelTargetIdRef.current;
+    addToModelTargetIdRef.current = null;
+    e.target.value = "";
+    if (!fileList || fileList.length === 0 || !targetId) return;
+    await processBatchToExistingModel(Array.from(fileList), targetId);
+  };
+
   // Multi-file Upload
   const handleFilesSelected = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -946,6 +998,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       previews,
       title: guessedTitle,
       category: selectedCategory !== "الكل" ? selectedCategory : "بدلة",
+      targetGroupId: "",
     });
   };
 
@@ -1008,6 +1061,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       customBackdropColor: composerState.options.customBackdropColor,
       backdropGraphicColor:
         composerState.options.backdropGraphicColor || "original",
+      logoColor: composerState.options.logoColor || "black",
       backdropOpacity: composerState.options.backdropOpacity ?? 0.68,
       vignette: composerState.options.vignette ?? 12,
     };
@@ -1016,7 +1070,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     playSuccess();
     hapticNotificationSuccess();
     showToast(
-      "تم اعتماد هذه الخلفية وألوانها كافتراضي لجميع صور الموديلات الجديدة.",
+      "تم اعتماد هذه الخلفية وألوانها وشعارها كافتراضي لجميع صور الموديلات الجديدة.",
       "success"
     );
   };
@@ -1035,6 +1089,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
           backdropTheme: "ivory",
           customBackdropColor: undefined,
           backdropGraphicColor: "original",
+          logoColor: "black",
           backdropOpacity: DEFAULT_GALLERY_STUDIO_OPTIONS.backdropOpacity,
         },
       }));
@@ -1046,6 +1101,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
         backdropTheme: "ivory",
         customBackdropColor: undefined,
         backdropGraphicColor: "original",
+        logoColor: "black",
         backdropOpacity: DEFAULT_GALLERY_STUDIO_OPTIONS.backdropOpacity,
         vignette: DEFAULT_GALLERY_STUDIO_OPTIONS.vignette,
       });
@@ -1135,6 +1191,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
           backdropTheme: targetPref.backdropTheme || "ivory",
           customBackdropColor: targetPref.customBackdropColor,
           backdropGraphicColor: targetPref.backdropGraphicColor || "original",
+          logoColor: targetPref.logoColor || it.studioOptions?.logoColor || "black",
           backdropOpacity: targetPref.backdropOpacity ?? 0.68,
           vignette: targetPref.vignette ?? 12,
           customBackdropImage: targetPref.customBackdropImage,
@@ -1145,10 +1202,48 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
           nextOpts,
           settings
         );
+        let nextExtras = it.extraImages;
+        if (Array.isArray(it.extraImages) && it.extraImages.length > 0) {
+          const rebuilt: GallerySubImage[] = [];
+          for (const sub of it.extraImages) {
+            if (!sub || !isValidGalleryImageSrc(sub.originalImage)) {
+              rebuilt.push(sub);
+              continue;
+            }
+            try {
+              const subOpts: GalleryStudioOptions = {
+                ...DEFAULT_GALLERY_STUDIO_OPTIONS,
+                ...(sub.studioOptions || it.studioOptions || {}),
+                backdropTheme: targetPref.backdropTheme || "ivory",
+                customBackdropColor: targetPref.customBackdropColor,
+                backdropGraphicColor: targetPref.backdropGraphicColor || "original",
+                logoColor: targetPref.logoColor || sub.studioOptions?.logoColor || "black",
+                backdropOpacity: targetPref.backdropOpacity ?? 0.68,
+                vignette: targetPref.vignette ?? 12,
+                customBackdropImage: targetPref.customBackdropImage,
+                savedBackdropId: targetPref.savedBackdropId,
+              };
+              const subComposed = await composeStudioImage(
+                sub.originalImage,
+                subOpts,
+                settings
+              );
+              rebuilt.push({
+                ...sub,
+                processedImage: subComposed.processedDataUrl,
+                studioOptions: subOpts,
+              });
+            } catch {
+              rebuilt.push(sub);
+            }
+          }
+          nextExtras = rebuilt;
+        }
         updatedMap.set(it.id, {
           ...it,
           processedImage: composed.processedDataUrl,
           studioOptions: nextOpts,
+          extraImages: nextExtras,
           lastModified: new Date().toISOString(),
         });
       } catch (err) {
@@ -1535,6 +1630,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                   customBackdropColor: currentDefault?.customBackdropColor,
                   backdropGraphicColor:
                     currentDefault?.backdropGraphicColor || "original",
+                  logoColor: currentDefault?.logoColor || "black",
                   backdropOpacity:
                     currentDefault?.backdropOpacity ??
                     DEFAULT_GALLERY_STUDIO_OPTIONS.backdropOpacity,
@@ -2167,6 +2263,12 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
         setState={setComposerState}
         settings={settings}
         databaseRecipients={databaseRecipients}
+        existingModels={activeItems.map((it) => ({
+          id: it.id,
+          title: it.title || "عمل تفصيل",
+          count: getGalleryItemImageCount(it),
+          category: it.category,
+        }))}
         savedBackdrops={savedBackdrops}
         defaultBackdropPref={defaultBackdropPref}
         onTriggerUploadBackdrop={() => backdropUploadRef.current?.click()}
@@ -2310,6 +2412,49 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                   </select>
                 </div>
               </div>
+
+              {/* Add Directly Into An Existing Group */}
+              {activeItems.length > 0 && (
+                <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-2">
+                  <label className="text-xs font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>وضع الصور داخل مجموعة / موديل موجود</span>
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      value={pendingBatchUpload.targetGroupId}
+                      onChange={(e) =>
+                        setPendingBatchUpload((p) =>
+                          p ? { ...p, targetGroupId: e.target.value } : null
+                        )
+                      }
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-500/35 text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="">اختر المجموعة / الموديل...</option>
+                      {activeItems.map((it) => (
+                        <option key={it.id} value={it.id}>
+                          {it.title} ({getGalleryItemImageCount(it)} صور)
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!pendingBatchUpload.targetGroupId}
+                      onClick={() => {
+                        if (!pendingBatchUpload.targetGroupId) return;
+                        playClick();
+                        const { files, targetGroupId } = pendingBatchUpload;
+                        closePendingBatchUpload();
+                        void processBatchToExistingModel(files, targetGroupId);
+                      }}
+                      className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-40 text-white font-black text-xs whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>إضافة للمجموعة</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-col gap-2 pt-1">
                 <button
