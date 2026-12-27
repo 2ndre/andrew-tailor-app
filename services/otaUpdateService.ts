@@ -16,7 +16,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "4.0.3";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.8";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -4342,7 +4342,7 @@ export async function fetchCloudBuildRunDiagnostics(options: {
   if (cleanLog) {
     const lines = cleanLog.split(/\r?\n/);
     const errPattern =
-      /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT|GitHub Personal Access Token|GH_TOKEN|⨯)/i;
+      /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|attempting to assign weaker access privileges|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore.*(?:tampered|incorrect|invalid|corrupt|not found|failed)|Decoded Android Keystore file is empty|PKCS12|apksigner|VerifyError|base64: invalid|spawn .* ENOENT|GitHub Personal Access Token|GH_TOKEN|⨯)/i;
     const matchedIndices: number[] = [];
     for (let i = 0; i < lines.length; i++) {
       if (errPattern.test(lines[i])) matchedIndices.push(i);
@@ -4408,7 +4408,21 @@ export async function fetchCloudBuildRunDiagnostics(options: {
       "توقف البناء أثناء مرحلة التحقق من الكود (Type check) بسبب عدم تطابق أو نقص في أحد تعريفات TypeScript.";
     solutionAr = "راجع السطر الموضح في السجل أدناه وصحح الخطأ ثم أعد مزامنة الكود وتشغيل البناء.";
   } else if (
-    lower.includes("keystore") ||
+    lower.includes("compilereleasejavawithjavac") ||
+    lower.includes("compiledebugjavawithjavac") ||
+    lower.includes("cannot find symbol") ||
+    lower.includes("attempting to assign weaker access privileges") ||
+    /\.java:\d+:\s*error:/i.test(cleanLog) ||
+    (lower.includes("package ") && lower.includes("does not exist"))
+  ) {
+    diagnosisTitleAr = "خطأ ترجمة برمجي في ملفات أندرويد (Java)";
+    diagnosisAr = "فشلت ترجمة أحد ملفات Java داخل مشروع أندرويد. السطور أدناه توضح الملف والسطر المسبب للخطأ.";
+    solutionAr = "اضغط «تحويل وبناء APK» أو «تحويل وبناء الكل» لمزامنة الإصلاح البرمجي وإعادة البناء.";
+  } else if (
+    lower.includes("keystore password or alias") ||
+    lower.includes("decoded android keystore file is empty") ||
+    lower.includes("keystore was tampered") ||
+    lower.includes("failed to read key") ||
     lower.includes("pkcs12") ||
     lower.includes("signingconfig") ||
     lower.includes("apksigner") ||
@@ -4420,14 +4434,6 @@ export async function fetchCloudBuildRunDiagnostics(options: {
       "لم يتمكن Gradle من فك أو فتح ملف توقيع Release APK بسبب مشكلة في صيغة Base64 أو كلمة المرور أو اسم المفتاح (Alias).";
     solutionAr =
       "افتح قسم «توقيع أندرويد الرسمي» وأعد إنشاء أو مزامنة المفتاح وتأكد من صحة كلمة المرور والـ Alias.";
-  } else if (
-    lower.includes("cannot find symbol") ||
-    lower.includes(".java:") ||
-    (lower.includes("package ") && lower.includes("does not exist"))
-  ) {
-    diagnosisTitleAr = "خطأ ترجمة برمجي في ملفات أندرويد (Java)";
-    diagnosisAr = "فشلت ترجمة أحد ملفات Java داخل مشروع أندرويد. السطور أدناه توضح الملف والسطر المسبب للخطأ.";
-    solutionAr = "شارك السطور الظاهرة أدناه لإصلاح السطر المحدد ثم أعد البناء.";
   } else if (lower.includes("lintvitalrelease") || lower.includes("lint found errors")) {
     diagnosisTitleAr = "توقف البناء بسبب فحص Lint للإصدار النهائي";
     diagnosisAr = "أوقف فحص Gradle Lint عملية بناء Release APK.";

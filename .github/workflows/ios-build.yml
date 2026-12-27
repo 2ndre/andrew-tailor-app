@@ -69,7 +69,10 @@ jobs:
             exit 1
           fi
           rm -rf Pods Podfile.lock
-          pod install --no-repo-update || pod install || pod install --repo-update
+          if ! pod install --no-repo-update; then
+            rm -rf Pods Podfile.lock
+            pod install || (rm -rf Pods Podfile.lock && pod install --repo-update)
+          fi
           if [ ! -f "App.xcworkspace/contents.xcworkspacedata" ]; then
             echo "::error::App.xcworkspace/contents.xcworkspacedata not found after CocoaPods install"
             exit 1
@@ -123,7 +126,7 @@ jobs:
           set -e
           if [ "$XC_STATUS" -ne 0 ]; then
             echo "::error::xcodebuild failed with status $XC_STATUS"
-            grep -E "(error:|fatal error:|BUILD FAILED)" /tmp/xcodebuild-ios.log | tail -n 80 || true
+            grep -E "(error:|fatal error:|BUILD FAILED|Undefined symbols|clang:|swiftc:|actool:|ibtool:|ld:)" /tmp/xcodebuild-ios.log | tail -n 80 || true
             tail -n 120 /tmp/xcodebuild-ios.log || true
             exit "$XC_STATUS"
           fi
@@ -152,11 +155,12 @@ jobs:
           fi
           rm -rf build/Payload
           mkdir -p build/Payload
-          cp -R "$APP_BUNDLE" build/Payload/
+          ditto "$APP_BUNDLE" "build/Payload/$(basename "$APP_BUNDLE")"
           IPA_NAME="Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa"
           cd build
-          zip -qryy "$IPA_NAME" Payload
-          unzip -tq "$IPA_NAME"
+          zip -qry "$IPA_NAME" Payload
+          zip -T "$IPA_NAME"
+          test -s "$IPA_NAME"
           ls -lh "$IPA_NAME"
 
       - name: Upload iOS IPA Artifact

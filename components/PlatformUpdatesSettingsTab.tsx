@@ -753,12 +753,39 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     const job = platform ? getRunPlatformJob(run, platform) : undefined;
     const effectiveStatus = job?.status || run.status;
     const effectiveConclusion = job ? job.conclusion : run.conclusion;
-    const rawSteps = job?.steps && job.steps.length > 0 ? job.steps : run.steps || [];
+
+    // Never fall back to run.steps when a platform job exists (prevents Android/Windows steps from inflating queued iOS to 96%)
+    const rawSteps = job
+      ? job.steps || []
+      : run.jobs && run.jobs.length > 0
+        ? []
+        : run.steps || [];
+
     const steps = rawSteps.filter((s) => Boolean(s?.name));
     const totalSteps = steps.length;
     const completedSteps = steps.filter((s) => s.status === "completed").length;
     const inProgressStep = steps.find((s) => s.status === "in_progress");
-    const startedIso = job?.startedAt || run.createdAt || run.updatedAt || "";
+
+    const buildJobs =
+      !platform && run.jobs && run.jobs.length > 0
+        ? (() => {
+            const nonPublish = run.jobs!.filter((j) => j.platformKind !== "publish");
+            return nonPublish.length > 0 ? nonPublish : run.jobs!;
+          })()
+        : [];
+
+    const activeMultiJob =
+      buildJobs.find((j) => j.status === "in_progress") ||
+      buildJobs.find((j) => j.status === "queued" || j.status === "waiting");
+    const activeJobSteps = (activeMultiJob?.steps || []).filter((s) => Boolean(s?.name));
+    const activeJobStep = activeJobSteps.find((s) => s.status === "in_progress");
+
+    const startedIso =
+      job?.startedAt ||
+      activeMultiJob?.startedAt ||
+      run.createdAt ||
+      run.updatedAt ||
+      "";
     const createdMs = Date.parse(startedIso);
     const elapsedSec = !Number.isNaN(createdMs)
       ? Math.max(0, Math.floor((nowMs - createdMs) / 1000))
@@ -767,43 +794,66 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     let rawPercent: number;
     if (effectiveStatus === "completed") {
       rawPercent = 100;
+    } else if (effectiveStatus === "queued" || effectiveStatus === "waiting") {
+      rawPercent = Math.min(18, 8 + Math.floor(elapsedSec / 6));
+    } else if (buildJobs.length > 0) {
+      const sumJobPct = buildJobs.reduce((acc, j) => {
+        if (j.status === "completed") return acc + 100;
+        if (j.status === "queued" || j.status === "waiting") return acc + 10;
+        const jSteps = (j.steps || []).filter((s) => Boolean(s?.name));
+        if (jSteps.length > 0) {
+          const jDone = jSteps.filter((s) => s.status === "completed").length;
+          const jRunning = jSteps.some((s) => s.status === "in_progress");
+          return acc + Math.min(95, Math.max(15, Math.round(((jDone + (jRunning ? 0.5 : 0.15)) / jSteps.length) * 100)));
+        }
+        return acc + 22;
+      }, 0);
+      rawPercent = Math.min(96, Math.max(10, Math.round(sumJobPct / buildJobs.length)));
     } else if (totalSteps > 0) {
       const ratio = (completedSteps + (inProgressStep ? 0.5 : 0.15)) / totalSteps;
       rawPercent = Math.min(96, Math.max(12, Math.round(ratio * 100)));
-    } else if (effectiveStatus === "queued" || effectiveStatus === "waiting") {
-      rawPercent = Math.min(18, 8 + Math.floor(elapsedSec / 6));
     } else {
       rawPercent = Math.min(34, 18 + Math.floor(elapsedSec / 8));
     }
 
     const hwKey = `${run.id}:${platform || "all"}`;
-    const prevBest = runProgressHighWaterRef.current[hwKey] || 0;
+    const isQueuedState = effectiveStatus === "queued" || effectiveStatus === "waiting";
+    const prevBest = isQueuedState ? 0 : runProgressHighWaterRef.current[hwKey] || 0;
     const percent =
       effectiveStatus === "completed" ? 100 : Math.max(prevBest, rawPercent);
-    if (effectiveStatus !== "completed") {
+    if (effectiveStatus !== "completed" && !isQueuedState) {
       runProgressHighWaterRef.current[hwKey] = percent;
     }
 
+    const displayStep = inProgressStep || activeJobStep;
+    const displayStepsTotal = totalSteps > 0 ? totalSteps : activeJobSteps.length;
+    const displayStepsCompleted =
+      totalSteps > 0
+        ? completedSteps
+        : activeJobSteps.filter((s) => s.status === "completed").length;
     const stepIndexLabel =
-      totalSteps > 0 && inProgressStep
-        ? ` (${formatDigits(Math.min(completedSteps + 1, totalSteps), digitStyle)}/${formatDigits(totalSteps, digitStyle)})`
+      displayStepsTotal > 0 && displayStep
+        ? ` (${formatDigits(Math.min(displayStepsCompleted + 1, displayStepsTotal), digitStyle)}/${formatDigits(displayStepsTotal, digitStyle)})`
         : "";
-    const stepLabel = inProgressStep?.name
-      ? `الخطوة${stepIndexLabel}: ${inProgressStep.name}`
-      : effectiveStatus === "queued" || effectiveStatus === "waiting"
-        ? platform === "ios"
-          ? "في طابور خادم macOS (بانتظار بدء المعالج)..."
-          : "في طابور خادم البناء (بانتظار بدء المعالج)..."
+    const activeMultiLabelPrefix =
+      !platform && activeMultiJob ? `${formatJobPlatformShortLabel(activeMultiJob)} · ` : "";
+
+    const stepLabel = displayStep?.name
+      ? `${activeMultiLabelPrefix}الخطوة${stepIndexLabel}: ${displayStep.name}`
+      : isQueuedState || (activeMultiJob && (activeMultiJob.status === "queued" || activeMultiJob.status === "waiting"))
+        ? platform === "ios" || activeMultiJob?.platformKind === "ios"
+          ? `${activeMultiLabelPrefix}في طابور خادم macOS (بانتظار بدء المعالج)...`
+          : `${activeMultiLabelPrefix}في طابور خادم البناء (بانتظار بدء المعالج)...`
         : effectiveStatus === "completed"
           ? effectiveConclusion === "success"
             ? "اكتمل البناء بنجاح"
             : effectiveConclusion === "cancelled"
               ? "تم إيقاف البناء"
               : "تعذر إكمال البناء"
-          : "جاري تهيئة بيئة البناء وتثبيت الحزم...";
+          : `${activeMultiLabelPrefix}جاري تهيئة بيئة البناء وتثبيت الحزم...`;
 
     const elapsedLabel = formatElapsedShort(startedIso, nowMs, digitStyle);
-    return { percent, completedSteps, totalSteps, stepLabel, elapsedLabel };
+    return { percent, completedSteps: displayStepsCompleted, totalSteps: displayStepsTotal, stepLabel, elapsedLabel };
   };
 
   const scrollElementIntoView = (el: HTMLElement | null) => {

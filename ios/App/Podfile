@@ -75,6 +75,7 @@ post_install do |installer|
       config.build_settings['SWIFT_ENABLE_EXPLICIT_MODULES'] = 'NO'
       config.build_settings['CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES'] = 'YES'
       config.build_settings['CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER'] = 'NO'
+      config.build_settings['CLANG_WARN_STRICT_PROTOTYPES'] = 'NO'
       config.build_settings['GCC_WARN_INHIBIT_ALL_WARNINGS'] = 'YES'
       config.build_settings['GCC_TREAT_WARNINGS_AS_ERRORS'] = 'NO'
       config.build_settings['SWIFT_TREAT_WARNINGS_AS_ERRORS'] = 'NO'
@@ -87,6 +88,9 @@ post_install do |installer|
       [
         '-Wno-error=implicit-function-declaration',
         '-Wno-error=incompatible-pointer-types',
+        '-Wno-error=incompatible-function-pointer-types',
+        '-Wno-error=int-conversion',
+        '-Wno-error=deprecated-declarations',
         '-Wno-error=non-modular-include-in-framework-module'
       ].each do |flag|
         cflags << flag unless cflags.include?(flag)
@@ -129,11 +133,13 @@ post_install do |installer|
     aggregate_target.user_project.save
   end
 
-  # Guard CocoaPods framework embed script on newer macOS/Xcode runners
-  frameworks_sh = File.join(__dir__, 'Pods', 'Target Support Files', 'Pods-App', 'Pods-App-frameworks.sh')
-  if File.exist?(frameworks_sh)
-    sh_content = File.read(frameworks_sh)
-    patched = sh_content.gsub('source="$(readlink "${source}")"', 'source="$(readlink -f "${source}")"')
-    File.write(frameworks_sh, patched) if patched != sh_content
+  # Guard CocoaPods framework & resource embed scripts on newer macOS/Xcode runners
+  ['Pods-App-frameworks.sh', 'Pods-App-resources.sh'].each do |script_name|
+    script_path = File.join(__dir__, 'Pods', 'Target Support Files', 'Pods-App', script_name)
+    if File.exist?(script_path)
+      sh_content = File.read(script_path)
+      patched = sh_content.gsub('source="$(readlink "${source}")"', 'source="$(readlink -f "${source}")"')
+      File.write(script_path, patched) if patched != sh_content
+    end
   end
 end

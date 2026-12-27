@@ -1266,7 +1266,9 @@ export async function createPlatformDownloadArtifact(
         "          set -euo pipefail",
         "          if [ ! -d \"ios\" ]; then npx cap add ios; fi",
         "          npx cap copy ios",
-        "          cd ios/App && rm -rf Pods Podfile.lock && (pod install --no-repo-update || pod install || pod install --repo-update)",
+        "          cd ios/App",
+        "          rm -rf Pods Podfile.lock",
+        "          if ! pod install --no-repo-update; then rm -rf Pods Podfile.lock && (pod install || (rm -rf Pods Podfile.lock && pod install --repo-update)); fi",
         "          if [ ! -f \"App.xcworkspace/contents.xcworkspacedata\" ]; then echo \"::error::App.xcworkspace not found\"; exit 1; fi",
         "          if [ ! -f \"Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig\" ]; then echo \"::error::Pods-App.release.xcconfig not found\"; exit 1; fi",
         "          if [ ! -f \"App/public/index.html\" ]; then echo \"::error::App/public/index.html missing\"; exit 1; fi",
@@ -1286,8 +1288,8 @@ export async function createPlatformDownloadArtifact(
         "          if [ -z \"$APP_BUNDLE\" ] || [ ! -d \"$APP_BUNDLE\" ]; then echo \"::error::Built .app bundle not found\"; exit 1; fi",
         "          if [ ! -f \"$APP_BUNDLE/Info.plist\" ] || [ ! -f \"$APP_BUNDLE/public/index.html\" ]; then echo \"::error::Compiled .app bundle is missing Info.plist or public/index.html\"; exit 1; fi",
         "          rm -rf build/Payload && mkdir -p build/Payload",
-        "          cp -R \"$APP_BUNDLE\" build/Payload/",
-        "          cd build && zip -qryy \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload && unzip -tq \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\"",
+        "          ditto \"$APP_BUNDLE\" \"build/Payload/$(basename \"$APP_BUNDLE\")\"",
+        "          cd build && zip -qry \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload && zip -T \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" && test -s \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\"",
         "",
       ].join("\n")
     );
@@ -1347,7 +1349,7 @@ export async function createPlatformDownloadArtifact(
       "npx cap copy ios",
       "cd ios/App",
       "rm -rf Pods Podfile.lock",
-      "(pod install --no-repo-update || pod install || pod install --repo-update)",
+      "if ! pod install --no-repo-update; then rm -rf Pods Podfile.lock && (pod install || (rm -rf Pods Podfile.lock && pod install --repo-update)); fi",
       "rm -rf ../../build/DerivedData ../../build/Payload ../../build/*.ipa",
       "mkdir -p ../../build",
       "xcodebuild \\",
@@ -1385,8 +1387,8 @@ export async function createPlatformDownloadArtifact(
       "if [ -z \"$APP_BUNDLE\" ]; then APP_BUNDLE=$(find build/DerivedData -name \"*.app\" -type d | head -n 1 || true); fi",
       "if [ -z \"$APP_BUNDLE\" ] || [ ! -d \"$APP_BUNDLE\" ]; then echo \"[ERROR] .app bundle not found\"; exit 1; fi",
       "rm -rf build/Payload && mkdir -p build/Payload",
-      "cp -R \"$APP_BUNDLE\" build/Payload/",
-      "cd build && zip -qryy \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
+      "ditto \"$APP_BUNDLE\" \"build/Payload/$(basename \"$APP_BUNDLE\")\"",
+      "cd build && zip -qry \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload && zip -T \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\"",
       "echo \"IPA built successfully: build/Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\"",
       "",
     ].join("\n")
@@ -3629,7 +3631,7 @@ function extractErrorLinesFromLog(cleanLog: string): string[] {
   const lines = cleanLog.split(/\r?\n/);
   const matchedIndices: number[] = [];
   const errPattern =
-    /(##\[error\]|FAILURE:|Execution failed for task|\.java:\d+:\s*error:|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore|PKCS12|apksigner|VerifyError|base64:|spawn .* ENOENT|GitHub Personal Access Token|GH_TOKEN|⨯)/i;
+    /(##\[error\]|FAILURE:|Execution failed for task|\.(?:java|swift|m|mm|c|cpp|h):\d+(?::\d+)?:\s*(?:fatal\s+)?error:|^\s*(?:fatal\s+)?error:\s+|\*\* BUILD FAILED \*\*|^\s*\[!\] |Undefined symbols|ld:\s*error:|clang:\s*error:|swiftc:|actool:|ibtool:|attempting to assign weaker access privileges|cannot find symbol|package .+ does not exist|error TS\d+|npm ERR!|npm error|FATAL ERROR|xcodebuild:\s*error|Error:|Exception:|Could not resolve|Unable to|keystore.*(?:tampered|incorrect|invalid|corrupt|not found|failed)|Decoded Android Keystore file is empty|PKCS12|apksigner|VerifyError|base64: invalid|spawn .* ENOENT|GitHub Personal Access Token|GH_TOKEN|⨯)/i;
 
   for (let i = 0; i < lines.length; i++) {
     if (errPattern.test(lines[i])) {
@@ -3735,11 +3737,32 @@ function diagnoseCloudBuildFailureAr(options: {
   }
 
   if (
-    lower.includes("keystore") ||
+    lower.includes("compilereleasejavawithjavac") ||
+    lower.includes("compiledebugjavawithjavac") ||
+    lower.includes("cannot find symbol") ||
+    lower.includes("attempting to assign weaker access privileges") ||
+    /\.java:\d+:\s*error:/i.test(text) ||
+    (lower.includes("package ") && lower.includes("does not exist"))
+  ) {
+    return {
+      diagnosisTitleAr: "خطأ ترجمة برمجي في ملفات أندرويد (Java)",
+      diagnosisAr:
+        "فشلت ترجمة أحد ملفات Java داخل مشروع أندرويد. السطور أدناه توضح الملف والسطر المسبب للخطأ.",
+      solutionAr:
+        "راجع السطر المذكور في السجل أدناه أو اضغط «تحويل وبناء الكل / APK» بعد تحديث الكود لإصلاح التعارض.",
+    };
+  }
+
+  if (
+    lower.includes("keystore password or alias") ||
+    lower.includes("decoded android keystore file is empty") ||
+    lower.includes("keystore was tampered") ||
+    lower.includes("failed to read key") ||
     lower.includes("pkcs12") ||
     lower.includes("signingconfig") ||
     lower.includes("apksigner") ||
-    lower.includes("password was incorrect")
+    lower.includes("password was incorrect") ||
+    lower.includes("base64: invalid input")
   ) {
     return {
       diagnosisTitleAr: "خطأ في مفتاح توقيع أندرويد (Keystore)",
@@ -3845,11 +3868,28 @@ function diagnoseCloudBuildFailureAr(options: {
   }
 
   if (
+    failedStepLower.includes("package ipa") ||
+    lower.includes("unzip -tq") ||
+    lower.includes("zip error:") ||
+    lower.includes("zip -t") ||
+    lower.includes("ditto:")
+  ) {
+    return {
+      diagnosisTitleAr: "فشل تغليف أو فحص ملف الآيفون (IPA Payload)",
+      diagnosisAr:
+        "اكتمل بناء تطبيق iOS في Xcode لكن حدث خطأ أثناء ضغط مجلد Payload أو التحقق من الأرشيف النهائي (IPA).",
+      solutionAr:
+        "تم تحديث خطوة ضغط والتحقق من حزمة IPA باستخدام ditto و zip -T؛ اضغط «تحويل وبناء IPA» لمزامنة السيركفل المحدّث وإعادة التغليف.",
+    };
+  }
+
+  if (
     lower.includes("app.xcworkspace not found") ||
     lower.includes("built .app bundle not found") ||
     lower.includes("compiled .app bundle is missing") ||
     lower.includes("xcodebuild") ||
-    lower.includes("iphoneos")
+    lower.includes("iphoneos") ||
+    /\.swift:\d+(?::\d+)?:\s*error:/i.test(text)
   ) {
     return {
       diagnosisTitleAr: "فشل بناء حزمة الآيفون (iOS IPA)",
