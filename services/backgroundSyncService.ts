@@ -1,5 +1,10 @@
 import { Capacitor } from "@capacitor/core";
-import { getNativeBackgroundNotificationsPlugin } from "./platformService";
+import {
+  getIpcRenderer,
+  getNativeBackgroundNotificationsPlugin,
+  getNativeIosBridgePlugin,
+  isElectron,
+} from "./platformService";
 
 interface NavigatorWithConnection extends Navigator {
   connection?: { type?: string };
@@ -29,8 +34,10 @@ export interface SyncAuthSnapshot {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
+  proxyUrl?: string;
   serverUrls: string[];
   email?: string;
+  permanentlyConnected?: boolean;
   updatedAt: number;
 }
 
@@ -188,6 +195,10 @@ export const isCloudSyncScheduleDue = (params: {
   return elapsed >= getSyncIntervalMs(freq);
 };
 
+export const loadSyncAuthStateFromIDB = async (): Promise<SyncAuthSnapshot | null> => {
+  return await idbGet<SyncAuthSnapshot>("auth");
+};
+
 export const saveSyncAuthStateToIDB = async (
   partial: Partial<SyncAuthSnapshot>
 ): Promise<void> => {
@@ -198,9 +209,18 @@ export const saveSyncAuthStateToIDB = async (
     clientId: "",
     clientSecret: "",
     redirectUri: "",
+    proxyUrl: "",
     serverUrls: [],
+    permanentlyConnected: false,
     updatedAt: Date.now(),
   };
+
+  const nextRefresh =
+    partial.refreshToken === null
+      ? null
+      : partial.refreshToken && partial.refreshToken.trim()
+        ? partial.refreshToken.trim()
+        : existing.refreshToken;
 
   const merged: SyncAuthSnapshot = {
     ...existing,
@@ -211,12 +231,7 @@ export const saveSyncAuthStateToIDB = async (
         : partial.accessToken && partial.accessToken.trim()
           ? partial.accessToken
           : existing.accessToken,
-    refreshToken:
-      partial.refreshToken === null
-        ? null
-        : partial.refreshToken && partial.refreshToken.trim()
-          ? partial.refreshToken.trim()
-          : existing.refreshToken,
+    refreshToken: nextRefresh,
     clientId:
       partial.clientId && partial.clientId.trim()
         ? partial.clientId.trim()
@@ -229,6 +244,10 @@ export const saveSyncAuthStateToIDB = async (
       partial.redirectUri && partial.redirectUri.trim()
         ? partial.redirectUri.trim()
         : existing.redirectUri,
+    proxyUrl:
+      partial.proxyUrl && partial.proxyUrl.trim()
+        ? partial.proxyUrl.trim()
+        : existing.proxyUrl || "",
     serverUrls:
       partial.serverUrls && partial.serverUrls.length > 0
         ? partial.serverUrls
@@ -237,6 +256,10 @@ export const saveSyncAuthStateToIDB = async (
       partial.email && partial.email.trim()
         ? partial.email.trim()
         : existing.email,
+    permanentlyConnected:
+      partial.permanentlyConnected === true ||
+      existing.permanentlyConnected === true ||
+      Boolean(nextRefresh),
     expiresAt:
       partial.accessToken === null
         ? 0
@@ -256,7 +279,7 @@ export const saveSyncAuthStateToIDB = async (
       .configureBackgroundSync({
         syncFrequency: cfg?.syncFrequency || "realtime",
         wifiOnlySync: Boolean(cfg?.wifiOnlySync),
-        isConnected: Boolean(merged.accessToken || merged.refreshToken),
+        isConnected: Boolean(merged.accessToken || merged.refreshToken || merged.permanentlyConnected),
         showSyncProgressNotification: cfg?.showSyncProgressNotification !== false,
         lastAutoSync: effectiveLastSync,
         credentials: {
@@ -265,12 +288,52 @@ export const saveSyncAuthStateToIDB = async (
           expiresAt: merged.expiresAt || 0,
           clientId: merged.clientId || "",
           clientSecret: merged.clientSecret || "",
-          proxyUrl: merged.serverUrls?.[0] || "",
+          proxyUrl: merged.proxyUrl || merged.serverUrls?.[0] || "",
           proxyUrls: merged.serverUrls || [],
           email: merged.email || "",
         },
       })
       .catch(() => {});
+  }
+
+  const iosBridge = getNativeIosBridgePlugin();
+  if (iosBridge?.saveCloudCredentials) {
+    await iosBridge
+      .saveCloudCredentials({
+        accessToken: merged.accessToken || "",
+        refreshToken: merged.refreshToken || "",
+        expiresAt: merged.expiresAt || 0,
+        clientId: merged.clientId || "",
+        clientSecret: merged.clientSecret || "",
+        redirectUri: merged.redirectUri || "",
+        proxyUrl: merged.proxyUrl || merged.serverUrls?.[0] || "",
+        serverUrls: merged.serverUrls || [],
+        email: merged.email || "",
+        permanentlyConnected: Boolean(merged.permanentlyConnected),
+        clearAccessToken: partial.accessToken === null,
+        clearRefreshToken: partial.refreshToken === null,
+      })
+      .catch(() => {});
+  }
+
+  if (isElectron()) {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      await ipc
+        .invoke("save-cloud-auth-state", {
+          accessToken: merged.accessToken,
+          refreshToken: merged.refreshToken,
+          expiresAt: merged.expiresAt || 0,
+          clientId: merged.clientId || "",
+          clientSecret: merged.clientSecret || "",
+          redirectUri: merged.redirectUri || "",
+          proxyUrl: merged.proxyUrl || merged.serverUrls?.[0] || "",
+          serverUrls: merged.serverUrls || [],
+          email: merged.email || "",
+          permanentlyConnected: Boolean(merged.permanentlyConnected),
+        })
+        .catch(() => {});
+    }
   }
 };
 
@@ -282,6 +345,16 @@ export const clearSyncAuthStateInIDB = async (): Promise<void> => {
   const nativeBg = getNativeBackgroundNotificationsPlugin();
   if (nativeBg) {
     await nativeBg.clearBackgroundSync().catch(() => {});
+  }
+  const iosBridge = getNativeIosBridgePlugin();
+  if (iosBridge?.clearCloudCredentials) {
+    await iosBridge.clearCloudCredentials().catch(() => {});
+  }
+  if (isElectron()) {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      await ipc.invoke("clear-cloud-auth-state").catch(() => {});
+    }
   }
 };
 

@@ -67,6 +67,7 @@ import {
 export interface ComposerState {
   isOpen: boolean;
   editingId: string | null;
+  editingSubImageId?: string | null;
   title: string;
   category: string;
   notes: string;

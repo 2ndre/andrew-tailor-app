@@ -5,8 +5,8 @@ import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { DriveFile } from '../types';
-import { isElectron, getIpcRenderer, getNativeBackgroundNotificationsPlugin, utf8ToBase64, utf8ToBase64Url } from './platformService';
-import { saveSyncAuthStateToIDB, clearSyncAuthStateInIDB } from './backgroundSyncService';
+import { isElectron, getIpcRenderer, getNativeBackgroundNotificationsPlugin, getNativeIosBridgePlugin, utf8ToBase64, utf8ToBase64Url } from './platformService';
+import { loadSyncAuthStateFromIDB, saveSyncAuthStateToIDB, clearSyncAuthStateInIDB } from './backgroundSyncService';
 import { formatArabicError } from './errorHelper';
 
 let isAppUrlListenerAdded = false;
@@ -116,6 +116,13 @@ export const setStoredValue = async (key: string, value: string): Promise<void> 
         try {
             window.localStorage.setItem(key, value);
         } catch {}
+    }
+    if (
+        (key === USER_EMAIL_KEY || key === PERM_CONNECTED_KEY) &&
+        value &&
+        value.trim()
+    ) {
+        void syncAuthSnapshotToBackground();
     }
 };
 
@@ -354,19 +361,30 @@ const syncAuthSnapshotToBackground = async (
     options?: { clearRefreshToken?: boolean; clearAccessToken?: boolean }
 ) => {
     try {
-        const [storedToken, storedRefresh, storedExpiresAt, storedEmail, serverUrls] = await Promise.all([
+        const [storedToken, storedRefresh, storedExpiresAt, storedEmail, storedPerm, serverUrls] = await Promise.all([
             getStoredValue(TOKEN_STORAGE_KEY),
             getStoredValue(REFRESH_TOKEN_KEY),
             getStoredValue(TOKEN_EXPIRES_AT_KEY),
             getStoredValue(USER_EMAIL_KEY),
+            getStoredValue(PERM_CONNECTED_KEY),
             getServerUrlsToTry(),
         ]);
 
         const effectiveAccess = options?.clearAccessToken ? null : (accessToken || storedToken);
         const effectiveRefresh = options?.clearRefreshToken ? null : storedRefresh;
         const parsedExpires = overrideExpiresAt ?? (storedExpiresAt ? parseInt(storedExpiresAt, 10) : 0);
+        const permConnected = storedPerm === 'true' || Boolean(effectiveRefresh);
 
-        if (!effectiveAccess && !effectiveRefresh && !options?.clearRefreshToken && !options?.clearAccessToken) return;
+        if (
+            !effectiveAccess &&
+            !effectiveRefresh &&
+            !permConnected &&
+            !storedEmail &&
+            !options?.clearRefreshToken &&
+            !options?.clearAccessToken
+        ) {
+            return;
+        }
 
         await saveSyncAuthStateToIDB({
             accessToken: options?.clearAccessToken ? null : effectiveAccess,
@@ -375,10 +393,21 @@ const syncAuthSnapshotToBackground = async (
             clientId: currentClientId,
             clientSecret: currentClientSecret,
             redirectUri: currentRedirectUri,
+            proxyUrl: currentProxyUrl,
             serverUrls: serverUrls.filter((u) => typeof u === 'string' && u.startsWith('http')),
+            permanentlyConnected: permConnected,
             ...(storedEmail ? { email: storedEmail } : {}),
         });
     } catch {}
+};
+
+/**
+ * Flushes the latest Google Drive session & OAuth credentials into every durable vault
+ * (IndexedDB + Android SharedPreferences / iOS UserDefaults / Electron userData JSON)
+ * before an OTA update, rollback, reload, or native installer upgrade.
+ */
+export const persistCloudAuthSnapshot = async (): Promise<void> => {
+    await syncAuthSnapshotToBackground();
 };
 
 const saveTokens = async (tokenData: { access_token?: string; refresh_token?: string; expires_in?: number }) => {
@@ -1256,76 +1285,159 @@ export const getUserInfo = async (): Promise<{name?: string, email?: string, pic
 
 let nativeGoogleAuthInitialized = false;
 
+interface HydratableCloudCreds {
+    hasCredentials?: boolean;
+    hasNativeAccount?: boolean;
+    isConnected?: boolean;
+    permanentlyConnected?: boolean;
+    accessToken?: string | null;
+    refreshToken?: string | null;
+    expiresAt?: number;
+    clientId?: string;
+    clientSecret?: string;
+    redirectUri?: string;
+    proxyUrl?: string;
+    email?: string;
+}
+
+const applyHydratedCredentials = async (creds: HydratableCloudCreds | null | undefined): Promise<void> => {
+    if (!creds) return;
+
+    if (creds.hasNativeAccount) {
+        nativeHasAccountCached = true;
+    }
+
+    const hasAnyData = Boolean(
+        creds.hasCredentials ||
+        creds.hasNativeAccount ||
+        creds.isConnected ||
+        creds.permanentlyConnected ||
+        (creds.accessToken && creds.accessToken.trim()) ||
+        (creds.refreshToken && creds.refreshToken.trim()) ||
+        (creds.email && creds.email.trim())
+    );
+    if (!hasAnyData) return;
+
+    if (creds.clientId && creds.clientId.trim()) {
+        const normalized = normalizeClientIdForPlatform(creds.clientId);
+        if (!currentClientId || currentClientId === getInitialDefaultClientId()) {
+            currentClientId = normalized;
+        }
+        nativeConfigHydrated = true;
+    }
+    if (creds.clientSecret && creds.clientSecret.trim() && !currentClientSecret) {
+        currentClientSecret = creds.clientSecret.trim();
+    }
+    if (creds.redirectUri && creds.redirectUri.trim() && !currentRedirectUri) {
+        currentRedirectUri = creds.redirectUri.trim();
+    }
+    if (creds.proxyUrl && creds.proxyUrl.trim() && !currentProxyUrl) {
+        currentProxyUrl = creds.proxyUrl.trim();
+    }
+
+    const [storedRf, storedTok, storedExpStr, storedEmail, storedPerm] = await Promise.all([
+        getStoredValue(REFRESH_TOKEN_KEY),
+        getStoredValue(TOKEN_STORAGE_KEY),
+        getStoredValue(TOKEN_EXPIRES_AT_KEY),
+        getStoredValue(USER_EMAIL_KEY),
+        getStoredValue(PERM_CONNECTED_KEY),
+    ]);
+
+    const writeRaw = async (key: string, val: string) => {
+        try {
+            await Preferences.set({ key, value: val });
+        } catch {}
+        if (typeof window !== 'undefined' && window.localStorage) {
+            try {
+                window.localStorage.setItem(key, val);
+            } catch {}
+        }
+    };
+
+    if (creds.email && creds.email.trim() && !storedEmail) {
+        await writeRaw(USER_EMAIL_KEY, creds.email.trim());
+    }
+
+    if (creds.refreshToken && creds.refreshToken.trim() && !storedRf) {
+        await writeRaw(REFRESH_TOKEN_KEY, creds.refreshToken.trim());
+        await writeRaw(PERM_CONNECTED_KEY, 'true');
+    }
+
+    if ((creds.isConnected || creds.hasNativeAccount || creds.permanentlyConnected) && storedPerm !== 'true') {
+        await writeRaw(PERM_CONNECTED_KEY, 'true');
+    }
+
+    const storedExp = storedExpStr ? parseInt(storedExpStr, 10) : 0;
+    const nextExp = Number(creds.expiresAt || 0);
+    const nextTok = (creds.accessToken || '').trim();
+    if (
+        nextTok &&
+        nextExp > Date.now() + 30000 &&
+        (!storedTok || nextExp > storedExp)
+    ) {
+        accessToken = nextTok;
+        await writeRaw(TOKEN_STORAGE_KEY, nextTok);
+        await writeRaw(TOKEN_EXPIRES_AT_KEY, String(nextExp));
+        await writeRaw(PERM_CONNECTED_KEY, 'true');
+    }
+};
+
 /**
- * Hydrates JS auth state from Android native SharedPreferences (`credentials_json`)
- * so cold restarts immediately pick up tokens or rotated refresh tokens written by
- * `BackgroundCloudSyncService` while the app was closed.
+ * Hydrates JS auth state from all durable platform vaults:
+ * - Android native SharedPreferences (`credentials_json`)
+ * - iOS native UserDefaults (`andrew_ios_cloud_credentials_v1`)
+ * - Electron disk vault (`userData/cloud-auth.json`)
+ * - Shared IndexedDB (`AndrewBackgroundSyncDB` -> `auth`) for Web/PWA & fallback
  */
 const hydrateFromNativeCredentials = async (): Promise<void> => {
-    if (!Capacitor.isNativePlatform()) return;
-    const nativeBg = getNativeBackgroundNotificationsPlugin();
-    if (!nativeBg?.getStoredCloudCredentials) return;
     try {
-        const nativeCreds = await nativeBg.getStoredCloudCredentials();
-        if (!nativeCreds) return;
-
-        nativeHasAccountCached = Boolean(nativeCreds.hasNativeAccount);
-
-        if (
-            !nativeCreds.hasCredentials &&
-            !nativeCreds.hasNativeAccount &&
-            !nativeCreds.isConnected &&
-            !nativeCreds.email
-        ) {
-            return;
-        }
-
-        if (nativeCreds.clientId && nativeCreds.clientId.trim()) {
-            const normalized = normalizeClientIdForPlatform(nativeCreds.clientId);
-            if (!currentClientId || currentClientId === getInitialDefaultClientId()) {
-                currentClientId = normalized;
+        if (Capacitor.isNativePlatform()) {
+            const nativeBg = getNativeBackgroundNotificationsPlugin();
+            if (nativeBg?.getStoredCloudCredentials) {
+                try {
+                    const nativeCreds = await nativeBg.getStoredCloudCredentials();
+                    await applyHydratedCredentials(nativeCreds);
+                } catch {}
             }
-            nativeConfigHydrated = true;
-        }
-        if (nativeCreds.clientSecret && nativeCreds.clientSecret.trim() && !currentClientSecret) {
-            currentClientSecret = nativeCreds.clientSecret.trim();
-        }
-        if (nativeCreds.proxyUrl && nativeCreds.proxyUrl.trim() && !currentProxyUrl) {
-            currentProxyUrl = nativeCreds.proxyUrl.trim();
+
+            const iosBridge = getNativeIosBridgePlugin();
+            if (iosBridge?.getStoredCloudCredentials) {
+                try {
+                    const iosCreds = await iosBridge.getStoredCloudCredentials();
+                    await applyHydratedCredentials(iosCreds);
+                } catch {}
+            }
         }
 
-        const [storedRf, storedTok, storedExpStr, storedEmail] = await Promise.all([
-            getStoredValue(REFRESH_TOKEN_KEY),
-            getStoredValue(TOKEN_STORAGE_KEY),
-            getStoredValue(TOKEN_EXPIRES_AT_KEY),
-            getStoredValue(USER_EMAIL_KEY),
-        ]);
-
-        if (nativeCreds.email && nativeCreds.email.trim() && !storedEmail) {
-            await setStoredValue(USER_EMAIL_KEY, nativeCreds.email.trim());
+        if (isElectron()) {
+            const ipc = getIpcRenderer();
+            if (ipc) {
+                try {
+                    const desktopCreds = await ipc.invoke('load-cloud-auth-state');
+                    await applyHydratedCredentials(desktopCreds);
+                } catch {}
+            }
         }
 
-        if (nativeCreds.refreshToken && nativeCreds.refreshToken.trim() && !storedRf) {
-            await setStoredValue(REFRESH_TOKEN_KEY, nativeCreds.refreshToken.trim());
-            await setStoredValue(PERM_CONNECTED_KEY, 'true');
-        }
-
-        if (nativeCreds.isConnected || nativeCreds.hasNativeAccount) {
-            await setStoredValue(PERM_CONNECTED_KEY, 'true');
-        }
-
-        const storedExp = storedExpStr ? parseInt(storedExpStr, 10) : 0;
-        const nativeExp = Number(nativeCreds.expiresAt || 0);
-        const nativeTok = (nativeCreds.accessToken || '').trim();
-        if (
-            nativeTok &&
-            nativeExp > Date.now() + 30000 &&
-            (!storedTok || nativeExp > storedExp)
-        ) {
-            accessToken = nativeTok;
-            await setStoredValue(TOKEN_STORAGE_KEY, nativeTok);
-            await setStoredValue(TOKEN_EXPIRES_AT_KEY, String(nativeExp));
-            await setStoredValue(PERM_CONNECTED_KEY, 'true');
+        // Web/PWA (and universal cross-platform fallback) via shared IndexedDB
+        const idbCreds = await loadSyncAuthStateFromIDB();
+        if (idbCreds) {
+            await applyHydratedCredentials({
+                ...idbCreds,
+                hasCredentials: Boolean(
+                    idbCreds.accessToken ||
+                    idbCreds.refreshToken ||
+                    idbCreds.email ||
+                    idbCreds.clientId ||
+                    idbCreds.permanentlyConnected
+                ),
+                isConnected: Boolean(
+                    idbCreds.accessToken ||
+                    idbCreds.refreshToken ||
+                    idbCreds.permanentlyConnected
+                ),
+                proxyUrl: idbCreds.proxyUrl || idbCreds.serverUrls?.[0] || '',
+            });
         }
     } catch {}
 };

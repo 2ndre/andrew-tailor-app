@@ -679,8 +679,8 @@ const NotificationSettingsTab: React.FC<NotificationSettingsTabProps> = ({
                             max="1000"
                             value={formData.lowStockThreshold || 5}
                             onChange={(e) => {
-                              const val = Math.max(1, parseInt(e.target.value, 10) || 5);
-                              commitPatch({ lowStockThreshold: val }, true);
+                              const val = Math.max(1, Math.min(1000, parseInt(e.target.value, 10) || 5));
+                              commitPatch({ lowStockThreshold: val, defaultMinStockLevel: val }, true);
                             }}
                             className="w-12 px-1 py-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-[11px] font-bold text-center text-slate-900 dark:text-white tabular-nums"
                           />

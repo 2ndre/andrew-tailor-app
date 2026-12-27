@@ -155,6 +155,14 @@ export interface GalleryStudioOptions {
   savedBackdropId?: string; // ID of selected backdrop from saved backdrops library
 }
 
+export interface GallerySubImage {
+  id: string;
+  originalImage: string;
+  processedImage: string;
+  studioOptions?: GalleryStudioOptions;
+  createdAt: string;
+}
+
 export interface GalleryItem {
   id: string;
   title: string;
@@ -163,6 +171,7 @@ export interface GalleryItem {
   originalImage: string;
   processedImage: string;
   studioOptions?: GalleryStudioOptions;
+  extraImages?: GallerySubImage[];
   customerPhone?: string;
   customerName?: string;
   isFavorite?: boolean;

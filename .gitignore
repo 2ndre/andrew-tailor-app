@@ -25,4 +25,19 @@ dist-ssr
 *.sln
 *.sw?
 .data/
+build_out/
+dist-server/
+dist_exe/
+android/local.properties
+android/build/
+android/app/build/
+android/.gradle/
+.gradle/
+*.iml
+ios/App/Pods/
+ios/App/build/
+ios/App/DerivedData/
+ios/App/Podfile.lock
+xcuserdata/
+build/
 

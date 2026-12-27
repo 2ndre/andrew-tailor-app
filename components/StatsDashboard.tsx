@@ -1051,8 +1051,7 @@ const StatsDashboard: React.FC<StatsDashboardProps> = ({
     });
 
     const reorderHorizonDays = Math.max(1, settings?.inventoryReorderDays ?? 14);
-    const fallbackMinStock = settings?.defaultMinStockLevel ?? 3;
-    const defaultThreshold = settings?.lowStockThreshold ?? 5;
+    const defaultThreshold = Math.max(1, settings?.lowStockThreshold ?? 5);
 
     const reorderItems = activeInventory
       .filter((item) => !item.isDisabled && !item.isService)
@@ -1064,8 +1063,7 @@ const StatsDashboard: React.FC<StatsDashboardProps> = ({
         const dailyRate = sold30d / 30;
         const daysRemaining =
           dailyRate > 0 ? Math.floor(available / dailyRate) : null;
-        const minLevel =
-          item.minStockLevel !== undefined ? item.minStockLevel : fallbackMinStock;
+        const minLevel = defaultThreshold;
         const needsReorder =
           (daysRemaining !== null && daysRemaining <= reorderHorizonDays) ||
           available <= minLevel;
@@ -1191,8 +1189,7 @@ const StatsDashboard: React.FC<StatsDashboardProps> = ({
         const availableCount = item.instances
           ? item.instances.filter((i) => i.status === "available").length
           : 0;
-        const minLevel =
-          item.minStockLevel !== undefined ? item.minStockLevel : defaultThreshold;
+        const minLevel = defaultThreshold;
         return {
           id: item.id,
           name: item.name,

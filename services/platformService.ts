@@ -239,6 +239,16 @@ interface BackgroundNotificationsPlugin {
     method?: string;
     error?: string;
   }>;
+  shareImagesToWhatsApp?(options: {
+    imagesBase64: string[];
+    phone?: string;
+    caption?: string;
+  }): Promise<{
+    success: boolean;
+    method?: string;
+    count?: number;
+    error?: string;
+  }>;
   saveImageToGallery?(options: {
     imageBase64: string;
     fileName?: string;
@@ -448,12 +458,51 @@ export interface IosNativeBridgePlugin {
     method?: string;
     error?: string;
   }>;
+  shareImagesToWhatsApp?(options: {
+    imagesBase64: string[];
+    phone?: string;
+    caption?: string;
+  }): Promise<{
+    success: boolean;
+    method?: string;
+    count?: number;
+    error?: string;
+  }>;
   setBrandingColors?(options: {
     splashBgColor?: string;
   }): Promise<{
     updated: boolean;
     splashBgColor?: string;
   }>;
+  saveCloudCredentials?(options: {
+    accessToken?: string;
+    refreshToken?: string;
+    expiresAt?: number;
+    clientId?: string;
+    clientSecret?: string;
+    redirectUri?: string;
+    proxyUrl?: string;
+    serverUrls?: string[];
+    email?: string;
+    permanentlyConnected?: boolean;
+    clearAccessToken?: boolean;
+    clearRefreshToken?: boolean;
+  }): Promise<{ saved: boolean }>;
+  getStoredCloudCredentials?(): Promise<{
+    hasCredentials?: boolean;
+    isConnected?: boolean;
+    permanentlyConnected?: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    expiresAt?: number;
+    clientId?: string;
+    clientSecret?: string;
+    redirectUri?: string;
+    proxyUrl?: string;
+    serverUrls?: string[];
+    email?: string;
+  }>;
+  clearCloudCredentials?(): Promise<{ cleared: boolean }>;
 }
 
 const BackgroundNotifications = registerPlugin<BackgroundNotificationsPlugin>(

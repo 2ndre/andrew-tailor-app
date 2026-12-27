@@ -19,6 +19,28 @@ allprojects {
         google()
         mavenCentral()
     }
+    afterEvaluate { proj ->
+        try {
+            proj.repositories.removeAll { repo ->
+                repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                    repo.url?.toString()?.toLowerCase()?.contains("jcenter")
+            }
+        } catch (Exception ignored) {}
+    }
+}
+
+subprojects { sub ->
+    sub.pluginManager.withPlugin("com.android.library") {
+        sub.android {
+            if (rootProject.ext.has("compileSdkVersion")) {
+                compileSdk rootProject.ext.compileSdkVersion
+            }
+            compileOptions {
+                sourceCompatibility JavaVersion.VERSION_17
+                targetCompatibility JavaVersion.VERSION_17
+            }
+        }
+    }
 }
 
 tasks.register("clean", Delete) {

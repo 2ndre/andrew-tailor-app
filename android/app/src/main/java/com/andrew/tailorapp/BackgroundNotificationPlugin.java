@@ -1553,7 +1553,7 @@ public class BackgroundNotificationPlugin extends Plugin {
                                 return true;
                             }
                             int avail = item.optInt("availableCount", 0);
-                            int minLevel = item.optInt("minStockLevel", cfg != null ? cfg.optInt("lowStockThreshold", 5) : 5);
+                            int minLevel = cfg != null ? Math.max(1, cfg.optInt("lowStockThreshold", 5)) : item.optInt("minStockLevel", 5);
                             return avail > minLevel;
                         }
                     }
@@ -1965,7 +1965,7 @@ public class BackgroundNotificationPlugin extends Plugin {
                         if (imminentKeys.contains(alertKey)) continue;
 
                         int avail = item.optInt("availableCount", 0);
-                        int minLevel = item.optInt("minStockLevel", lowStockThreshold);
+                        int minLevel = Math.max(1, lowStockThreshold);
                         if (avail > minLevel) continue;
 
                         long lastExt = extMap.optLong(alertKey, 0L);
@@ -3949,6 +3949,132 @@ public class BackgroundNotificationPlugin extends Plugin {
                 call.resolve(new JSObject()
                     .put("success", false)
                     .put("error", e.getMessage() != null ? e.getMessage() : "تعذر مشاركة الصورة عبر واتساب."));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void shareImagesToWhatsApp(PluginCall call) {
+        final Context context = getContext().getApplicationContext();
+        final JSArray rawArray = call.getArray("imagesBase64");
+        final String rawPhone = call.getString("phone", "");
+        final String caption = call.getString("caption", "");
+
+        if (rawArray == null || rawArray.length() == 0) {
+            call.resolve(new JSObject().put("success", false).put("error", "لا توجد صور صالحة للإرسال."));
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            try {
+                File sharedDir = new File(context.getCacheDir(), "shared_gallery");
+                if (!sharedDir.exists()) {
+                    sharedDir.mkdirs();
+                }
+                File[] oldFiles = sharedDir.listFiles();
+                if (oldFiles != null) {
+                    long cutoff = System.currentTimeMillis() - 3600_000L;
+                    for (File f : oldFiles) {
+                        if (f != null && f.lastModified() < cutoff) {
+                            try { f.delete(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+
+                java.util.ArrayList<Uri> contentUris = new java.util.ArrayList<>();
+                boolean hasJpeg = false;
+                boolean hasPng = false;
+                long batchStamp = System.currentTimeMillis();
+
+                for (int i = 0; i < rawArray.length(); i++) {
+                    String rawBase64 = rawArray.optString(i, "");
+                    if (rawBase64 == null || rawBase64.trim().isEmpty()) continue;
+                    String trimmed = rawBase64.trim();
+                    boolean isJpeg = trimmed.startsWith("data:image/jpeg") || trimmed.startsWith("data:image/jpg");
+                    if (isJpeg) hasJpeg = true; else hasPng = true;
+                    String ext = isJpeg ? ".jpg" : ".png";
+                    String cleanBase64 = trimmed.replaceFirst("^data:image/[^;]+;base64,", "");
+                    byte[] bytes = Base64.decode(cleanBase64, Base64.DEFAULT);
+                    if (bytes == null || bytes.length == 0) continue;
+
+                    File outFile = new File(sharedDir, "work_" + batchStamp + "_" + i + ext);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+
+                    Uri contentUri = FileProvider.getUriForFile(
+                        context,
+                        context.getPackageName() + ".fileprovider",
+                        outFile
+                    );
+                    contentUris.add(contentUri);
+                }
+
+                if (contentUris.isEmpty()) {
+                    call.resolve(new JSObject().put("success", false).put("error", "تعذر تجهيز ملفات الصور."));
+                    return;
+                }
+
+                String mimeType = (hasJpeg && hasPng) ? "image/*" : (hasJpeg ? "image/jpeg" : "image/png");
+                String cleanPhone = rawPhone != null ? rawPhone.replaceAll("[^0-9]", "") : "";
+                String targetPkg = null;
+                PackageManager pm = context.getPackageManager();
+                String[] waPackages = new String[]{ "com.whatsapp", "com.whatsapp.w4b" };
+                for (String pkg : waPackages) {
+                    try {
+                        pm.getPackageInfo(pkg, 0);
+                        targetPkg = pkg;
+                        break;
+                    } catch (Exception ignored) {}
+                }
+
+                boolean isMultiple = contentUris.size() > 1;
+                Intent sendIntent = new Intent(isMultiple ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND);
+                sendIntent.setType(mimeType);
+                if (isMultiple) {
+                    sendIntent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, contentUris);
+                } else {
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, contentUris.get(0));
+                }
+                if (caption != null && !caption.trim().isEmpty()) {
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, caption);
+                }
+                sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+                if (targetPkg != null) {
+                    sendIntent.setPackage(targetPkg);
+                    if (!cleanPhone.isEmpty()) {
+                        sendIntent.putExtra("jid", cleanPhone + "@s.whatsapp.net");
+                    }
+                    try {
+                        context.startActivity(sendIntent);
+                        call.resolve(new JSObject().put("success", true).put("method", targetPkg).put("count", contentUris.size()));
+                        return;
+                    } catch (Exception ignored) {
+                        // Fallback to chooser
+                    }
+                }
+
+                Intent chooserBase = new Intent(isMultiple ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND)
+                    .setType(mimeType)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (isMultiple) {
+                    chooserBase.putParcelableArrayListExtra(Intent.EXTRA_STREAM, contentUris);
+                } else {
+                    chooserBase.putExtra(Intent.EXTRA_STREAM, contentUris.get(0));
+                }
+                if (caption != null && !caption.trim().isEmpty()) {
+                    chooserBase.putExtra(Intent.EXTRA_TEXT, caption);
+                }
+                Intent chooser = Intent.createChooser(chooserBase, "إرسال الصور عبر واتساب");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(chooser);
+                call.resolve(new JSObject().put("success", true).put("method", "chooser").put("count", contentUris.size()));
+            } catch (Exception e) {
+                call.resolve(new JSObject()
+                    .put("success", false)
+                    .put("error", e.getMessage() != null ? e.getMessage() : "تعذر مشاركة الصور عبر واتساب."));
             }
         });
     }

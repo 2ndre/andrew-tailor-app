@@ -40,6 +40,7 @@ import {
   Customer,
   GalleryItem,
   GalleryStudioOptions,
+  GallerySubImage,
   Order,
   SalesRecord,
 } from "../types";
@@ -59,9 +60,11 @@ import {
   downloadGalleryImage,
   getAppCustomerRecipients,
   getDefaultStudioOptionsWithSavedPref,
+  getGalleryItemImageCount,
+  getGalleryItemImages,
   isValidGalleryImageSrc,
   resolveGalleryItemImage,
-  shareGalleryImageNativeOrWeb,
+  shareGalleryImagesBatchNativeOrWeb,
 } from "../services/galleryStudioService";
 import {
   GalleryBackdropPreference,
@@ -104,6 +107,7 @@ interface GalleryModalProps {
 const EMPTY_COMPOSER_STATE: ComposerState = {
   isOpen: false,
   editingId: null,
+  editingSubImageId: null,
   title: "",
   category: "بدلة",
   notes: "",
@@ -168,7 +172,17 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const fallbackCameraInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const addToModelInputRef = useRef<HTMLInputElement | null>(null);
+  const addToModelTargetIdRef = useRef<string | null>(null);
   const backdropUploadRef = useRef<HTMLInputElement | null>(null);
+
+  // Batch upload mode chooser (group selected images as one model vs separate)
+  const [pendingBatchUpload, setPendingBatchUpload] = useState<{
+    files: File[];
+    previews: string[];
+    title: string;
+    category: string;
+  } | null>(null);
 
   // Sub-Modal States
   const [composerState, setComposerState] =
@@ -191,9 +205,11 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
   const [isApplyingBackdrops, setIsApplyingBackdrops] = useState(false);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GalleryItem | null>(null);
-  const [whatsAppTarget, setWhatsAppTarget] = useState<GalleryItem | null>(
-    null
-  );
+  const [deleteSubTarget, setDeleteSubTarget] = useState<{
+    item: GalleryItem;
+    subImageId: string;
+  } | null>(null);
+  const [whatsAppTargets, setWhatsAppTargets] = useState<GalleryItem[]>([]);
 
   // Track broken images per card safely
   const [failedCardIds, setFailedCardIds] = useState<Record<string, boolean>>(
@@ -222,6 +238,19 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     }
   }, []);
 
+  const closePendingBatchUpload = useCallback(() => {
+    setPendingBatchUpload((prev) => {
+      if (prev) {
+        prev.previews.forEach((url) => {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {}
+        });
+      }
+      return null;
+    });
+  }, []);
+
   useEffect(() => {
     if (isOpen) {
       setCustomerFilter(initialCustomer || null);
@@ -235,14 +264,16 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       setLiveCameraOpen(false);
       setBackdropManagerOpen(false);
       setViewerIndex(null);
-      setWhatsAppTarget(null);
+      setWhatsAppTargets([]);
       setDeleteTarget(null);
+      setDeleteSubTarget(null);
+      closePendingBatchUpload();
       setConfirmBatchDeleteOpen(false);
       setSelectionMode(false);
       setSelectedIds(new Set());
       setComposerState((p) => (p.isOpen ? { ...p, isOpen: false } : p));
     }
-  }, [isOpen, initialCustomer, stopCameraStream]);
+  }, [isOpen, initialCustomer, stopCameraStream, closePendingBatchUpload]);
 
   // Back button / Escape LIFO hierarchy
   const handleBackAction = useCallback(() => {
@@ -250,12 +281,20 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       setConfirmBatchDeleteOpen(false);
       return;
     }
+    if (deleteSubTarget) {
+      setDeleteSubTarget(null);
+      return;
+    }
     if (deleteTarget) {
       setDeleteTarget(null);
       return;
     }
-    if (whatsAppTarget) {
-      setWhatsAppTarget(null);
+    if (whatsAppTargets.length > 0) {
+      setWhatsAppTargets([]);
+      return;
+    }
+    if (pendingBatchUpload) {
+      closePendingBatchUpload();
       return;
     }
     if (backdropManagerOpen) {
@@ -283,8 +322,11 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     onClose();
   }, [
     confirmBatchDeleteOpen,
+    deleteSubTarget,
     deleteTarget,
-    whatsAppTarget,
+    whatsAppTargets.length,
+    pendingBatchUpload,
+    closePendingBatchUpload,
     backdropManagerOpen,
     composerState.isOpen,
     viewerIndex,
@@ -307,6 +349,12 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
 
   const favoritesCount = useMemo(
     () => activeItems.filter((it) => Boolean(it.isFavorite)).length,
+    [activeItems]
+  );
+
+  const totalPhotosCount = useMemo(
+    () =>
+      activeItems.reduce((sum, it) => sum + Math.max(1, getGalleryItemImageCount(it)), 0),
     [activeItems]
   );
 
@@ -394,8 +442,10 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       }
       if (
         viewerIndex === null ||
-        whatsAppTarget ||
+        whatsAppTargets.length > 0 ||
         deleteTarget ||
+        deleteSubTarget ||
+        pendingBatchUpload ||
         composerState.isOpen
       ) {
         return;
@@ -415,8 +465,10 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
   }, [
     isOpen,
     viewerIndex,
-    whatsAppTarget,
+    whatsAppTargets.length,
     deleteTarget,
+    deleteSubTarget,
+    pendingBatchUpload,
     composerState.isOpen,
     filteredItems.length,
     handleBackAction,
@@ -444,15 +496,25 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     [selectedCategory, customerFilter]
   );
 
-  const handleOpenEditInComposer = (item: GalleryItem) => {
+  const handleOpenEditInComposer = (
+    item: GalleryItem,
+    subImageId?: string | null
+  ) => {
     playClick();
-    const safeOriginal = isValidGalleryImageSrc(item.originalImage)
-      ? item.originalImage
-      : isValidGalleryImageSrc(item.processedImage)
-      ? item.processedImage
+    const subMatch = subImageId
+      ? (item.extraImages || []).find((s) => s.id === subImageId)
+      : null;
+    const targetOrig = subMatch ? subMatch.originalImage : item.originalImage;
+    const targetProc = subMatch ? subMatch.processedImage : item.processedImage;
+    const targetOpts = subMatch?.studioOptions || item.studioOptions;
+
+    const safeOriginal = isValidGalleryImageSrc(targetOrig)
+      ? targetOrig
+      : isValidGalleryImageSrc(targetProc)
+      ? targetProc
       : "";
-    const safeProcessed = isValidGalleryImageSrc(item.processedImage)
-      ? item.processedImage
+    const safeProcessed = isValidGalleryImageSrc(targetProc)
+      ? targetProc
       : safeOriginal;
     if (!safeOriginal) {
       playError();
@@ -465,6 +527,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     setComposerState({
       isOpen: true,
       editingId: item.id,
+      editingSubImageId: subMatch ? subMatch.id : null,
       title: item.title,
       category: item.category || "بدلة",
       notes: item.notes || "",
@@ -474,7 +537,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       processedImage: safeProcessed,
       options: {
         ...DEFAULT_GALLERY_STUDIO_OPTIONS,
-        ...(item.studioOptions || {}),
+        ...(targetOpts || {}),
       },
       isProcessing: false,
       showOriginalCompare: false,
@@ -488,21 +551,41 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     const finalTitle = composerState.title.trim() || "عمل تفصيل مميز";
 
     if (composerState.editingId) {
-      const updated = items.map((it) =>
-        it.id === composerState.editingId
-          ? {
-              ...it,
-              title: finalTitle,
-              category: composerState.category,
-              notes: composerState.notes.trim(),
-              customerName: composerState.customerName.trim() || undefined,
-              customerPhone: composerState.customerPhone.trim() || undefined,
-              processedImage: finalProcessedDataUrl,
-              studioOptions: { ...composerState.options },
-              lastModified: nowIso,
-            }
-          : it
-      );
+      const updated = items.map((it) => {
+        if (it.id !== composerState.editingId) return it;
+        if (composerState.editingSubImageId) {
+          const nextExtras = (it.extraImages || []).map((sub) =>
+            sub.id === composerState.editingSubImageId
+              ? {
+                  ...sub,
+                  processedImage: finalProcessedDataUrl,
+                  studioOptions: { ...composerState.options },
+                }
+              : sub
+          );
+          return {
+            ...it,
+            title: finalTitle,
+            category: composerState.category,
+            notes: composerState.notes.trim(),
+            customerName: composerState.customerName.trim() || undefined,
+            customerPhone: composerState.customerPhone.trim() || undefined,
+            extraImages: nextExtras,
+            lastModified: nowIso,
+          };
+        }
+        return {
+          ...it,
+          title: finalTitle,
+          category: composerState.category,
+          notes: composerState.notes.trim(),
+          customerName: composerState.customerName.trim() || undefined,
+          customerPhone: composerState.customerPhone.trim() || undefined,
+          processedImage: finalProcessedDataUrl,
+          studioOptions: { ...composerState.options },
+          lastModified: nowIso,
+        };
+      });
       await onSaveItems(updated);
       setFailedCardIds((prev) => {
         const next = { ...prev };
@@ -530,7 +613,11 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
 
     playSuccess();
     hapticNotificationSuccess();
-    setComposerState((prev) => ({ ...prev, isOpen: false }));
+    setComposerState((prev) => ({
+      ...prev,
+      isOpen: false,
+      editingSubImageId: null,
+    }));
   };
 
   // Camera Launch (Capacitor or Live Web Stream)
@@ -613,28 +700,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     openComposerWithOriginal(dataUrl, "تصوير عمل جديد");
   };
 
-  // Multi-file Upload
-  const handleFilesSelected = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const fileList = e.target.files;
-    if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
-    e.target.value = "";
-
-    if (files.length === 1) {
-      try {
-        const dataUrl = await readFileAsDataUrl(files[0]);
-        const cleanTitle =
-          files[0].name.replace(/\.[^/.]+$/, "").trim() || "عمل تفصيل جديد";
-        openComposerWithOriginal(dataUrl, cleanTitle);
-      } catch {
-        playError();
-        showToast("تعذر قراءة الصورة المختارة.", "error");
-      }
-      return;
-    }
-
+  const processBatchAsSeparateModels = async (files: File[]) => {
     setBatchProgress({
       active: true,
       done: 0,
@@ -686,10 +752,201 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       playSuccess();
       hapticNotificationSuccess();
       showToast(
-        `تم تجهيز وإضافة ${newItems.length} صور بالخلفية والشعار والباركود.`,
+        `تم تجهيز وإضافة ${newItems.length} موديلات منفصلة بنجاح.`,
         "success"
       );
     }
+  };
+
+  const processBatchAsOneModel = async (
+    files: File[],
+    modelTitle: string,
+    modelCategory: string
+  ) => {
+    setBatchProgress({
+      active: true,
+      done: 0,
+      total: files.length,
+      label: `جاري تجهيز مجموعة صور "${modelTitle}"`,
+    });
+    const prepared: GallerySubImage[] = [];
+    const batchStudioOptions = getDefaultStudioOptionsWithSavedPref();
+
+    for (let i = 0; i < files.length; i++) {
+      try {
+        const rawUrl = await readFileAsDataUrl(files[i]);
+        const composed = await composeStudioImage(
+          rawUrl,
+          batchStudioOptions,
+          settings
+        );
+        prepared.push({
+          id: `sub_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          originalImage: rawUrl,
+          processedImage: composed.processedDataUrl,
+          studioOptions: { ...batchStudioOptions },
+          createdAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        console.warn("Skipped failed grouped gallery image", err);
+      }
+      setBatchProgress((prev) => ({
+        ...prev,
+        active: true,
+        done: i + 1,
+        total: files.length,
+      }));
+    }
+
+    setBatchProgress({ active: false, done: 0, total: 0 });
+    if (prepared.length === 0) {
+      playError();
+      showToast("تعذر معالجة الصور المختارة.", "error");
+      return;
+    }
+
+    const [cover, ...extras] = prepared;
+    const nowIso = new Date().toISOString();
+    const groupedItem: GalleryItem = {
+      id: `gal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: modelTitle.trim() || "موديل تفصيل جديد",
+      category: modelCategory || "بدلة",
+      customerName: customerFilter?.name || undefined,
+      customerPhone: customerFilter?.phone || undefined,
+      originalImage: cover.originalImage,
+      processedImage: cover.processedImage,
+      studioOptions: cover.studioOptions,
+      extraImages: extras.length > 0 ? extras : undefined,
+      createdAt: nowIso,
+      lastModified: nowIso,
+    };
+
+    await onSaveItems([groupedItem, ...items]);
+    playSuccess();
+    hapticNotificationSuccess();
+    showToast(
+      `تم إضافة موديل "${groupedItem.title}" مع ${prepared.length} صور معاً بنجاح.`,
+      "success"
+    );
+  };
+
+  const triggerAddPhotosToModel = (item: GalleryItem) => {
+    playClick();
+    addToModelTargetIdRef.current = item.id;
+    addToModelInputRef.current?.click();
+  };
+
+  const handleAddPhotosToExistingModel = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const fileList = e.target.files;
+    const targetId = addToModelTargetIdRef.current;
+    addToModelTargetIdRef.current = null;
+    e.target.value = "";
+    if (!fileList || fileList.length === 0 || !targetId) return;
+
+    const targetItem = items.find((it) => it.id === targetId && !it.isDeleted);
+    if (!targetItem) return;
+
+    const files = Array.from(fileList);
+    setBatchProgress({
+      active: true,
+      done: 0,
+      total: files.length,
+      label: `جاري إضافة صور لموديل "${targetItem.title}"`,
+    });
+
+    const addedSubs: GallerySubImage[] = [];
+    const batchStudioOptions = targetItem.studioOptions
+      ? { ...DEFAULT_GALLERY_STUDIO_OPTIONS, ...targetItem.studioOptions }
+      : getDefaultStudioOptionsWithSavedPref();
+
+    for (let i = 0; i < files.length; i++) {
+      try {
+        const rawUrl = await readFileAsDataUrl(files[i]);
+        const composed = await composeStudioImage(
+          rawUrl,
+          batchStudioOptions,
+          settings
+        );
+        addedSubs.push({
+          id: `sub_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          originalImage: rawUrl,
+          processedImage: composed.processedDataUrl,
+          studioOptions: { ...batchStudioOptions },
+          createdAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        console.warn("Skipped failed add-to-model image", err);
+      }
+      setBatchProgress((prev) => ({
+        ...prev,
+        active: true,
+        done: i + 1,
+        total: files.length,
+      }));
+    }
+
+    setBatchProgress({ active: false, done: 0, total: 0 });
+    if (addedSubs.length === 0) {
+      playError();
+      showToast("تعذر معالجة الصور المضافة.", "error");
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated = items.map((it) =>
+      it.id === targetItem.id
+        ? {
+            ...it,
+            extraImages: [...(it.extraImages || []), ...addedSubs],
+            lastModified: nowIso,
+          }
+        : it
+    );
+    await onSaveItems(updated);
+    playSuccess();
+    hapticNotificationSuccess();
+    showToast(
+      `تمت إضافة ${addedSubs.length} صور إلى موديل "${targetItem.title}" — جاهزة للإرسال دفعة واحدة.`,
+      "success"
+    );
+  };
+
+  // Multi-file Upload
+  const handleFilesSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    e.target.value = "";
+
+    if (files.length === 1) {
+      try {
+        const dataUrl = await readFileAsDataUrl(files[0]);
+        const cleanTitle =
+          files[0].name.replace(/\.[^/.]+$/, "").trim() || "عمل تفصيل جديد";
+        openComposerWithOriginal(dataUrl, cleanTitle);
+      } catch {
+        playError();
+        showToast("تعذر قراءة الصورة المختارة.", "error");
+      }
+      return;
+    }
+
+    const previews = files.slice(0, 12).map((f) => URL.createObjectURL(f));
+    const guessedTitle =
+      files[0].name
+        .replace(/\.[^/.]+$/, "")
+        .replace(/[\s_-]*\d+$/, "")
+        .trim() || "موديل تفصيل جديد";
+    setPendingBatchUpload({
+      files,
+      previews,
+      title: guessedTitle,
+      category: selectedCategory !== "الكل" ? selectedCategory : "بدلة",
+    });
   };
 
   // Backdrops Handlers
@@ -947,6 +1204,59 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     showToast("تم حذف الصورة من المعرض.", "info");
   };
 
+  const handleConfirmDeleteSubImage = async () => {
+    if (!deleteSubTarget) return;
+    const nowIso = new Date().toISOString();
+    const updated = items.map((it) => {
+      if (it.id !== deleteSubTarget.item.id) return it;
+      const remaining = (it.extraImages || []).filter(
+        (s) => s.id !== deleteSubTarget.subImageId
+      );
+      return {
+        ...it,
+        extraImages: remaining.length > 0 ? remaining : undefined,
+        lastModified: nowIso,
+      };
+    });
+    await onSaveItems(updated);
+    playError();
+    hapticNotificationWarning();
+    setDeleteSubTarget(null);
+    showToast("تم حذف الصورة الفرعية من الموديل.", "info");
+  };
+
+  const handleSetPrimarySubImage = async (
+    item: GalleryItem,
+    subImageId: string
+  ) => {
+    const targetSub = (item.extraImages || []).find((s) => s.id === subImageId);
+    if (!targetSub) return;
+    const nowIso = new Date().toISOString();
+    const oldCoverSub: GallerySubImage = {
+      id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      originalImage: item.originalImage,
+      processedImage: item.processedImage,
+      studioOptions: item.studioOptions,
+      createdAt: item.createdAt,
+    };
+    const restSubs = (item.extraImages || []).filter((s) => s.id !== subImageId);
+    const updated = items.map((it) =>
+      it.id === item.id
+        ? {
+            ...it,
+            originalImage: targetSub.originalImage,
+            processedImage: targetSub.processedImage,
+            studioOptions: targetSub.studioOptions || it.studioOptions,
+            extraImages: [oldCoverSub, ...restSubs],
+            lastModified: nowIso,
+          }
+        : it
+    );
+    await onSaveItems(updated);
+    playSuccess();
+    showToast("تم تعيين الصورة كغلاف رئيسي للموديل.", "success");
+  };
+
   // Batch Multi-Select Handlers
   const toggleSelectItem = (id: string) => {
     hapticSelectionChanged();
@@ -969,9 +1279,76 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     );
     await onSaveItems(next);
     playSuccess();
-    showToast(`تم تغيير تصنيف ${selectedIds.size} صور إلى "${newCat}".`, "success");
+    showToast(`تم تغيير تصنيف ${selectedIds.size} موديلات إلى "${newCat}".`, "success");
     setSelectionMode(false);
     setSelectedIds(new Set());
+  };
+
+  const handleMergeSelectedIntoOneModel = async () => {
+    const selected = filteredItems.filter((it) => selectedIds.has(it.id));
+    if (selected.length < 2) return;
+    playClick();
+    const [primary, ...others] = selected;
+    const mergedExtras: GallerySubImage[] = [...(primary.extraImages || [])];
+    for (const o of others) {
+      mergedExtras.push({
+        id: `sub_${Date.now()}_${o.id.slice(-5)}_${Math.random().toString(36).slice(2, 5)}`,
+        originalImage: o.originalImage,
+        processedImage: o.processedImage,
+        studioOptions: o.studioOptions,
+        createdAt: o.createdAt,
+      });
+      if (Array.isArray(o.extraImages)) {
+        mergedExtras.push(...o.extraImages);
+      }
+    }
+    const mergedIdsToRemove = new Set(others.map((o) => o.id));
+    const nowIso = new Date().toISOString();
+    const next = items.map((it) => {
+      if (it.id === primary.id) {
+        return {
+          ...it,
+          extraImages: mergedExtras,
+          lastModified: nowIso,
+        };
+      }
+      if (mergedIdsToRemove.has(it.id)) {
+        return { ...it, isDeleted: true, lastModified: nowIso };
+      }
+      return it;
+    });
+    await onSaveItems(next);
+    playSuccess();
+    hapticNotificationSuccess();
+    showToast(
+      `تم دمج ${selected.length} موديلات في "${primary.title}" (${1 + mergedExtras.length} صور).`,
+      "success"
+    );
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const handleShareSelectedBatch = async () => {
+    const selected = filteredItems.filter((it) => selectedIds.has(it.id));
+    if (selected.length === 0) return;
+    playClick();
+    const slides = selected.flatMap((it) =>
+      getGalleryItemImages(it).map((s) => ({
+        id: s.id,
+        title: s.title,
+        imageSrc: s.displayImage,
+      }))
+    );
+    const ok = await shareGalleryImagesBatchNativeOrWeb(
+      slides,
+      selected.length === 1 ? selected[0].title : `مجموعة أعمال (${selected.length} موديلات)`,
+      `${slides.length} صور من معرض الأعمال`
+    );
+    if (ok) {
+      showToast(`تم تجهيز ${slides.length} صور للمشاركة دفعة واحدة.`, "success");
+    } else {
+      showToast("تعذر مشاركة الصور المحددة.", "error");
+    }
   };
 
   const handleBatchDeleteConfirm = async () => {
@@ -987,12 +1364,16 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     setConfirmBatchDeleteOpen(false);
     setSelectionMode(false);
     setSelectedIds(new Set());
-    showToast(`تم حذف ${count} صور من المعرض.`, "info");
+    showToast(`تم حذف ${count} موديلات من المعرض.`, "info");
   };
 
   if (!isOpen) return null;
 
   const selectedItemsList = filteredItems.filter((it) => selectedIds.has(it.id));
+  const selectedPhotosTotal = selectedItemsList.reduce(
+    (sum, it) => sum + Math.max(1, getGalleryItemImageCount(it)),
+    0
+  );
 
   return (
     <div className="fixed inset-0 z-[105] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center md:p-4 animate-fade-in">
@@ -1011,7 +1392,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                 معرض الصور والأعمال
               </h2>
               <p className="text-xs text-slate-400 tabular-nums truncate">
-                {activeItems.length} صورة محفوظة · {favoritesCount} مفضلة · استوديو تجهيز تلقائي
+                {activeItems.length} موديل · {totalPhotosCount} صورة · {favoritesCount} مفضلة
               </p>
             </div>
           </div>
@@ -1073,6 +1454,14 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
           multiple
           className="hidden"
           onChange={handleFilesSelected}
+        />
+        <input
+          ref={addToModelInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={handleAddPhotosToExistingModel}
         />
         <input
           ref={fallbackCameraInputRef}
@@ -1273,6 +1662,38 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
 
             {selectedIds.size > 0 && (
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    setWhatsAppTargets(selectedItemsList);
+                  }}
+                  className="h-9 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-black flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>إرسال واتساب ({selectedPhotosTotal})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleShareSelectedBatch()}
+                  className="h-9 px-3 rounded-lg bg-sky-500/85 hover:bg-sky-500 text-white font-bold flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>مشاركة ({selectedPhotosTotal})</span>
+                </button>
+
+                {selectedIds.size >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleMergeSelectedIntoOneModel()}
+                    className="h-9 px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 font-bold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>دمج في موديل واحد</span>
+                  </button>
+                )}
+
                 <div className="flex items-center gap-1">
                   <select
                     value={batchCategoryTarget}
@@ -1422,6 +1843,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                 const isSelected = selectedIds.has(item.id);
                 const displaySrc = resolveGalleryItemImage(item);
                 const isBroken = !displaySrc || failedCardIds[item.id];
+                const photoCount = Math.max(1, getGalleryItemImageCount(item));
 
                 return (
                   <article
@@ -1467,6 +1889,13 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                             {item.title}
                           </span>
                         </div>
+                      )}
+
+                      {photoCount > 1 && (
+                        <span className="absolute top-2.5 left-2.5 px-2 py-1 rounded-lg bg-slate-950/75 backdrop-blur-sm border border-white/15 text-white text-[10px] font-black flex items-center gap-1 shadow-md tabular-nums">
+                          <Layers className="w-3 h-3 text-amber-400" />
+                          <span>{photoCount} صور</span>
+                        </span>
                       )}
 
                       {selectionMode && (
@@ -1531,15 +1960,28 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                             type="button"
                             onClick={() => {
                               playClick();
-                              setWhatsAppTarget(item);
+                              setWhatsAppTargets([item]);
                             }}
-                            title="إرسال عبر واتساب"
-                            className="flex-1 min-h-[40px] px-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition whitespace-nowrap"
+                            title={
+                              photoCount > 1
+                                ? `إرسال ${photoCount} صور دفعة واحدة عبر واتساب`
+                                : "إرسال عبر واتساب"
+                            }
+                            className="flex-1 min-h-[40px] px-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition whitespace-nowrap tabular-nums"
                           >
                             <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                             <span className={compactGrid ? "hidden sm:inline" : ""}>
-                              واتساب
+                              {photoCount > 1 ? `واتساب (${photoCount})` : "واتساب"}
                             </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => triggerAddPhotosToModel(item)}
+                            title="إضافة صور أخرى لنفس الموديل"
+                            className="min-w-[38px] min-h-[40px] rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 flex items-center justify-center transition"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5" />
                           </button>
 
                           <button
@@ -1573,12 +2015,27 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                             type="button"
                             onClick={async () => {
                               playClick();
-                              const ok = await shareGalleryImageNativeOrWeb(item);
+                              const slides = getGalleryItemImages(item).map((s) => ({
+                                id: s.id,
+                                title: s.title,
+                                imageSrc: s.displayImage,
+                              }));
+                              const ok = await shareGalleryImagesBatchNativeOrWeb(
+                                slides,
+                                item.title,
+                                photoCount > 1
+                                  ? `${item.title} (${photoCount} صور)`
+                                  : item.title
+                              );
                               if (!ok) {
-                                showToast("تعذر مشاركة هذه الصورة.", "error");
+                                showToast("تعذر مشاركة الصور.", "error");
                               }
                             }}
-                            title="مشاركة"
+                            title={
+                              photoCount > 1
+                                ? `مشاركة كل صور الموديل (${photoCount})`
+                                : "مشاركة"
+                            }
                             className="min-w-[38px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition"
                           >
                             <Share2 className="w-3.5 h-3.5" />
@@ -1591,7 +2048,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                               hapticImpactLight();
                               setDeleteTarget(item);
                             }}
-                            title="حذف الصورة"
+                            title="حذف الموديل"
                             className="min-w-[38px] min-h-[40px] rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center transition"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1726,23 +2183,32 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
         onChangeIndex={setViewerIndex}
         onEdit={handleOpenEditInComposer}
         onDelete={(item) => setDeleteTarget(item)}
+        onAddPhotosToModel={triggerAddPhotosToModel}
+        onDeleteSubImage={(item, subImageId) =>
+          setDeleteSubTarget({ item, subImageId })
+        }
+        onSetPrimarySubImage={(item, subImageId) =>
+          void handleSetPrimarySubImage(item, subImageId)
+        }
         onWhatsApp={(item) => {
           playClick();
-          setWhatsAppTarget(item);
+          setWhatsAppTargets([item]);
         }}
         onToggleFavorite={handleToggleFavorite}
         onToast={showToast}
       />
 
       <GalleryWhatsAppModal
-        target={whatsAppTarget}
+        target={whatsAppTargets.length === 1 ? whatsAppTargets[0] : null}
+        targets={whatsAppTargets}
         settings={settings}
         databaseRecipients={databaseRecipients}
-        onClose={() => setWhatsAppTarget(null)}
-        onAttachCustomer={(itemId, name, phone) => {
+        onClose={() => setWhatsAppTargets([])}
+        onAttachCustomer={(itemIds, name, phone) => {
+          const idSet = new Set(itemIds);
           const nowIso = new Date().toISOString();
           const updated = items.map((it) =>
-            it.id === itemId
+            idSet.has(it.id)
               ? {
                   ...it,
                   customerName: name,
@@ -1755,6 +2221,131 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
         }}
         onToast={showToast}
       />
+
+      {/* Multi-Photo Upload Mode Modal */}
+      {pendingBatchUpload && (
+        <div
+          className="fixed inset-0 z-[145] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+          onClick={closePendingBatchUpload}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Layers className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white truncate">
+                    إضافة {pendingBatchUpload.files.length} صور إلى المعرض
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    اختر حفظها كمجموعة صور لنفس الموديل أو منفصلة
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closePendingBatchUpload}
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {pendingBatchUpload.previews.map((src, i) => (
+                  <img
+                    key={i}
+                    src={src}
+                    alt={`preview-${i + 1}`}
+                    className="w-16 h-20 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                ))}
+                {pendingBatchUpload.files.length > pendingBatchUpload.previews.length && (
+                  <div className="w-16 h-20 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-xs font-black text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
+                    +{pendingBatchUpload.files.length - pendingBatchUpload.previews.length}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    اسم الموديل (للمجموعة)
+                  </label>
+                  <input
+                    type="text"
+                    value={pendingBatchUpload.title}
+                    onChange={(e) =>
+                      setPendingBatchUpload((p) =>
+                        p ? { ...p, title: e.target.value } : null
+                      )
+                    }
+                    placeholder="مثال: بدلة كحلي سليم"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    التصنيف
+                  </label>
+                  <select
+                    value={pendingBatchUpload.category}
+                    onChange={(e) =>
+                      setPendingBatchUpload((p) =>
+                        p ? { ...p, category: e.target.value } : null
+                      )
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white"
+                  >
+                    {EDITABLE_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    const { files, title, category } = pendingBatchUpload;
+                    closePendingBatchUpload();
+                    void processBatchAsOneModel(files, title, category);
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Layers className="w-4 h-4" />
+                  <span>
+                    إضافة كمجموعة لموديل واحد ({pendingBatchUpload.files.length} صور)
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    const { files } = pendingBatchUpload;
+                    closePendingBatchUpload();
+                    void processBatchAsSeparateModels(files);
+                  }}
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-2"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>إضافة كل صورة كموديل منفصل</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <GalleryBackdropManagerModal
         isOpen={backdropManagerOpen}
@@ -1775,13 +2366,13 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       {/* Delete Single Item Confirmation */}
       <ConfirmModal
         isOpen={Boolean(deleteTarget)}
-        title="تحذير: حذف الصورة نهائياً"
+        title="تحذير: حذف الموديل نهائياً"
         message={
           deleteTarget
-            ? `هل أنت متأكد من رغبتك في حذف صورة "${deleteTarget.title}" من معرض الأعمال؟\n\nتحذير: لا يمكن التراجع عن الحذف بعد التأكيد، وسيتم إزالة الصورة وجميع تعديلات الاستوديو الخاصة بها.`
+            ? `هل أنت متأكد من رغبتك في حذف "${deleteTarget.title}" من معرض الأعمال؟\n\nتحذير: لا يمكن التراجع عن الحذف بعد التأكيد، وسيتم إزالة جميع صور هذا الموديل وتعديلات الاستوديو الخاصة بها.`
             : ""
         }
-        confirmText="نعم، احذف الصورة"
+        confirmText="نعم، احذف الموديل"
         cancelText="تراجع"
         variant="danger"
         zIndex={200}
@@ -1789,11 +2380,28 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
         onCancel={() => setDeleteTarget(null)}
       />
 
+      {/* Delete Single Sub-Image Confirmation */}
+      <ConfirmModal
+        isOpen={Boolean(deleteSubTarget)}
+        title="حذف الصورة الفرعية"
+        message={
+          deleteSubTarget
+            ? `هل تريد حذف هذه الصورة فقط من موديل "${deleteSubTarget.item.title}"؟ ستظل باقي صور الموديل محفوظة.`
+            : ""
+        }
+        confirmText="حذف هذه الصورة"
+        cancelText="تراجع"
+        variant="danger"
+        zIndex={200}
+        onConfirm={handleConfirmDeleteSubImage}
+        onCancel={() => setDeleteSubTarget(null)}
+      />
+
       {/* Batch Delete Confirmation */}
       <ConfirmModal
         isOpen={confirmBatchDeleteOpen}
-        title="تحذير: حذف الصور المحددة"
-        message={`هل أنت متأكد من رغبتك في حذف ${selectedIds.size} صور محددة من معرض الأعمال؟`}
+        title="تحذير: حذف الموديلات المحددة"
+        message={`هل أنت متأكد من رغبتك في حذف ${selectedIds.size} موديلات محددة من معرض الأعمال؟`}
         confirmText="نعم، احذف المحدد"
         cancelText="تراجع"
         variant="danger"

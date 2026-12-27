@@ -1,4 +1,4 @@
-const CACHE_NAME = "andrew-app-v42-offline";
+const CACHE_NAME = "andrew-app-v40-offline";
 const EXTERNAL_CACHE_NAME = "andrew-ext-assets-v3";
 const OTA_CACHE_NAME = "andrew-ota-live-v1";
 const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";
@@ -2518,8 +2518,7 @@ async function checkAndDispatchSwNotifications(_triggerSource) {
           const availableCount = Array.isArray(item.instances)
             ? item.instances.filter((x) => x.status === "available").length
             : 0;
-          const minLevel =
-            item.minStockLevel !== undefined ? item.minStockLevel : cfg.lowStockThreshold;
+          const minLevel = cfg.lowStockThreshold;
           if (availableCount > minLevel) continue;
 
           const key = `inventory_${item.id}_low_stock`;

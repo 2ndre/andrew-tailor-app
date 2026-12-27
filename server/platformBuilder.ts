@@ -656,14 +656,36 @@ export async function runAllowlistedBuild(
       if (capRes.output) logs.push(capRes.output);
 
       const androidDir = path.join(cwd, "android");
+      const localPropsPath = path.join(androidDir, "local.properties");
+      try {
+        if (fs.existsSync(localPropsPath)) {
+          const rawProps = fs.readFileSync(localPropsPath, "utf8");
+          const m = rawProps.match(/^sdk\.dir=(.+)$/m);
+          const declaredSdk = m?.[1]?.trim().replace(/\\\\/g, "\\").replace(/\\:/g, ":");
+          if (!declaredSdk || !fs.existsSync(declaredSdk)) {
+            if (env.androidSdkPath && fs.existsSync(env.androidSdkPath)) {
+              const escapedSdk = env.androidSdkPath.replace(/\\/g, "\\\\").replace(/^([A-Za-z]):/, "$1\\:");
+              fs.writeFileSync(localPropsPath, `sdk.dir=${escapedSdk}\n`, "utf8");
+            } else {
+              fs.unlinkSync(localPropsPath);
+            }
+          }
+        }
+      } catch {}
+
       const gradlew = process.platform === "win32" ? "gradlew.bat" : "./gradlew";
       if (process.platform !== "win32") {
         try {
           fs.chmodSync(path.join(androidDir, "gradlew"), 0o755);
         } catch {}
       }
-      logs.push(">> Compiling Android APK (gradlew assembleDebug)...");
-      const gradleRes = await runProcess(gradlew, ["assembleDebug"], androidDir, 300000);
+      logs.push(">> Compiling Android APK (gradlew assembleDebug --no-daemon --stacktrace)...");
+      const gradleRes = await runProcess(
+        gradlew,
+        ["assembleDebug", "--no-daemon", "--stacktrace"],
+        androidDir,
+        300000
+      );
       if (gradleRes.output) logs.push(gradleRes.output);
       const ok = gradleRes.code === 0;
       const latestSnap = bumpedSnapshot || getMultiPlatformVersions(cwd);
@@ -1051,12 +1073,20 @@ export async function createPlatformDownloadArtifact(
     } catch {}
 
     const androidFiles = walkFiles(path.join(cwd, "android"), undefined, (rel) => {
+      const lower = rel.toLowerCase();
       if (
         rel.startsWith("build/") ||
         rel.startsWith("app/build/") ||
         rel.startsWith(".gradle/") ||
+        rel.startsWith(".cxx/") ||
+        rel.startsWith(".idea/") ||
+        rel.startsWith("captures/") ||
         rel.includes("/build/") ||
-        rel.endsWith(".iml")
+        lower === "local.properties" ||
+        lower.endsWith("/local.properties") ||
+        lower.endsWith(".iml") ||
+        lower.endsWith(".keystore") ||
+        lower.endsWith(".jks")
       ) {
         return false;
       }
@@ -1066,6 +1096,9 @@ export async function createPlatformDownloadArtifact(
       zipMap[`android/${f.relPath}`] = new Uint8Array(fs.readFileSync(f.fullPath));
     }
     for (const single of [
+      "package.json",
+      "package-lock.json",
+      ".npmrc",
       "capacitor.config.ts",
       "ANDROID_GUIDE.md",
       ".github/workflows/android-build.yml",
@@ -1078,9 +1111,29 @@ export async function createPlatformDownloadArtifact(
     zipMap["Build_Android_APK.bat"] = strToU8(
       [
         "@echo off",
+        "title Build Andrew Tailor Android APK",
+        "cd /d \"%~dp0\"",
+        "if exist \"android\\local.properties\" del /q \"android\\local.properties\"",
+        "if not exist \"node_modules\\@capacitor\\android\\capacitor\\build.gradle\" (",
+        "  echo Installing Capacitor Android & plugin packages...",
+        "  call npm install --legacy-peer-deps --no-audit --no-fund",
+        "  if errorlevel 1 (",
+        "    echo [ERROR] npm install failed. Make sure Node.js 18+ is installed.",
+        "    pause",
+        "    exit /b 1",
+        "  )",
+        ")",
         "cd /d \"%~dp0\\android\"",
-        "call gradlew.bat assembleDebug",
-        "echo APK output: android\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
+        "echo Building Android Debug APK...",
+        "call gradlew.bat assembleDebug --no-daemon --stacktrace",
+        "if errorlevel 1 (",
+        "  echo.",
+        "  echo [ERROR] Gradle build failed. Make sure Java JDK 17 and Android SDK / Android Studio are installed.",
+        "  pause",
+        "  exit /b 1",
+        ")",
+        "echo.",
+        "echo APK built successfully: android\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
         "pause",
         "",
       ].join("\r\n")
@@ -1088,10 +1141,17 @@ export async function createPlatformDownloadArtifact(
     zipMap["Build_Android_APK.sh"] = strToU8(
       [
         "#!/usr/bin/env bash",
-        "set -e",
-        "cd \"$(dirname \"$0\")/android\"",
+        "set -euo pipefail",
+        "ROOT_DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"",
+        "cd \"$ROOT_DIR\"",
+        "rm -f android/local.properties",
+        "if [ ! -d \"node_modules/@capacitor/android/capacitor\" ]; then",
+        "  echo \"Installing Capacitor Android & plugin packages...\"",
+        "  npm install --legacy-peer-deps --no-audit --no-fund",
+        "fi",
+        "cd android",
         "chmod +x gradlew",
-        "./gradlew assembleDebug",
+        "./gradlew assembleDebug --no-daemon --stacktrace",
         "echo \"APK built at: android/app/build/outputs/apk/debug/app-debug.apk\"",
         "",
       ].join("\n")
@@ -1105,16 +1165,28 @@ export async function createPlatformDownloadArtifact(
   }
 
   // ios_zip
+  try {
+    await runAllowlistedBuild("ios_sync", cwd);
+  } catch {}
   addCleanDistToZip(zipMap, cwd, "dist");
   const iosDir = path.join(cwd, "ios");
   if (fs.existsSync(iosDir)) {
     const iosFiles = walkFiles(iosDir, iosDir, (rel) => {
+      const lower = rel.toLowerCase();
       if (
         rel.includes("/Pods/") ||
-        rel.includes("/DerivedData/") ||
-        rel.includes("/build/") ||
         rel.startsWith("App/Pods/") ||
-        rel.startsWith("App/build/")
+        rel.includes("/DerivedData/") ||
+        rel.includes("/xcuserdata/") ||
+        rel.includes("/build/") ||
+        rel.startsWith("App/build/") ||
+        rel.startsWith("App/output/") ||
+        lower === ".ds_store" ||
+        lower.endsWith("/.ds_store") ||
+        lower.endsWith(".ipa") ||
+        lower.endsWith(".p12") ||
+        lower.endsWith(".p8") ||
+        lower.endsWith(".mobileprovision")
       ) {
         return false;
       }
@@ -1133,7 +1205,14 @@ export async function createPlatformDownloadArtifact(
       }
     }
   }
-  for (const single of ["capacitor.config.ts", "package.json", "IOS_GUIDE.md", ".env.example"]) {
+  for (const single of [
+    "capacitor.config.ts",
+    "package.json",
+    "package-lock.json",
+    ".npmrc",
+    "IOS_GUIDE.md",
+    ".env.example",
+  ]) {
     const full = path.join(cwd, single);
     if (fs.existsSync(full)) {
       zipMap[single] = new Uint8Array(fs.readFileSync(full));
@@ -1177,14 +1256,14 @@ export async function createPlatformDownloadArtifact(
         "        with:",
         "          path: |",
         "            ~/.cocoapods/repos",
-        "            ios/App/Pods",
+        "            ~/Library/Caches/CocoaPods",
         "          key: cocoapods-${{ runner.os }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json') }}",
         "          restore-keys: cocoapods-${{ runner.os }}-",
         "      - run: |",
         "          set -euo pipefail",
         "          if [ ! -d \"ios\" ]; then npx cap add ios; fi",
         "          npx cap copy ios",
-        "          cd ios/App && (pod install --no-repo-update || pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update))",
+        "          cd ios/App && rm -rf Pods Podfile.lock && (pod install --no-repo-update || pod install || pod install --repo-update)",
         "          if [ ! -f \"App.xcworkspace/contents.xcworkspacedata\" ]; then echo \"::error::App.xcworkspace not found\"; exit 1; fi",
         "      - name: Build Unsigned iOS App Bundle",
         "        run: |",
@@ -1192,7 +1271,7 @@ export async function createPlatformDownloadArtifact(
         "          rm -rf build/DerivedData build/Payload build/*.ipa",
         "          mkdir -p build",
         "          cd ios/App",
-        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ../../build/DerivedData -jobs \"$(sysctl -n hw.ncpu)\" build IPHONEOS_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_BITCODE=NO ENABLE_USER_SCRIPT_SANDBOXING=NO CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES GCC_WARN_INHIBIT_ALL_WARNINGS=YES GCC_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_STRICT_CONCURRENCY=minimal DEVELOPMENT_TEAM=\"\" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=\"\" EXPANDED_CODE_SIGN_IDENTITY=\"\" PROVISIONING_PROFILE_SPECIFIER=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
+        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ../../build/DerivedData -jobs \"$(sysctl -n hw.ncpu)\" build IPHONEOS_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_BITCODE=NO ENABLE_USER_SCRIPT_SANDBOXING=NO CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO GCC_WARN_INHIBIT_ALL_WARNINGS=YES GCC_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_STRICT_CONCURRENCY=minimal DEVELOPMENT_TEAM=\"\" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=\"\" EXPANDED_CODE_SIGN_IDENTITY=\"\" PROVISIONING_PROFILE_SPECIFIER=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
         "      - name: Package IPA Payload",
         "        run: |",
         "          set -euo pipefail",
@@ -1211,12 +1290,96 @@ export async function createPlatformDownloadArtifact(
     [
       "#!/usr/bin/env bash",
       "set -euo pipefail",
-      "npm install --legacy-peer-deps",
-      "npm run build",
+      "ROOT_DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"",
+      "cd \"$ROOT_DIR\"",
+      "if ! command -v node >/dev/null 2>&1; then",
+      "  echo \"[ERROR] Node.js 18+ is required.\"",
+      "  exit 1",
+      "fi",
+      "if ! command -v pod >/dev/null 2>&1; then",
+      "  echo \"[ERROR] CocoaPods is required. Install via: brew install cocoapods (or sudo gem install cocoapods)\"",
+      "  exit 1",
+      "fi",
+      "if [ ! -d \"node_modules/@capacitor/ios\" ]; then",
+      "  echo \"Installing Capacitor iOS packages...\"",
+      "  npm install --legacy-peer-deps --no-audit --no-fund",
+      "fi",
+      "if [ -f \"index.html\" ] && [ -f \"vite.config.ts\" ]; then",
+      "  npm run build",
+      "fi",
       "if [ ! -d \"ios\" ]; then npx cap add ios; fi",
       "npx cap copy ios",
-      "(cd ios/App && (pod install || pod install --repo-update))",
-      "npx cap open ios",
+      "cd ios/App",
+      "(pod install --no-repo-update || pod install || pod install --repo-update)",
+      "cd \"$ROOT_DIR\"",
+      "open ios/App/App.xcworkspace || npx cap open ios",
+      "",
+    ].join("\n")
+  );
+  zipMap["Build_iOS_IPA.sh"] = strToU8(
+    [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      "ROOT_DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"",
+      "cd \"$ROOT_DIR\"",
+      "if ! command -v xcodebuild >/dev/null 2>&1; then",
+      "  echo \"[ERROR] Xcode Command Line Tools are required on macOS.\"",
+      "  exit 1",
+      "fi",
+      "if ! command -v pod >/dev/null 2>&1; then",
+      "  echo \"[ERROR] CocoaPods is required. Install via: brew install cocoapods\"",
+      "  exit 1",
+      "fi",
+      "if [ ! -d \"node_modules/@capacitor/ios\" ]; then",
+      "  echo \"Installing Capacitor iOS packages...\"",
+      "  npm install --legacy-peer-deps --no-audit --no-fund",
+      "fi",
+      "if [ -f \"index.html\" ] && [ -f \"vite.config.ts\" ]; then",
+      "  npm run build",
+      "fi",
+      "if [ ! -d \"ios\" ]; then npx cap add ios; fi",
+      "npx cap copy ios",
+      "cd ios/App",
+      "rm -rf Pods Podfile.lock",
+      "(pod install --no-repo-update || pod install || pod install --repo-update)",
+      "rm -rf ../../build/DerivedData ../../build/Payload ../../build/*.ipa",
+      "mkdir -p ../../build",
+      "xcodebuild \\",
+      "  -workspace App.xcworkspace \\",
+      "  -scheme App \\",
+      "  -configuration Release \\",
+      "  -sdk iphoneos \\",
+      "  -destination 'generic/platform=iOS' \\",
+      "  -derivedDataPath ../../build/DerivedData \\",
+      "  -jobs \"$(sysctl -n hw.ncpu)\" \\",
+      "  build \\",
+      "  IPHONEOS_DEPLOYMENT_TARGET=15.0 \\",
+      "  ONLY_ACTIVE_ARCH=NO \\",
+      "  COMPILER_INDEX_STORE_ENABLE=NO \\",
+      "  ENABLE_BITCODE=NO \\",
+      "  ENABLE_USER_SCRIPT_SANDBOXING=NO \\",
+      "  CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES \\",
+      "  CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO \\",
+      "  GCC_WARN_INHIBIT_ALL_WARNINGS=YES \\",
+      "  GCC_TREAT_WARNINGS_AS_ERRORS=NO \\",
+      "  SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \\",
+      "  SWIFT_STRICT_CONCURRENCY=minimal \\",
+      "  DEVELOPMENT_TEAM=\"\" \\",
+      "  CODE_SIGN_STYLE=Manual \\",
+      "  CODE_SIGN_IDENTITY=\"\" \\",
+      "  EXPANDED_CODE_SIGN_IDENTITY=\"\" \\",
+      "  PROVISIONING_PROFILE_SPECIFIER=\"\" \\",
+      "  CODE_SIGNING_REQUIRED=NO \\",
+      "  CODE_SIGNING_ALLOWED=NO",
+      "cd \"$ROOT_DIR\"",
+      "APP_VER=$(node -e \"console.log(require('./package.json').version || '1.0.0')\")",
+      "APP_BUNDLE=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name \"*.app\" -type d | head -n 1 || true)",
+      "if [ -z \"$APP_BUNDLE\" ]; then APP_BUNDLE=$(find build/DerivedData -name \"*.app\" -type d | head -n 1 || true); fi",
+      "if [ -z \"$APP_BUNDLE\" ] || [ ! -d \"$APP_BUNDLE\" ]; then echo \"[ERROR] .app bundle not found\"; exit 1; fi",
+      "rm -rf build/Payload && mkdir -p build/Payload",
+      "cp -R \"$APP_BUNDLE\" build/Payload/",
+      "cd build && zip -qry \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
+      "echo \"IPA built successfully: build/Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\"",
       "",
     ].join("\n")
   );
@@ -2073,6 +2236,19 @@ export async function syncProjectAndTriggerCloudBuild(options: {
     throw new Error(
       formatGithubApiError(repoRes, `تعذر الوصول للمستودع ${cleanSlug} (${repoRes.status}).`)
     );
+  }
+
+  // Pre-check GitHub account restriction BEFORE bumping local version or pushing commits for workflow runs
+  if (options.target !== "sync_only") {
+    const preRestriction = await detectGithubAccountRestriction({
+      username: resolvedUsername || owner,
+      rateLimitLimit: repoRes.rateLimitLimit ?? userRes.rateLimitLimit,
+    });
+    if (preRestriction.accountFlagged) {
+      throw new Error(
+        `حساب GitHub المرتبط (@${resolvedUsername || owner}) مقيّد حالياً ويمنع تشغيل خوادم البناء Actions (${preRestriction.rateLimitLimit ?? 60} طلب/ساعة وصفحة الحساب غير ظاهرة للعامة 404). لهذا تفشل عملية البناء السحابي مع رسالة «Unable to enable Actions». الحل: اربط رمزاً لحساب GitHub آخر سليم في إعدادات الربط، أو نزّل حزمة «مشروع أندرويد / آيفون (ZIP)» للبناء محلياً، أو راسل دعم GitHub عبر support.github.com/contact/account.`
+      );
+    }
   }
 
   let highestRemoteVer = "";

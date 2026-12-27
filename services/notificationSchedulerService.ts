@@ -622,7 +622,7 @@ const buildCompactAlertsSnapshot = async () => {
         const availableCount = Array.isArray(i.instances)
           ? i.instances.filter((x) => x.status === "available").length
           : 0;
-        const minLevel = i.minStockLevel !== undefined ? i.minStockLevel : cfg.lowStockThreshold;
+        const minLevel = cfg.lowStockThreshold;
         return {
           id: i.id,
           name: i.name || "",
@@ -719,10 +719,7 @@ const buildNativeAlertSnapshot = (
         availableCount: Array.isArray(i.instances)
           ? i.instances.filter((x) => x.status === "available").length
           : 0,
-        minStockLevel:
-          i.minStockLevel !== undefined
-            ? i.minStockLevel
-            : cfg.lowStockThreshold,
+        minStockLevel: cfg.lowStockThreshold,
         isDisabled: false,
         isService: false,
         isDeleted: false,
@@ -1888,10 +1885,7 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
           const availableCount = item.instances
             ? item.instances.filter((i) => i.status === "available").length
             : 0;
-          const minLevel =
-            item.minStockLevel !== undefined
-              ? item.minStockLevel
-              : cfg.lowStockThreshold;
+          const minLevel = cfg.lowStockThreshold;
 
           if (availableCount <= minLevel) {
             const subType = "low_stock" as const;
@@ -2095,8 +2089,7 @@ export const checkAndTriggerWebNotifications = async (overrides?: {
             const avail = item.instances
               ? item.instances.filter((i) => i.status === "available").length
               : 0;
-            const minL =
-              item.minStockLevel !== undefined ? item.minStockLevel : cfg.lowStockThreshold;
+            const minL = cfg.lowStockThreshold;
             if (avail > minL) {
               shouldResolve = true;
             }
@@ -2829,10 +2822,7 @@ export const syncAllScheduledNotifications = async (
           const availableCount = item.instances
             ? item.instances.filter((i) => i.status === "available").length
             : 0;
-          const minLevel =
-            item.minStockLevel !== undefined
-              ? item.minStockLevel
-              : cfg.lowStockThreshold;
+          const minLevel = cfg.lowStockThreshold;
 
           if (availableCount <= minLevel) {
             const lastExt = externalFiredMap[`inventory_${item.id}_low_stock`] || 0;

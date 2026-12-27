@@ -88,6 +88,7 @@ import {
   getAutoNativeUpgradeAttemptedKey,
   getAutoUpdateState,
   getEffectiveAppVersion,
+  getPendingNativeAutoUpgradeKey,
   importAndroidKeystoreApi,
   reloadAppIntoNewVersion,
   revertToFactoryBuild,
@@ -853,8 +854,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       }
       updatePreference({ lastUpdateCheckAt: checkedAt });
 
+      const hasPendingNative = Boolean(getPendingNativeAutoUpgradeKey());
       if (
-        formData.autoInstallCloudUpdates &&
+        (formData.autoInstallCloudUpdates || hasPendingNative) &&
         !ghRes.hasUpdate &&
         ghRes.hasNativeSystemUpgrade &&
         ghRes.nativeInstallerAsset &&
@@ -862,7 +864,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       ) {
         const upgradeVer = ghRes.nativeUpgradeVersion || ghRes.latestVersion || "";
         const upgradeKey = `${ghRes.nativeInstallerAsset.id}:${upgradeVer}`;
-        if (getAutoNativeUpgradeAttemptedKey() !== upgradeKey) {
+        if (hasPendingNative || getAutoNativeUpgradeAttemptedKey() !== upgradeKey) {
           void handleInstallNativeSystemUpgrade(ghRes.nativeInstallerAsset, upgradeVer, {
             isAuto: true,
           });
@@ -915,18 +917,21 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           : prev
       );
 
-      if (formData.autoInstallCloudUpdates) {
-        if (
-          githubUpdateResult?.hasNativeSystemUpgrade &&
+      const shouldChainNativeUpgrade = Boolean(
+        githubUpdateResult?.hasNativeSystemUpgrade &&
           githubUpdateResult.nativeInstallerAsset &&
           (runtimePlatform === "android" || runtimePlatform === "electron")
-        ) {
-          const nextUpgradeVer =
-            githubUpdateResult.nativeUpgradeVersion || githubUpdateResult.latestVersion || "";
-          setPendingNativeAutoUpgradeKey(
-            `${githubUpdateResult.nativeInstallerAsset.id}:${nextUpgradeVer}`
-          );
-        }
+      );
+      if (shouldChainNativeUpgrade && githubUpdateResult?.nativeInstallerAsset) {
+        const nextUpgradeVer =
+          githubUpdateResult.nativeUpgradeVersion || githubUpdateResult.latestVersion || "";
+        clearAutoNativeUpgradeAttemptedKey();
+        setPendingNativeAutoUpgradeKey(
+          `${githubUpdateResult.nativeInstallerAsset.id}:${nextUpgradeVer}`
+        );
+      }
+
+      if (formData.autoInstallCloudUpdates) {
         setProgressPct(100);
         setProgressText(`تم تثبيت v${result.record.appVersion} — جاري إعادة التشغيل تلقائياً...`);
         await new Promise((resolve) => setTimeout(resolve, 900));
@@ -936,7 +941,13 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
       showDialog({
         title: "تم التحديث من GitHub بنجاح",
-        message: `تم تثبيت الإصدار v${result.record.appVersion} من GitHub (${formatDigits(result.record.filesCount || 0, digitStyle)} ملف). سيتم إعادة تشغيل التطبيق الآن لتفعيل النسخة المحدثة.`,
+        message: `تم تثبيت الإصدار v${result.record.appVersion} من GitHub (${formatDigits(result.record.filesCount || 0, digitStyle)} ملف). سيتم إعادة تشغيل التطبيق الآن لتفعيل النسخة المحدثة${
+          shouldChainNativeUpgrade
+            ? runtimePlatform === "android"
+              ? " وتشغيل ترقية نسخة النظام (APK) تلقائياً."
+              : " وتشغيل ترقية برنامج ويندوز (EXE) تلقائياً."
+            : "."
+        }`,
         variant: "success",
         confirmText: "إعادة التشغيل الآن",
         cancelText: "لاحقاً",
@@ -2217,37 +2228,46 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                           : runtimePlatform === "electron"
                             ? "التحديث السريع (OTA) يحدّث الواجهة الداخلية فقط، بينما تشغيل ملف التثبيت EXE يحدّث رقم الإصدار في البرامج المثبّتة بويندوز."
                             : "حزمة IPA تحدّث نسخة النظام الأصلية على آيفون."}
-                        {formData.autoInstallCloudUpdates &&
-                          (runtimePlatform === "android" || runtimePlatform === "electron") && (
-                            <span className="block mt-1 font-bold text-emerald-700 dark:text-emerald-300">
-                              مربوط بالتحديث التلقائي: يبدأ التنزيل وفتح مثبّت النظام تلقائياً بدون تدخل عند توفر ترقية جديدة.
-                            </span>
-                          )}
+                        {(runtimePlatform === "android" || runtimePlatform === "electron") && (
+                          <span className="block mt-1 font-bold text-emerald-700 dark:text-emerald-300">
+                            {formData.autoInstallCloudUpdates
+                              ? "مربوط بالتحديث التلقائي: يبدأ التنزيل وفتح مثبّت النظام تلقائياً بدون تدخل عند توفر ترقية جديدة."
+                              : "يعمل تلقائياً عند الموافقة على تحديث التطبيق: بعد إعادة التشغيل يبدأ تنزيل الترقية وفتح مثبّت النظام مباشرة."}
+                          </span>
+                        )}
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={installingNativeUpgrade || checkingUpdates}
-                      onClick={() =>
-                        void handleInstallNativeSystemUpgrade(
-                          githubUpdateResult.nativeInstallerAsset!,
-                          githubUpdateResult.nativeUpgradeVersion
-                        )
-                      }
-                      className="min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60"
-                    >
-                      {installingNativeUpgrade ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-                      <span>
-                        {installingNativeUpgrade
-                          ? "جاري التحديث التلقائي من داخل النظام..."
-                          : runtimePlatform === "android"
-                            ? `تحديث نسخة النظام (APK v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
-                            : runtimePlatform === "electron"
-                              ? `ترقية وتثبيت EXE (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
-                              : `تنزيل حزمة IPA (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`}
-                      </span>
-                    </button>
+                    {(() => {
+                      const isAutoNativeRunning =
+                        autoUpdateState.installing &&
+                        /APK|EXE|المثبّت|ترقية النظام/.test(autoUpdateState.progressText || "");
+                      const isNativeBusy = installingNativeUpgrade || isAutoNativeRunning;
+                      return (
+                        <button
+                          type="button"
+                          disabled={isNativeBusy || checkingUpdates}
+                          onClick={() =>
+                            void handleInstallNativeSystemUpgrade(
+                              githubUpdateResult.nativeInstallerAsset!,
+                              githubUpdateResult.nativeUpgradeVersion
+                            )
+                          }
+                          className="min-h-[42px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap shrink-0 bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60"
+                        >
+                          {isNativeBusy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                          <span>
+                            {isNativeBusy
+                              ? "جاري التحديث التلقائي من داخل النظام..."
+                              : runtimePlatform === "android"
+                                ? `تحديث نسخة النظام (APK v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
+                                : runtimePlatform === "electron"
+                                  ? `ترقية وتثبيت EXE (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`
+                                  : `تنزيل حزمة IPA (v${formatDigits(githubUpdateResult.nativeUpgradeVersion || "", digitStyle)})`}
+                          </span>
+                        </button>
+                      );
+                    })()}
                   </div>
                 )}
               </>
@@ -2574,6 +2594,38 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                 <ExternalLink size={14} />
                 <span>٤. متابعة طلب فك التقييد</span>
               </button>
+
+              {envInfo && (
+                <>
+                  <button
+                    type="button"
+                    disabled={Boolean(downloadingLocalTarget)}
+                    onClick={() => void handleLocalPackageDownload("android_zip")}
+                    className="min-h-[42px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-700 rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {downloadingLocalTarget === "android_zip" ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Download size={14} />
+                    )}
+                    <span>تصدير مشروع أندرويد محلياً (ZIP)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={Boolean(downloadingLocalTarget)}
+                    onClick={() => void handleLocalPackageDownload("ios_zip")}
+                    className="min-h-[42px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {downloadingLocalTarget === "ios_zip" ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Download size={14} />
+                    )}
+                    <span>تصدير مشروع آيفون محلياً (ZIP)</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ) : (

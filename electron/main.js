@@ -2924,6 +2924,111 @@ ipcMain.handle("relaunch-app", async () => {
   }
 });
 
+// 4e-2. Durable Google Drive auth vault in userData (survives OTA path switches & EXE upgrades)
+const getCloudAuthVaultPath = () => path.join(app.getPath("userData"), "cloud-auth.json");
+
+const readCloudAuthVaultFile = () => {
+  try {
+    const filePath = getCloudAuthVaultPath();
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, "utf8");
+    if (!raw || !raw.trim()) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const pickNonEmptyString = (nextVal, prevVal) => {
+  if (typeof nextVal === "string" && nextVal.trim()) return nextVal.trim();
+  if (typeof prevVal === "string" && prevVal.trim()) return prevVal.trim();
+  return "";
+};
+
+ipcMain.handle("save-cloud-auth-state", async (_event, payload = {}) => {
+  try {
+    if (!payload || typeof payload !== "object") return { saved: false };
+    const existing = readCloudAuthVaultFile() || {};
+    const merged = {
+      accessToken:
+        payload.accessToken === null
+          ? null
+          : pickNonEmptyString(payload.accessToken, existing.accessToken) || null,
+      refreshToken:
+        payload.refreshToken === null
+          ? null
+          : pickNonEmptyString(payload.refreshToken, existing.refreshToken) || null,
+      expiresAt:
+        payload.accessToken === null
+          ? 0
+          : typeof payload.accessToken === "string" && payload.accessToken.trim()
+            ? Number(payload.expiresAt || existing.expiresAt || 0)
+            : Number(existing.expiresAt || 0),
+      clientId: pickNonEmptyString(payload.clientId, existing.clientId),
+      clientSecret: pickNonEmptyString(payload.clientSecret, existing.clientSecret),
+      redirectUri: pickNonEmptyString(payload.redirectUri, existing.redirectUri),
+      proxyUrl: pickNonEmptyString(payload.proxyUrl, existing.proxyUrl),
+      serverUrls:
+        Array.isArray(payload.serverUrls) && payload.serverUrls.length > 0
+          ? payload.serverUrls.filter((u) => typeof u === "string" && u.startsWith("http"))
+          : Array.isArray(existing.serverUrls)
+            ? existing.serverUrls
+            : [],
+      email: pickNonEmptyString(payload.email, existing.email),
+      permanentlyConnected:
+        payload.permanentlyConnected === true ||
+        existing.permanentlyConnected === true ||
+        Boolean(
+          (payload.refreshToken && String(payload.refreshToken).trim()) ||
+            (existing.refreshToken && String(existing.refreshToken).trim())
+        ),
+      updatedAt: Date.now(),
+    };
+
+    const filePath = getCloudAuthVaultPath();
+    const tmpPath = `${filePath}.tmp`;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify(merged), "utf8");
+    fs.renameSync(tmpPath, filePath);
+    return { saved: true };
+  } catch (err) {
+    console.error("Failed to save cloud auth vault:", err);
+    return { saved: false, error: err?.message || "save_failed" };
+  }
+});
+
+ipcMain.handle("load-cloud-auth-state", async () => {
+  try {
+    const data = readCloudAuthVaultFile();
+    if (!data) {
+      return { hasCredentials: false, isConnected: false };
+    }
+    const hasTok = Boolean(data.accessToken || data.refreshToken);
+    return {
+      ...data,
+      hasCredentials: Boolean(
+        hasTok || data.email || data.clientId || data.permanentlyConnected
+      ),
+      isConnected: Boolean(hasTok || data.permanentlyConnected),
+    };
+  } catch (err) {
+    return { hasCredentials: false, isConnected: false, error: err?.message || "load_failed" };
+  }
+});
+
+ipcMain.handle("clear-cloud-auth-state", async () => {
+  try {
+    const filePath = getCloudAuthVaultPath();
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    const tmpPath = `${filePath}.tmp`;
+    if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    return { cleared: true };
+  } catch (err) {
+    return { cleared: false, error: err?.message || "clear_failed" };
+  }
+});
+
 // 4f. Pull pending cold-start shortcut / notification event once React listeners are mounted
 ipcMain.handle("consume-pending-desktop-event", async () => {
   const ev = pendingDesktopLaunchEvent;

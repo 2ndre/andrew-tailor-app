@@ -5,6 +5,8 @@ import {
   Download,
   Eye,
   ImageOff,
+  ImagePlus,
+  Layers,
   Maximize2,
   Minimize2,
   MessageCircle,
@@ -21,17 +23,22 @@ import { GalleryItem } from "../../types";
 import { playClick } from "../../services/audioService";
 import {
   downloadGalleryImage,
+  getGalleryItemImageCount,
+  getGalleryItemImages,
   isValidGalleryImageSrc,
   resolveGalleryItemImage,
-  shareGalleryImageNativeOrWeb,
+  shareGalleryImagesBatchNativeOrWeb,
 } from "../../services/galleryStudioService";
 
 interface GalleryLightboxProps {
   items: GalleryItem[];
   viewerIndex: number | null;
   onChangeIndex: (index: number | null) => void;
-  onEdit: (item: GalleryItem) => void;
+  onEdit: (item: GalleryItem, subImageId?: string | null) => void;
   onDelete: (item: GalleryItem) => void;
+  onAddPhotosToModel?: (item: GalleryItem) => void;
+  onDeleteSubImage?: (item: GalleryItem, subImageId: string) => void;
+  onSetPrimarySubImage?: (item: GalleryItem, subImageId: string) => void;
   onWhatsApp: (item: GalleryItem) => void;
   onToggleFavorite: (item: GalleryItem) => void;
   onToast: (text: string, tone?: "success" | "info" | "error") => void;
@@ -43,10 +50,14 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
   onChangeIndex,
   onEdit,
   onDelete,
+  onAddPhotosToModel,
+  onDeleteSubImage,
+  onSetPrimarySubImage,
   onWhatsApp,
   onToggleFavorite,
   onToast,
 }) => {
+  const [subIndex, setSubIndex] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [swipeDeltaX, setSwipeDeltaX] = useState(0);
@@ -91,8 +102,24 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 
   const currentItem =
     viewerIndex !== null && items[viewerIndex] ? items[viewerIndex] : null;
+  const currentSlides = currentItem ? getGalleryItemImages(currentItem) : [];
+  const safeSubIndex =
+    currentSlides.length > 0 ? Math.min(subIndex, currentSlides.length - 1) : 0;
+  const currentSlide = currentSlides[safeSubIndex] || null;
 
-  // Reset viewport state when index changes
+  // Reset subIndex when model changes
+  useEffect(() => {
+    setSubIndex(0);
+  }, [currentItem?.id]);
+
+  // Clamp subIndex if sub-image deleted
+  useEffect(() => {
+    if (currentSlides.length > 0 && subIndex >= currentSlides.length) {
+      setSubIndex(Math.max(0, currentSlides.length - 1));
+    }
+  }, [currentSlides.length, subIndex]);
+
+  // Reset viewport state when index or sub-image changes
   useEffect(() => {
     setZoomScale(1);
     setPanOffset({ x: 0, y: 0 });
@@ -100,7 +127,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
     setIsSwiping(false);
     setCompareOriginal(false);
     setImgLoadFailed(false);
-  }, [viewerIndex, currentItem?.id]);
+  }, [viewerIndex, currentItem?.id, safeSubIndex]);
 
   // Scroll active thumbnail into center smoothly
   useEffect(() => {
@@ -136,20 +163,34 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
     };
   }, []);
 
+  const goPrevSlide = useCallback(() => {
+    if (viewerIndex === null) return;
+    if (safeSubIndex > 0) {
+      setSubIndex(safeSubIndex - 1);
+    } else if (viewerIndex > 0) {
+      onChangeIndex(viewerIndex - 1);
+    }
+  }, [viewerIndex, safeSubIndex, onChangeIndex]);
+
+  const goNextSlide = useCallback(() => {
+    if (viewerIndex === null) return;
+    if (safeSubIndex < currentSlides.length - 1) {
+      setSubIndex(safeSubIndex + 1);
+    } else if (viewerIndex < items.length - 1) {
+      onChangeIndex(viewerIndex + 1);
+    }
+  }, [viewerIndex, safeSubIndex, currentSlides.length, items.length, onChangeIndex]);
+
   // Keyboard navigation within lightbox
   useEffect(() => {
     if (viewerIndex === null) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "ArrowRight") {
         e.preventDefault();
-        if (viewerIndex > 0) {
-          onChangeIndex(viewerIndex - 1);
-        }
+        goPrevSlide();
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        if (viewerIndex < items.length - 1) {
-          onChangeIndex(viewerIndex + 1);
-        }
+        goNextSlide();
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         setZoomScale((z) => Math.min(4, +(z + 0.35).toFixed(2)));
@@ -169,19 +210,21 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [viewerIndex, items.length, onChangeIndex]);
+  }, [viewerIndex, goPrevSlide, goNextSlide]);
 
   if (!currentItem || viewerIndex === null) return null;
 
+  const activeOrig = currentSlide?.originalImage || currentItem.originalImage;
+  const activeProc = currentSlide?.processedImage || currentItem.processedImage;
   const hasSeparateOriginal =
-    isValidGalleryImageSrc(currentItem.originalImage) &&
-    isValidGalleryImageSrc(currentItem.processedImage) &&
-    currentItem.originalImage !== currentItem.processedImage;
+    isValidGalleryImageSrc(activeOrig) &&
+    isValidGalleryImageSrc(activeProc) &&
+    activeOrig !== activeProc;
 
   const displaySrc =
     compareOriginal && hasSeparateOriginal
-      ? currentItem.originalImage
-      : resolveGalleryItemImage(currentItem);
+      ? activeOrig
+      : currentSlide?.displayImage || resolveGalleryItemImage(currentItem);
 
   const clampPan = (x: number, y: number, scale: number) => {
     if (scale <= 1) return { x: 0, y: 0 };
@@ -286,8 +329,11 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       if (gestureRef.current.isSwiping || (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 0.9)) {
         gestureRef.current.isSwiping = true;
         // RTL rubber-band resistance: index 0 is on the right, last item is on the left
-        const isAtStart = viewerIndex <= 0 && dx < 0;
-        const isAtEnd = viewerIndex >= items.length - 1 && dx > 0;
+        const isAtStart = viewerIndex <= 0 && safeSubIndex <= 0 && dx < 0;
+        const isAtEnd =
+          viewerIndex >= items.length - 1 &&
+          safeSubIndex >= currentSlides.length - 1 &&
+          dx > 0;
         const resistedDx = isAtStart || isAtEnd ? dx * 0.3 : dx;
         gestureRef.current.swipeDx = resistedDx;
         setIsSwiping(true);
@@ -319,10 +365,10 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
         // RTL navigation matching thumbnail strip & keyboard arrows:
         // Swipe right (dx > 0) -> next image (+1) coming from the left
         // Swipe left (dx < 0) -> previous image (-1) coming from the right
-        if (rawDx > 0 && viewerIndex < items.length - 1) {
-          onChangeIndex(viewerIndex + 1);
-        } else if (rawDx < 0 && viewerIndex > 0) {
-          onChangeIndex(viewerIndex - 1);
+        if (rawDx > 0) {
+          goNextSlide();
+        } else if (rawDx < 0) {
+          goPrevSlide();
         }
       }
     }
@@ -377,7 +423,18 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 
   const handleDownload = async () => {
     playClick();
-    const res = await downloadGalleryImage(currentItem);
+    const downloadTarget: GalleryItem = currentSlide
+      ? {
+          ...currentItem,
+          id: currentSlide.subImageId
+            ? `${currentItem.id}_${currentSlide.subImageId}`
+            : currentItem.id,
+          title: currentSlide.title,
+          originalImage: currentSlide.originalImage,
+          processedImage: currentSlide.processedImage,
+        }
+      : currentItem;
+    const res = await downloadGalleryImage(downloadTarget);
     if (res.message) {
       onToast(res.message, res.saved ? "success" : "error");
     }
@@ -385,9 +442,20 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 
   const handleShare = async () => {
     playClick();
-    const ok = await shareGalleryImageNativeOrWeb(currentItem);
+    const slidesPayload = currentSlides.map((s) => ({
+      id: s.id,
+      title: s.title,
+      imageSrc: s.displayImage,
+    }));
+    const ok = await shareGalleryImagesBatchNativeOrWeb(
+      slidesPayload,
+      currentItem.title,
+      currentSlides.length > 1
+        ? `${currentItem.title} (${currentSlides.length} صور)`
+        : currentItem.title
+    );
     if (!ok) {
-      onToast("تعذر مشاركة هذه الصورة حالياً.", "error");
+      onToast("تعذر مشاركة الصور حالياً.", "error");
     }
   };
 
@@ -414,7 +482,15 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           <p className="text-xs text-slate-400 tabular-nums truncate mt-0.5">
             <span className="font-semibold text-amber-300">
               {viewerIndex + 1} / {items.length}
-            </span>{" "}
+            </span>
+            {currentSlides.length > 1 && (
+              <>
+                {" · "}
+                <span className="font-bold text-emerald-300">
+                  صورة {safeSubIndex + 1} من {currentSlides.length} للموديل
+                </span>
+              </>
+            )}{" "}
             · {currentItem.category || "عمل تفصيل"}
             {currentItem.customerName ? ` · ${currentItem.customerName}` : ""}
             {compareOriginal ? " · (عرض الأصل)" : ""}
@@ -529,6 +605,22 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 
           <div className="w-px h-6 bg-white/15 mx-0.5 hidden sm:block" />
 
+          {/* Add Photos to This Model */}
+          {onAddPhotosToModel && (
+            <button
+              type="button"
+              onClick={() => {
+                playClick();
+                onAddPhotosToModel(currentItem);
+              }}
+              title="إضافة صور أخرى لنفس الموديل"
+              className="min-h-[40px] px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+            >
+              <ImagePlus className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline">إضافة صور</span>
+            </button>
+          )}
+
           {/* WhatsApp */}
           <button
             type="button"
@@ -536,14 +628,22 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
           >
             <MessageCircle className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">واتساب</span>
+            <span className="hidden sm:inline tabular-nums">
+              {currentSlides.length > 1
+                ? `إرسال الكل (${currentSlides.length})`
+                : "واتساب"}
+            </span>
           </button>
 
           {/* Share */}
           <button
             type="button"
             onClick={() => void handleShare()}
-            title="مشاركة الصورة"
+            title={
+              currentSlides.length > 1
+                ? `مشاركة كل صور الموديل (${currentSlides.length})`
+                : "مشاركة الصورة"
+            }
             className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
           >
             <Share2 className="w-4 h-4" />
@@ -553,7 +653,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           <button
             type="button"
             onClick={() => void handleDownload()}
-            title="تنزيل الصورة"
+            title="تنزيل الصورة الحالية"
             className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
           >
             <Download className="w-4 h-4" />
@@ -562,7 +662,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           {/* Edit Studio */}
           <button
             type="button"
-            onClick={() => onEdit(currentItem)}
+            onClick={() => onEdit(currentItem, currentSlide?.subImageId || null)}
             title="تعديل في الاستوديو"
             className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 transition"
           >
@@ -574,9 +674,17 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             type="button"
             onClick={() => {
               playClick();
-              onDelete(currentItem);
+              if (currentSlide?.subImageId && onDeleteSubImage) {
+                onDeleteSubImage(currentItem, currentSlide.subImageId);
+              } else {
+                onDelete(currentItem);
+              }
             }}
-            title="حذف الصورة"
+            title={
+              currentSlide?.subImageId
+                ? "حذف هذه الصورة الفرعية فقط"
+                : "حذف الموديل بالكامل"
+            }
             className="min-w-[40px] min-h-[40px] rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 flex items-center justify-center shrink-0 transition"
           >
             <Trash2 className="w-4 h-4" />
@@ -608,16 +716,16 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
         onMouseLeave={handleMouseUp}
         className="flex-1 relative overflow-hidden flex items-center justify-center touch-none select-none overscroll-none"
       >
-        {/* Previous Image Button (Desktop only — mobile navigates by swiping) */}
+        {/* Previous Slide Button (Desktop only — mobile navigates by swiping) */}
         <button
           type="button"
           onClick={() => {
-            if (viewerIndex > 0) {
+            if (viewerIndex > 0 || safeSubIndex > 0) {
               playClick();
-              onChangeIndex(viewerIndex - 1);
+              goPrevSlide();
             }
           }}
-          disabled={viewerIndex <= 0}
+          disabled={viewerIndex <= 0 && safeSubIndex <= 0}
           aria-label="الصورة السابقة"
           className="hidden md:flex absolute right-5 z-20 w-12 h-12 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
         >
@@ -672,16 +780,18 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           </div>
         )}
 
-        {/* Next Image Button (Desktop only — mobile navigates by swiping) */}
+        {/* Next Slide Button (Desktop only — mobile navigates by swiping) */}
         <button
           type="button"
           onClick={() => {
-            if (viewerIndex < items.length - 1) {
+            if (viewerIndex < items.length - 1 || safeSubIndex < currentSlides.length - 1) {
               playClick();
-              onChangeIndex(viewerIndex + 1);
+              goNextSlide();
             }
           }}
-          disabled={viewerIndex >= items.length - 1}
+          disabled={
+            viewerIndex >= items.length - 1 && safeSubIndex >= currentSlides.length - 1
+          }
           aria-label="الصورة التالية"
           className="hidden md:flex absolute left-5 z-20 w-12 h-12 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-white/20 text-white items-center justify-center disabled:opacity-20 transition shadow-xl backdrop-blur-md active:scale-95"
         >
@@ -697,10 +807,67 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
           </p>
         )}
 
+        {/* Current Model Multi-Photo Strip */}
+        {currentSlides.length > 1 && (
+          <div className="w-full max-w-3xl bg-white/5 border border-white/10 rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar touch-pan-x max-w-full">
+              <span className="text-[11px] font-bold text-amber-300 flex items-center gap-1 shrink-0 whitespace-nowrap">
+                <Layers className="w-3.5 h-3.5" />
+                صور هذا الموديل ({currentSlides.length})
+              </span>
+              {currentSlides.map((slide, sIdx) => {
+                const isActiveSub = sIdx === safeSubIndex;
+                return (
+                  <button
+                    key={slide.id}
+                    type="button"
+                    onClick={() => {
+                      playClick();
+                      setSubIndex(sIdx);
+                    }}
+                    className={`w-11 h-12 rounded-lg overflow-hidden border-2 shrink-0 transition relative ${
+                      isActiveSub
+                        ? "border-emerald-400 scale-105 opacity-100 shadow-md"
+                        : "border-transparent opacity-60 hover:opacity-90"
+                    }`}
+                  >
+                    <img
+                      src={slide.displayImage}
+                      alt={slide.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    {slide.isPrimary && (
+                      <span className="absolute bottom-0 inset-x-0 bg-amber-500/90 text-[8px] font-black text-slate-950 text-center leading-tight">
+                        غلاف
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {currentSlide?.subImageId && onSetPrimarySubImage && (
+              <button
+                type="button"
+                onClick={() => {
+                  playClick();
+                  onSetPrimarySubImage(currentItem, currentSlide.subImageId!);
+                  setSubIndex(0);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 text-[11px] font-bold whitespace-nowrap shrink-0"
+              >
+                تعيين كغلاف
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="flex items-center gap-2 overflow-x-auto max-w-full no-scrollbar py-0.5 touch-pan-x">
           {items.map((thumb, tIdx) => {
             const thumbSrc = resolveGalleryItemImage(thumb);
             const isActive = tIdx === viewerIndex;
+            const totalCount = getGalleryItemImageCount(thumb);
             return (
               <button
                 key={thumb.id}
@@ -730,6 +897,11 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
                 )}
                 {thumb.isFavorite && (
                   <div className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-amber-400" />
+                )}
+                {totalCount > 1 && (
+                  <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-slate-950/85 text-[9px] font-black text-amber-300 tabular-nums">
+                    {totalCount}
+                  </span>
                 )}
               </button>
             );

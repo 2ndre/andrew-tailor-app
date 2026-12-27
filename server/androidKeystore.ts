@@ -402,7 +402,12 @@ export async function syncAndroidKeystoreToGithub(options: {
     throw new Error("لا يوجد مفتاح توقيع محفوظ. أنشئ مفتاحاً أو ارفع ملف Keystore أولاً.");
   }
 
-  const token = String(options.token || "").trim();
+  const token = String(
+    options.token ||
+      process.env.GITHUB_CLOUD_BUILD_TOKEN ||
+      process.env.CLOUD_BUILD_GITHUB_TOKEN ||
+      ""
+  ).trim();
   if (!token) {
     throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
   }

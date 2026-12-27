@@ -172,7 +172,7 @@ export const loadSettings = (): AppSettings => {
     preventNegativeStock: false,
     lowStockAlerts: true,
     lowStockThreshold: 5,
-    defaultMinStockLevel: 3,
+    defaultMinStockLevel: 5,
     inventoryDefaultBarcodeType: 'linear',
     inventoryBarcodePrefix: '',
     inventoryDefaultProfitMargin: 30,

@@ -16,7 +16,7 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "3.2.11";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.8";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
@@ -1440,10 +1440,18 @@ export function getEffectiveAppVersion(): string {
   return best;
 }
 
+const flushCloudAuthBeforeUpdate = async (): Promise<void> => {
+  try {
+    await googleDrive.persistCloudAuthSnapshot();
+  } catch {}
+};
+
 export async function reconcileStaleOtaRecord(): Promise<InstalledOtaRecord | null> {
   const stored = getStoredInstalledOta();
   if (!stored) return null;
   if (!isFactoryStrictlyNewerThanOta(stored)) return stored;
+
+  await flushCloudAuthBeforeUpdate();
 
   recordAcknowledgedUpdate({
     buildIds: [stored.buildId, stored.remoteMetaBuildId],
@@ -2289,6 +2297,7 @@ export async function applyOtaPackageBytes(options: {
 
   let record!: InstalledOtaRecord;
   if (platform === "electron") {
+    await flushCloudAuthBeforeUpdate();
     emitInstall(68, "جاري تثبيت التحديث على تطبيق الكمبيوتر...", "installing", 3);
     const ipc = getIpcRenderer();
     if (!ipc) throw new Error("قناة Electron غير متاحة.");
@@ -2361,6 +2370,7 @@ export async function applyOtaPackageBytes(options: {
     emitOtaAvailabilityChange(false);
 
     emitInstall(94, "جاري ربط التحديث بمحرك عرض التطبيق...", "installing", 3);
+    await flushCloudAuthBeforeUpdate();
     const uriRes = await Filesystem.getUri({
       directory: Directory.Data,
       path: "andrew_update",
@@ -2373,6 +2383,7 @@ export async function applyOtaPackageBytes(options: {
     if (!("caches" in window)) {
       throw new Error("المتصفح الحالي لا يدعم Cache Storage للتحديث الحي.");
     }
+    await flushCloudAuthBeforeUpdate();
     await caches.delete(OTA_WEB_CACHE_NAME).catch(() => {});
     const cache = await caches.open(OTA_WEB_CACHE_NAME);
 
@@ -2462,6 +2473,7 @@ export async function applyOtaPackageBytes(options: {
 }
 
 export async function revertToFactoryBuild(): Promise<void> {
+  await flushCloudAuthBeforeUpdate();
   const platform = getRuntimePlatform();
 
   if (platform === "electron") {
@@ -2525,6 +2537,7 @@ export async function deleteRemoteOtaUpdate(): Promise<boolean> {
 }
 
 export async function reloadAppIntoNewVersion(): Promise<void> {
+  await flushCloudAuthBeforeUpdate();
   clearPendingRestartOta();
   emitAppUpdateProgress({
     active: true,
@@ -2765,6 +2778,7 @@ async function saveOrDownloadBytes(
     const ipc = getIpcRenderer();
     if (ipc) {
       try {
+        await flushCloudAuthBeforeUpdate();
         const res = await ipc.invoke("save-and-open-installer", {
           dataBase64: uint8ArrayToBase64(bytes),
           fileName: safeName,
@@ -3619,6 +3633,7 @@ export async function downloadCloudReleaseAsset(options: {
       }
       for (const candidate of urlsToTry) {
         try {
+          await flushCloudAuthBeforeUpdate();
           const nativeRes = await bgPlugin.downloadAndInstallApk({
             url: candidate.url,
             token: candidate.token || "",

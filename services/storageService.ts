@@ -304,21 +304,35 @@ export const sanitizeNotification = (data: any): AppNotification => ({
   lastModified: data.lastModified || new Date(0).toISOString(),
 });
 
-export const sanitizeGalleryItem = (data: any): GalleryItem => ({
-  id: String(data.id || generateSafeId()),
-  title: data.title || 'عمل جديد',
-  category: data.category || 'بدلة',
-  notes: data.notes || '',
-  originalImage: data.originalImage || data.processedImage || '',
-  processedImage: data.processedImage || data.originalImage || '',
-  studioOptions: data.studioOptions || undefined,
-  customerPhone: data.customerPhone || undefined,
-  customerName: data.customerName || undefined,
-  isFavorite: Boolean(data.isFavorite),
-  createdAt: data.createdAt || new Date().toISOString(),
-  isDeleted: !!data.isDeleted,
-  lastModified: data.lastModified || new Date(0).toISOString(),
-});
+export const sanitizeGalleryItem = (data: any): GalleryItem => {
+  const extraImages = Array.isArray(data.extraImages)
+    ? data.extraImages
+        .filter((sub: any) => sub && typeof sub === 'object' && (sub.processedImage || sub.originalImage))
+        .map((sub: any) => ({
+          id: String(sub.id || generateSafeId()),
+          originalImage: sub.originalImage || sub.processedImage || '',
+          processedImage: sub.processedImage || sub.originalImage || '',
+          studioOptions: sub.studioOptions || undefined,
+          createdAt: sub.createdAt || new Date().toISOString(),
+        }))
+    : undefined;
+  return {
+    id: String(data.id || generateSafeId()),
+    title: data.title || 'عمل جديد',
+    category: data.category || 'بدلة',
+    notes: data.notes || '',
+    originalImage: data.originalImage || data.processedImage || '',
+    processedImage: data.processedImage || data.originalImage || '',
+    studioOptions: data.studioOptions || undefined,
+    extraImages: extraImages && extraImages.length > 0 ? extraImages : undefined,
+    customerPhone: data.customerPhone || undefined,
+    customerName: data.customerName || undefined,
+    isFavorite: Boolean(data.isFavorite),
+    createdAt: data.createdAt || new Date().toISOString(),
+    isDeleted: !!data.isDeleted,
+    lastModified: data.lastModified || new Date(0).toISOString(),
+  };
+};
 
 const sanitizeCollection = <T extends { id: string; lastModified?: string }>(
   arr: unknown,

@@ -41,11 +41,16 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getPhoneContacts", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBadgeCount", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareImageToWhatsApp", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setBrandingColors", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "shareImagesToWhatsApp", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setBrandingColors", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveCloudCredentials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getStoredCloudCredentials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearCloudCredentials", returnType: CAPPluginReturnPromise)
     ]
 
     static let pendingShortcutDefaultsKey = "andrew_ios_pending_shortcut_v1"
     static let splashBgDefaultsKey = "andrew_ios_splash_bg_color_v1"
+    static let cloudCredentialsDefaultsKey = "andrew_ios_cloud_credentials_v1"
 
     static func colorFromHex(_ hex: String) -> UIColor? {
         var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -416,6 +421,169 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             vc.present(activityVC, animated: true)
         }
+    }
+
+    @objc func shareImagesToWhatsApp(_ call: CAPPluginCall) {
+        let rawList = call.getArray("imagesBase64", String.self) ?? []
+        let caption = call.getString("caption") ?? ""
+
+        var images: [UIImage] = []
+        for rawBase64 in rawList {
+            let cleanBase64: String
+            if let commaIndex = rawBase64.firstIndex(of: ","), rawBase64.hasPrefix("data:image") {
+                cleanBase64 = String(rawBase64[rawBase64.index(after: commaIndex)...])
+            } else {
+                cleanBase64 = rawBase64
+            }
+            if let data = Data(base64Encoded: cleanBase64, options: .ignoreUnknownCharacters),
+               let image = UIImage(data: data) {
+                images.append(image)
+            }
+        }
+
+        guard !images.isEmpty else {
+            call.resolve(["success": false, "error": "Invalid images data"])
+            return
+        }
+
+        DispatchQueue.main.async {
+            var items: [Any] = images
+            if !caption.isEmpty {
+                items.append(caption)
+            }
+            let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            activityVC.completionWithItemsHandler = { _, completed, _, _ in
+                call.resolve(["success": completed, "method": "ios_activity_sheet", "count": images.count])
+            }
+            guard let vc = self.bridge?.viewController else {
+                call.resolve(["success": false])
+                return
+            }
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                activityVC.popoverPresentationController?.sourceView = vc.view
+                activityVC.popoverPresentationController?.sourceRect = CGRect(
+                    x: vc.view.bounds.midX,
+                    y: vc.view.bounds.midY,
+                    width: 1,
+                    height: 1
+                )
+            }
+            vc.present(activityVC, animated: true)
+        }
+    }
+
+    private func readCloudCredentialsDict() -> [String: Any] {
+        guard let raw = UserDefaults.standard.string(forKey: IosNativeBridgePlugin.cloudCredentialsDefaultsKey),
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = obj as? [String: Any] else {
+            return [:]
+        }
+        return dict
+    }
+
+    private func pickNonEmpty(_ incoming: Any?, existing: Any?) -> String {
+        if let str = incoming as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let str = existing as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    @objc func saveCloudCredentials(_ call: CAPPluginCall) {
+        var merged = readCloudCredentialsDict()
+        let clearAccess = call.getBool("clearAccessToken") ?? false
+        let clearRefresh = call.getBool("clearRefreshToken") ?? false
+
+        if clearAccess {
+            merged["accessToken"] = ""
+            merged["expiresAt"] = 0
+        } else {
+            let nextAccess = call.getString("accessToken") ?? ""
+            let effectiveAccess = pickNonEmpty(nextAccess, existing: merged["accessToken"])
+            merged["accessToken"] = effectiveAccess
+            if !nextAccess.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let exp = call.getDouble("expiresAt") {
+                    merged["expiresAt"] = exp
+                } else if let expInt = call.getInt("expiresAt") {
+                    merged["expiresAt"] = Double(expInt)
+                }
+            }
+        }
+
+        if clearRefresh {
+            merged["refreshToken"] = ""
+        } else {
+            merged["refreshToken"] = pickNonEmpty(call.getString("refreshToken"), existing: merged["refreshToken"])
+        }
+
+        merged["clientId"] = pickNonEmpty(call.getString("clientId"), existing: merged["clientId"])
+        merged["clientSecret"] = pickNonEmpty(call.getString("clientSecret"), existing: merged["clientSecret"])
+        merged["redirectUri"] = pickNonEmpty(call.getString("redirectUri"), existing: merged["redirectUri"])
+        merged["proxyUrl"] = pickNonEmpty(call.getString("proxyUrl"), existing: merged["proxyUrl"])
+        merged["email"] = pickNonEmpty(call.getString("email"), existing: merged["email"])
+
+        if let urls = call.getArray("serverUrls", String.self), !urls.isEmpty {
+            merged["serverUrls"] = urls.filter { $0.hasPrefix("http") }
+        }
+
+        let hasRefresh = !(merged["refreshToken"] as? String ?? "").isEmpty
+        let explicitPerm = call.getBool("permanentlyConnected") ?? false
+        let prevPerm = merged["permanentlyConnected"] as? Bool ?? false
+        merged["permanentlyConnected"] = explicitPerm || prevPerm || hasRefresh
+        merged["updatedAt"] = Date().timeIntervalSince1970 * 1000.0
+
+        if let jsonData = try? JSONSerialization.data(withJSONObject: merged, options: []),
+           let jsonStr = String(data: jsonData, encoding: .utf8) {
+            UserDefaults.standard.set(jsonStr, forKey: IosNativeBridgePlugin.cloudCredentialsDefaultsKey)
+            UserDefaults.standard.synchronize()
+            call.resolve(["saved": true])
+        } else {
+            call.resolve(["saved": false])
+        }
+    }
+
+    @objc func getStoredCloudCredentials(_ call: CAPPluginCall) {
+        let dict = readCloudCredentialsDict()
+        if dict.isEmpty {
+            call.resolve([
+                "hasCredentials": false,
+                "isConnected": false
+            ])
+            return
+        }
+        let accessToken = dict["accessToken"] as? String ?? ""
+        let refreshToken = dict["refreshToken"] as? String ?? ""
+        let email = dict["email"] as? String ?? ""
+        let clientId = dict["clientId"] as? String ?? ""
+        let perm = dict["permanentlyConnected"] as? Bool ?? false
+        let hasTok = !accessToken.isEmpty || !refreshToken.isEmpty
+        let hasCreds = hasTok || !email.isEmpty || !clientId.isEmpty || perm
+
+        call.resolve([
+            "hasCredentials": hasCreds,
+            "isConnected": hasTok || perm,
+            "permanentlyConnected": perm,
+            "accessToken": accessToken,
+            "refreshToken": refreshToken,
+            "expiresAt": dict["expiresAt"] as? Double ?? 0,
+            "clientId": clientId,
+            "clientSecret": dict["clientSecret"] as? String ?? "",
+            "redirectUri": dict["redirectUri"] as? String ?? "",
+            "proxyUrl": dict["proxyUrl"] as? String ?? "",
+            "serverUrls": dict["serverUrls"] as? [String] ?? [],
+            "email": email
+        ])
+    }
+
+    @objc func clearCloudCredentials(_ call: CAPPluginCall) {
+        UserDefaults.standard.removeObject(forKey: IosNativeBridgePlugin.cloudCredentialsDefaultsKey)
+        UserDefaults.standard.synchronize()
+        call.resolve(["cleared": true])
     }
 }
 

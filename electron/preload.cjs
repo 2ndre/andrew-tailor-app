@@ -34,6 +34,9 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "consume-pending-desktop-event",
   "consume-fired-desktop-notifications",
   "sync-desktop-alert-snapshot",
+  "save-cloud-auth-state",
+  "load-cloud-auth-state",
+  "clear-cloud-auth-state",
 ]);
 
 const ALLOWED_SEND_CHANNELS = new Set(["show-notification"]);

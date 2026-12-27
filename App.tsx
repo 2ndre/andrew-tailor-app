@@ -816,8 +816,7 @@ const App: React.FC = () => {
     try {
       const freshSettings = useAppStore.getState().settings;
       const pendingNativeKey = getPendingNativeAutoUpgradeKey();
-      const bypassForPendingNative =
-        Boolean(pendingNativeKey) && Boolean(freshSettings?.autoInstallCloudUpdates);
+      const bypassForPendingNative = Boolean(pendingNativeKey);
       if (!force && !bypassForPendingNative && freshSettings?.autoCheckUpdates === false) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const now = Date.now();
@@ -954,6 +953,20 @@ const App: React.FC = () => {
                 remoteMeta: ghCheck.remoteMeta,
               });
               if (applied.installed) {
+                const runtimePlatAfterOta = getRuntimePlatform();
+                const shouldChainNativeUpgrade = Boolean(
+                  ghCheck.hasNativeSystemUpgrade &&
+                    ghCheck.nativeInstallerAsset &&
+                    (runtimePlatAfterOta === "android" || runtimePlatAfterOta === "electron")
+                );
+                if (shouldChainNativeUpgrade && ghCheck.nativeInstallerAsset) {
+                  const nextUpgradeVer =
+                    ghCheck.nativeUpgradeVersion || ghCheck.latestVersion || "";
+                  clearAutoNativeUpgradeAttemptedKey();
+                  setPendingNativeAutoUpgradeKey(
+                    `${ghCheck.nativeInstallerAsset.id}:${nextUpgradeVer}`
+                  );
+                }
                 setHasAvailableDriveUpdate(false);
                 await updateSettings({
                   installedOtaBuildId: applied.record.buildId,
@@ -994,7 +1007,8 @@ const App: React.FC = () => {
         }
 
         if (allowSilentNativeUpgrade) {
-          const alreadyAttempted = getAutoNativeUpgradeAttemptedKey() === upgradeKey;
+          const alreadyAttempted =
+            !wasPendingAfterOta && getAutoNativeUpgradeAttemptedKey() === upgradeKey;
           if (!alreadyAttempted && !nativeUpgradeInFlightRef.current) {
             nativeUpgradeInFlightRef.current = true;
             setAutoNativeUpgradeAttemptedKey(upgradeKey);

@@ -755,9 +755,12 @@ async function startServer() {
 
       let syncedToGithub = false;
       let syncWarning: string | undefined;
-      if (token.trim() && repoSlug.includes("/")) {
+      const effectiveSyncToken =
+        token.trim() ||
+        (process.env.GITHUB_CLOUD_BUILD_TOKEN || process.env.CLOUD_BUILD_GITHUB_TOKEN || "").trim();
+      if (effectiveSyncToken && repoSlug.includes("/")) {
         try {
-          const syncRes = await syncAndroidKeystoreToGithub({ token, repoSlug });
+          const syncRes = await syncAndroidKeystoreToGithub({ token: effectiveSyncToken, repoSlug });
           status = syncRes.status;
           syncedToGithub = true;
         } catch (syncErr: any) {
@@ -800,9 +803,12 @@ async function startServer() {
 
       let syncedToGithub = false;
       let syncWarning: string | undefined;
-      if (token.trim() && repoSlug.includes("/")) {
+      const effectiveSyncToken =
+        token.trim() ||
+        (process.env.GITHUB_CLOUD_BUILD_TOKEN || process.env.CLOUD_BUILD_GITHUB_TOKEN || "").trim();
+      if (effectiveSyncToken && repoSlug.includes("/")) {
         try {
-          const syncRes = await syncAndroidKeystoreToGithub({ token, repoSlug });
+          const syncRes = await syncAndroidKeystoreToGithub({ token: effectiveSyncToken, repoSlug });
           status = syncRes.status;
           syncedToGithub = true;
         } catch (syncErr: any) {

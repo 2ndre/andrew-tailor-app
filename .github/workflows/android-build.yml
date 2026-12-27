@@ -59,18 +59,28 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          trap 'rm -f /tmp/andrew-release.keystore' EXIT
           if [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
             echo "Building Signed Release APK..."
             printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d ' \r\n\t' | base64 -d > /tmp/andrew-release.keystore
+            if [ ! -s /tmp/andrew-release.keystore ]; then
+              echo "::error::Decoded Android Keystore file is empty."
+              exit 1
+            fi
+            if ! keytool -list -keystore /tmp/andrew-release.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Android Keystore password or alias ($ANDROID_KEY_ALIAS) verification failed."
+              exit 1
+            fi
             export ANDROID_KEYSTORE_PATH=/tmp/andrew-release.keystore
             cd android
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon --stacktrace
             echo "APK_SRC=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
             echo "APK_SIGNED=true" >> "$GITHUB_ENV"
           else
             echo "No Release Keystore secret configured; building Debug APK..."
             cd android
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleDebug --no-daemon --stacktrace
             echo "APK_SRC=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "APK_SIGNED=false" >> "$GITHUB_ENV"
           fi

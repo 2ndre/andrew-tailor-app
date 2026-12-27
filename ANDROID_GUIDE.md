@@ -43,173 +43,68 @@
 
 ## 3. خطوات بناء التطبيق (Build Steps)
 
-افتح "موجه الأوامر" (CMD) أو التيرمينال داخل مجلد المشروع، ونفذ الأوامر التالية بالترتيب:
+افتح "موجه الأوامر" (CMD) أو التيرمينال داخل مجلد المشروع (أو استخدم ملف التحويل السريع `Build_Android_APK.bat` المرفق مع حزمة مشروع أندرويد ZIP)، أو نفذ الأوامر التالية بالترتيب:
 
-### الخطوة 1: تثبيت المكتبات وتوليد الأيقونات
+### الطريقة السريعة من حزمة مشروع أندرويد (ZIP)
+1. فك ضغط ملف `Andrew-Android-Project-v*.zip`.
+2. تأكد من وجود **Node.js 18+** و **Java JDK 17** و **Android SDK / Android Studio**.
+3. شغّل ملف:
+   - على ويندوز: `Build_Android_APK.bat`
+   - على ماك/لينكس: `bash Build_Android_APK.sh`
+4. سيقوم السكربت تلقائياً بتثبيت إضافات Capacitor، وحذف أي مسار SDK قديم في `local.properties`، ثم إخراج ملف التطبيق النهائي في المسار:
+   `android/app/build/outputs/apk/debug/app-debug.apk`
+
+### أو البناء اليدوي عبر التيرمينال:
+
+#### الخطوة 1: تثبيت المكتبات وتوليد الأيقونات (عند تغيير الشعار)
 ```bash
-npm install
+npm install --legacy-peer-deps
 ```
-ثم لتوليد الأيقونات والصور بناءً على الملفات التي وضعتها في مجلد `assets`:
+ولتوليد الأيقونات والصور بناءً على الملفات التي وضعتها في مجلد `assets`:
 ```bash
-npm run resources
 npm install -D @capacitor/assets
-npx capacitor-assets generate
+npm run resources
 ```
 *هذا الأمر سيقوم بقراءة `logo.png` و `splash.png` وإنشاء جميع المقاسات اللازمة للأندرويد تلقائياً.*
-npx cap add android
-### الخطوة 2: بناء واجهة التطبيق
+
+#### الخطوة 2: بناء واجهة التطبيق ومزامنة أندرويد
 ```bash
 npm run build
+npx cap copy android
 ```
-*هذا الأمر يقوم بتحويل كود React إلى ملفات ويب جاهزة في مجلد `dist`.*
-
-### الخطوة 3: إنشاء وتحديث مشروع الأندرويد
-```bash
-npx cap add android
-npx cap sync
-```
-*الأمر الأول ينشئ المشروع (مرة واحدة)، والأمر الثاني ينسخ ملفات الويب والأيقونات الجديدة إلى داخل مجلد الأندرويد.*
+*الأمر الأول يبني واجهة React داخل `dist`، والأمر الثاني ينسخها إلى مشروع أندرويد دون مسح تعديلات الجافا والأيقونات.*
 
 ---
 
-## 4. إعداد الصلاحيات (Permissions) - خطوة هامة جداً
+## 4. الصلاحيات والمكوّنات الأصلية (مُعدّة مسبقاً)
 
-لكي تعمل جميع خصائص التطبيق (الكاميرا، الصوت، الطباعة، السحابة، الإشعارات)، يجب تعديل ملف الصلاحيات يدوياً.
+تم تجهيز ملف `android/app/src/main/AndroidManifest.xml` مسبقاً بالكامل بجميع الصلاحيات والخدمات الأصلية المطلوبة لعمل التطبيق على الهاتف:
+- **الكاميرا والباركود السريع:** `InstantBarcodeActivity` وزر اللوحة السريعة `BarcodeQuickTileService`.
+- **الإدخال السريع وويدجت الشاشة الرئيسية:** `QuickEntryActivity` و `AndrewWidgetProvider`.
+- **الطباعة الحرارية (USB OTG & Bluetooth & Wi-Fi):** صلاحيات البلوتوث والطابعات المحلية.
+- **المزامنة بالخلفية والإشعارات الدقيقة:** `CloudSyncForegroundService` و `NotificationPublishReceiver` و `SyncBootReceiver`.
+- **تثبيت التحديثات المباشرة:** `REQUEST_INSTALL_PACKAGES` عبر `FileProvider`.
 
-1.  افتح المجلد التالي في متصفح الملفات:
-    `android/app/src/main/AndroidManifest.xml`
-2.  افتح الملف باستخدام أي محرر نصوص (Notepad أو VS Code).
-3.  تأكد من أن الكود يحتوي على الصلاحيات التالية (قم بنسخها واستبدال المحتوى إذا لزم الأمر):
+*(تنبيه: لا تستبدل ملف `AndroidManifest.xml` بنسخة افتراضية حتى لا تفقد الماسح السريع والويدجت وخدمات الخلفية).*
 
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.andrew.tailorapp">
-
-    <application
-        android:allowBackup="true"
-        android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_round"
-        android:supportsRtl="true"
-        android:theme="@style/AppTheme"
-        android:requestLegacyExternalStorage="true"
-        android:usesCleartextTraffic="true">
-
-        <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
-            android:name=".MainActivity"
-            android:label="@string/title_activity_main"
-            android:theme="@style/AppTheme.NoActionBarLaunch"
-            android:launchMode="singleTask"
-            android:exported="true">
-
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-
-        </activity>
-
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-
-        <!-- Receivers for Scheduled local notifications when app is closed / background sleep -->
-        <receiver android:name="com.capacitorjs.plugins.localnotifications.TimedNotificationPublisher" />
-        <receiver android:name="com.capacitorjs.plugins.localnotifications.NotificationDismissReceiver" />
-        <receiver android:name="com.capacitorjs.plugins.localnotifications.LocalNotificationRestoreReceiver" 
-            android:exported="true" 
-            tools:replace="android:exported">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
-            </intent-filter>
-        </receiver>
-    </application>
-
-    <!-- Permissions -->
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.USB_PERMISSION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    
-    <!-- Camera for QR Scanning -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    
-    <!-- Storage for Backup & Images -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    
-    <!-- Bluetooth for Thermal Printers -->
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-
-    <!-- Location (Required for Bluetooth discovery) -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-
-    <!-- Microphone -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-
-    <!-- Exact Alarms & Boot Restore for Background Sleep/Closed Notifications (CRITICAL) -->
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-
-</manifest>
-```
-
-4.  احفظ الملف.
-
-### تفاصيل صلاحيات العمل بالخلفية للطباعة والإشعارات (System & Printing Permissions)
-لكي تمكن التطبيق من العمل بكامل كفاءته البرمجية على الهاتف، لا سيما ميزات الطباعة والتنبيهات:
-1. **صلاحية العرض فوق التطبيقات (`SYSTEM_ALERT_WINDOW`):** تتيح للتطبيق إمكانية عرض التنبيهات المنبثقة وأخطاء خادم الطباعة وتدفق طباعة الإيصالات والباركود كإشعارات تفاعلية فوق أي تطبيق آخر دون الحاجة لفتح نافذة أندرو الرئيسية يدوياً.
-2. **صلاحية كابلات USB المباشرة (`USB_PERMISSION`):** تمنح التطبيق صلاحية الكشف والاتصال التلقائي المباشر بالطابعات الحرارية السلكية الموصولة عبر كابل OTG/USB لتنفيذ مهام طباعة الباركود والإيصالات فوراً.
-3. **صلاحية الخدمة في الخلفية (`FOREGROUND_SERVICE`):** تمنع نظام الأندرويد من قتل خدمة الطباعة ومزامنة النسخ الاحتياطي في الخلفية عند قفل الشاشة، مما يضمن تدفق الأوامر بسلاسة تامة.
-4. **صلاحية منبهات الوقت الدقيق (`SCHEDULE_EXACT_ALARM` & `USE_EXACT_ALARM`):** تمكّن التطبيق من إحياء منبّه الهاتف في الجزء من الثانية الدقيق للموعد لتظهر تنبيهات الطلبات المستعجلة وجدول المأكولات والمواعيد دون أي تأخير من محرك حماية البطارية في الأندرويد.
-5. **صلاحية استئناف التشغيل التلقائي (`RECEIVE_BOOT_COMPLETED`):** تسمح للتطبيق بإعادة جدولة كافة تنبيهاتك ومواعيدك المحفوظة محلياً تلقائياً بمجرد إعادة تشغيل الهاتف (Reboot) دون الحاجة لفتح التطبيق يدوياً.
-6. **صلاحية تجاوز تحسين البطارية (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`):** تمنح التطبيق إذناً لتجنب إيقافه أو تعليقه بواسطة نظام "Doze Mode" في الأندرويد.
-7. **تلميح هام للهواتف الصينية (Xiaomi, Oppo, Huawei):** بعض الهواتف تمنع تشغيل التطبيقات تلقائياً في الخلفية افتراضياً لحفظ البطارية. لضمان عمل الإشعارات والطباعة 100%، توجّه إلى:
-   - **إعدادات الهاتف (Settings)** -> **التطبيقات (Apps)** -> **إدارة التطبيقات (Manage Apps)** -> اختر تطبيق **"أندرو"** -> قم بتشغيل خيار **"التشغيل التلقائي" (Autostart)**.
-   - ومن تبويب **موفّر البطارية (Battery Saver)** -> اختر **"بلا قيود" (No Restrictions)**.
-
-### الخطوة 4: مزامنة التعديلات
-```bash
-npx cap sync
-```
+### تلميح هام للهواتف الصينية (Xiaomi, Oppo, Huawei):
+بعض الهواتف تمنع تشغيل التطبيقات تلقائياً في الخلفية لحفظ البطارية. لضمان عمل الإشعارات والطباعة والنسخ التلقائي 100%، توجّه إلى:
+- **إعدادات الهاتف (Settings)** -> **التطبيقات (Apps)** -> **إدارة التطبيقات (Manage Apps)** -> اختر تطبيق **"أندرو"** -> قم بتشغيل خيار **"التشغيل التلقائي" (Autostart)**.
+- ومن تبويب **موفّر البطارية (Battery Saver)** -> اختر **"بلا قيود" (No Restrictions)**.
 
 ---
 
-## 5. استخراج ملف APK النهائي
+## 5. استخراج ملف APK النهائي عبر Android Studio
 
-1.  افتح مشروع الأندرويد في Android Studio عن طريق الأمر:
+1.  تأكد من حذف أي ملف `android/local.properties` قديم أو اترك Android Studio ينشئ مسار SDK الخاص بجهازك تلقائياً عند فتح المجلد `android`.
+2.  افتح مشروع الأندرويد في Android Studio عن طريق الأمر:
     ```bash
     npx cap open android
     ```
-2.  انتظر حتى ينتهي Android Studio من تحميل الملفات (Gradle Sync).
-3.  من القائمة العلوية: **Build** -> **Build Bundle(s) / APK(s)** -> **Build APK(s)**.
-4.  بعد الانتهاء، اضغط على **locate** في الرسالة التي تظهر للذهاب لملف `app-debug.apk`.
+    *(أو افتح مجلد `android` مباشرة من داخل Android Studio عبر Open -> اختر مجلد `android`).*
+3.  انتظر حتى ينتهي Android Studio من التحميل ومزامنة الملفات (Gradle Sync) باستخدام **Java JDK 17**.
+4.  من القائمة العلوية: **Build** -> **Build Bundle(s) / APK(s)** -> **Build APK(s)**.
+5.  بعد الانتهاء، اضغط على **locate** في الرسالة التي تظهر للذهاب لملف `app-debug.apk`.
 
 مبروك! تطبيقك الآن جاهز بأيقونة صحيحة وشاشة بداية منفصلة.
 

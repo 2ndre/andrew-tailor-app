@@ -46,7 +46,7 @@ jobs:
         with:
           path: |
             ~/.cocoapods/repos
-            ios/App/Pods
+            ~/Library/Caches/CocoaPods
           key: cocoapods-${{ runner.os }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json') }}
           restore-keys: |
             cocoapods-${{ runner.os }}-
@@ -68,7 +68,8 @@ jobs:
             echo "::error::ios/App/Podfile not found"
             exit 1
           fi
-          pod install --no-repo-update || pod install || pod install --repo-update || (rm -rf Pods Podfile.lock && pod install --repo-update)
+          rm -rf Pods Podfile.lock
+          pod install --no-repo-update || pod install || pod install --repo-update
           if [ ! -f "App.xcworkspace/contents.xcworkspacedata" ]; then
             echo "::error::App.xcworkspace/contents.xcworkspacedata not found after CocoaPods install"
             exit 1
@@ -77,9 +78,10 @@ jobs:
       - name: Build Unsigned iOS App Bundle
         run: |
           set -euo pipefail
-          rm -rf build/DerivedData build/Payload build/*.ipa
+          rm -rf build/DerivedData build/Payload build/*.ipa /tmp/xcodebuild-ios.log
           mkdir -p build
           cd ios/App
+          set +e
           xcodebuild \
             -workspace App.xcworkspace \
             -scheme App \
@@ -95,6 +97,7 @@ jobs:
             ENABLE_BITCODE=NO \
             ENABLE_USER_SCRIPT_SANDBOXING=NO \
             CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES \
+            CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO \
             GCC_WARN_INHIBIT_ALL_WARNINGS=YES \
             GCC_TREAT_WARNINGS_AS_ERRORS=NO \
             SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
@@ -105,7 +108,15 @@ jobs:
             EXPANDED_CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/xcodebuild-ios.log
+          XC_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$XC_STATUS" -ne 0 ]; then
+            echo "::error::xcodebuild failed with status $XC_STATUS"
+            grep -E "(error:|fatal error:|BUILD FAILED)" /tmp/xcodebuild-ios.log | tail -n 60 || true
+            tail -n 100 /tmp/xcodebuild-ios.log || true
+            exit "$XC_STATUS"
+          fi
 
       - name: Package IPA Payload
         run: |

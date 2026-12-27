@@ -154,6 +154,75 @@ export const resolveGalleryItemImage = (
   return "";
 };
 
+export interface GalleryResolvedSlide {
+  id: string;
+  itemId: string;
+  subImageId: string | null;
+  isPrimary: boolean;
+  title: string;
+  originalImage: string;
+  processedImage: string;
+  displayImage: string;
+  studioOptions?: GalleryStudioOptions;
+  createdAt: string;
+}
+
+export const getGalleryItemImages = (item: GalleryItem): GalleryResolvedSlide[] => {
+  const slides: GalleryResolvedSlide[] = [];
+  const primaryDisplay = resolveGalleryItemImage(item);
+  if (primaryDisplay) {
+    slides.push({
+      id: `${item.id}_primary`,
+      itemId: item.id,
+      subImageId: null,
+      isPrimary: true,
+      title: item.title || "عمل تفصيل",
+      originalImage: isValidGalleryImageSrc(item.originalImage)
+        ? item.originalImage
+        : primaryDisplay,
+      processedImage: isValidGalleryImageSrc(item.processedImage)
+        ? item.processedImage
+        : primaryDisplay,
+      displayImage: primaryDisplay,
+      studioOptions: item.studioOptions,
+      createdAt: item.createdAt,
+    });
+  }
+  if (Array.isArray(item.extraImages)) {
+    for (let i = 0; i < item.extraImages.length; i++) {
+      const sub = item.extraImages[i];
+      if (!sub) continue;
+      const disp = resolveGalleryItemImage(sub);
+      if (!disp) continue;
+      slides.push({
+        id: `${item.id}_${sub.id}`,
+        itemId: item.id,
+        subImageId: sub.id,
+        isPrimary: false,
+        title: `${item.title || "عمل تفصيل"} (${i + 2})`,
+        originalImage: isValidGalleryImageSrc(sub.originalImage)
+          ? sub.originalImage
+          : disp,
+        processedImage: isValidGalleryImageSrc(sub.processedImage)
+          ? sub.processedImage
+          : disp,
+        displayImage: disp,
+        studioOptions: sub.studioOptions || item.studioOptions,
+        createdAt: sub.createdAt || item.createdAt,
+      });
+    }
+  }
+  return slides;
+};
+
+export const getGalleryItemImageCount = (item: GalleryItem): number => {
+  const primaryValid = resolveGalleryItemImage(item) ? 1 : 0;
+  const extrasCount = Array.isArray(item.extraImages)
+    ? item.extraImages.filter((sub) => Boolean(sub && resolveGalleryItemImage(sub))).length
+    : 0;
+  return primaryValid + extrasCount;
+};
+
 const clampByte = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v);
 const clamp = (v: number, min: number, max: number): number =>
   v < min ? min : v > max ? max : v;
@@ -3354,5 +3423,269 @@ export const sendGalleryImageToWhatsApp = async (
     infoMessage: copiedImage
       ? "تم نسخ الصورة للحافظة وفتح محادثة واتساب — اضغط لصق (Ctrl+V) لإرسال الصورة فوراً."
       : "تم تنزيل الصورة وفتح محادثة واتساب — أرفق الصورة المحفوظة وأرسلها للعميل.",
+  };
+};
+
+export const downloadGalleryImagesBatch = async (
+  slides: Array<{ id: string; title: string; imageSrc: string }>
+): Promise<{ savedCount: number; message: string }> => {
+  const valid = slides.filter((s) => isValidGalleryImageSrc(s.imageSrc));
+  if (valid.length === 0) {
+    return { savedCount: 0, message: "لا توجد صور متاحة للتنزيل." };
+  }
+  let savedCount = 0;
+  for (let i = 0; i < valid.length; i++) {
+    const s = valid[i];
+    const fakeItem: GalleryItem = {
+      id: `${s.id}_${i + 1}`,
+      title: `${s.title}_${i + 1}`,
+      originalImage: s.imageSrc,
+      processedImage: s.imageSrc,
+      createdAt: new Date().toISOString(),
+    };
+    const res = await downloadGalleryImage(fakeItem);
+    if (res.saved) savedCount++;
+    if (i < valid.length - 1 && !Capacitor.isNativePlatform() && !isElectron()) {
+      await new Promise((r) => setTimeout(r, 220));
+    }
+  }
+  return {
+    savedCount,
+    message:
+      savedCount > 0
+        ? `تم حفظ ${savedCount} من ${valid.length} صور بنجاح.`
+        : "تعذر حفظ الصور المختارة.",
+  };
+};
+
+export const shareGalleryImagesBatchNativeOrWeb = async (
+  slides: Array<{ id: string; title: string; imageSrc: string }>,
+  shareTitle?: string,
+  shareText?: string
+): Promise<boolean> => {
+  const valid = slides.filter((s) => isValidGalleryImageSrc(s.imageSrc));
+  if (valid.length === 0) return false;
+  if (valid.length === 1) {
+    return shareGalleryImageNativeOrWeb({
+      id: valid[0].id,
+      title: shareTitle || valid[0].title,
+      originalImage: valid[0].imageSrc,
+      processedImage: valid[0].imageSrc,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  const label = shareTitle || valid[0].title || "معرض الأعمال";
+  const body = shareText || `${label} (${valid.length} صور)`;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const stamp = Date.now();
+      const uris: string[] = [];
+      for (let i = 0; i < valid.length; i++) {
+        const src = valid[i].imageSrc;
+        const isJpeg = src.startsWith("data:image/jpeg");
+        const ext = isJpeg ? "jpg" : "png";
+        const fileName = `work_${stamp}_${i + 1}.${ext}`;
+        const base64 = src.replace(/^data:image\/[^;]+;base64,/, "");
+        await Filesystem.writeFile({ path: fileName, data: base64, directory: Directory.Cache });
+        const { uri } = await Filesystem.getUri({ path: fileName, directory: Directory.Cache });
+        uris.push(uri);
+      }
+      await Share.share({
+        title: label,
+        text: body,
+        files: uris,
+        dialogTitle: "مشاركة مجموعة الصور",
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const files = valid.map((s, idx) => {
+      const isJpeg = s.imageSrc.startsWith("data:image/jpeg");
+      const ext = isJpeg ? "jpg" : "png";
+      const mime = isJpeg ? "image/jpeg" : "image/png";
+      const blob = dataUrlToBlob(s.imageSrc);
+      return new File([blob], `model_${idx + 1}.${ext}`, { type: mime });
+    });
+    if (
+      typeof navigator !== "undefined" &&
+      typeof navigator.canShare === "function" &&
+      navigator.canShare({ files })
+    ) {
+      await navigator.share({
+        title: label,
+        text: body,
+        files,
+      });
+      return true;
+    }
+  } catch (err: any) {
+    if (String(err?.name || "") === "AbortError") return true;
+  }
+
+  await downloadGalleryImagesBatch(valid);
+  return true;
+};
+
+export const sendGalleryImagesToWhatsApp = async (
+  slides: Array<{ id: string; title: string; imageSrc: string }>,
+  recipientPhone: string,
+  recipientName: string,
+  caption: string
+): Promise<{ success: boolean; infoMessage: string; sentCount: number }> => {
+  const valid = slides.filter((s) => isValidGalleryImageSrc(s.imageSrc));
+  if (valid.length === 0) {
+    return {
+      success: false,
+      infoMessage: "لا توجد صور صالحة للإرسال حالياً.",
+      sentCount: 0,
+    };
+  }
+
+  if (valid.length === 1) {
+    const res = await sendGalleryImageToWhatsApp(
+      {
+        id: valid[0].id,
+        title: valid[0].title,
+        originalImage: valid[0].imageSrc,
+        processedImage: valid[0].imageSrc,
+        createdAt: new Date().toISOString(),
+      },
+      recipientPhone,
+      recipientName,
+      caption
+    );
+    return { ...res, sentCount: res.success ? 1 : 0 };
+  }
+
+  const normalizedPhone = normalizeWhatsAppPhone(recipientPhone);
+  if (!normalizedPhone) {
+    return {
+      success: false,
+      infoMessage: "يرجى إدخال رقم هاتف صحيح.",
+      sentCount: 0,
+    };
+  }
+
+  recordRecentWhatsAppRecipient(recipientName, recipientPhone);
+  const imagesBase64 = valid.map((v) => v.imageSrc);
+
+  const nativeBg = getNativeBackgroundNotificationsPlugin();
+  if (
+    Capacitor.isNativePlatform() &&
+    Capacitor.getPlatform() === "android" &&
+    nativeBg?.shareImagesToWhatsApp
+  ) {
+    const res = await nativeBg.shareImagesToWhatsApp({
+      imagesBase64,
+      phone: normalizedPhone,
+      caption,
+    });
+    if (res?.success) {
+      return {
+        success: true,
+        sentCount: res.count || valid.length,
+        infoMessage: `تم فتح واتساب وإرفاق ${res.count || valid.length} صور دفعة واحدة للعميل بنجاح.`,
+      };
+    }
+  }
+
+  const iosBridge = getNativeIosBridgePlugin();
+  if (
+    Capacitor.isNativePlatform() &&
+    Capacitor.getPlatform() === "ios" &&
+    iosBridge?.shareImagesToWhatsApp
+  ) {
+    try {
+      const res = await iosBridge.shareImagesToWhatsApp({
+        imagesBase64,
+        phone: normalizedPhone,
+        caption,
+      });
+      if (res?.success) {
+        return {
+          success: true,
+          sentCount: res.count || valid.length,
+          infoMessage: `تمت مشاركة ${res.count || valid.length} صور دفعة واحدة عبر قائمة الآيفون بنجاح.`,
+        };
+      }
+    } catch {}
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    const ok = await shareGalleryImagesBatchNativeOrWeb(
+      valid,
+      valid[0].title,
+      caption
+    );
+    return {
+      success: ok,
+      sentCount: ok ? valid.length : 0,
+      infoMessage: ok
+        ? `تم تجهيز ${valid.length} صور للمشاركة دفعة واحدة عبر واتساب.`
+        : "تعذر فتح نافذة المشاركة.",
+    };
+  }
+
+  // Mobile browser Web Share API supports sending multiple files straight to WhatsApp
+  const isMobileDevice =
+    !isElectron() &&
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+      navigator.userAgent
+    );
+  if (isMobileDevice) {
+    try {
+      const files = valid.map((s, idx) => {
+        const isJpeg = s.imageSrc.startsWith("data:image/jpeg");
+        const ext = isJpeg ? "jpg" : "png";
+        const mime = isJpeg ? "image/jpeg" : "image/png";
+        return new File([dataUrlToBlob(s.imageSrc)], `model_${idx + 1}.${ext}`, {
+          type: mime,
+        });
+      });
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files })
+      ) {
+        await navigator.share({
+          title: valid[0].title,
+          text: caption,
+          files,
+        });
+        return {
+          success: true,
+          sentCount: valid.length,
+          infoMessage: `تم فتح المشاركة لإرسال ${valid.length} صور دفعة واحدة.`,
+        };
+      }
+    } catch (err: any) {
+      if (String(err?.name || "") === "AbortError") {
+        return {
+          success: true,
+          sentCount: 0,
+          infoMessage: "تم إلغاء المشاركة.",
+        };
+      }
+    }
+  }
+
+  // Desktop / fallback: download all images cleanly & open WhatsApp chat
+  const dlRes = await downloadGalleryImagesBatch(valid);
+  const baseUrl = isMobileDevice
+    ? "https://api.whatsapp.com/send"
+    : "https://web.whatsapp.com/send";
+  const url = `${baseUrl}?phone=${normalizedPhone}&text=${encodeURIComponent(caption)}`;
+  await openExternalUrl(url);
+
+  return {
+    success: true,
+    sentCount: dlRes.savedCount,
+    infoMessage: `تم تنزيل ${dlRes.savedCount} صور وفتح محادثة واتساب — اسحب الصور المحفوظة وأرفقها دفعة واحدة للعميل.`,
   };
 };
