@@ -49,6 +49,7 @@ import {
   getIpcRenderer,
   openExternalUrl,
 } from "../services/platformService";
+import { openWhatsAppChat } from "../services/whatsappService";
 import PrintPreviewModal from "./PrintPreviewModal";
 
 type CalendarViewMode = "month" | "week" | "agenda";
@@ -807,10 +808,7 @@ const CalendarModal: React.FC<CalendarModalProps> = ({
     } else {
       msg = `مرحباً ${order.customerName}،\nتذكير من ${shopName} بموعد تسليم طلبك (${order.orderType}) يوم ${order.deliveryDate}${timePart}.`;
     }
-    const url = `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(
-      msg
-    )}`;
-    void openExternalUrl(url);
+    void openWhatsAppChat({ phone: cleanPhone, text: msg });
   };
 
   const handleCallOrder = (order: Order) => {

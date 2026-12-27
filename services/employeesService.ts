@@ -8,6 +8,7 @@ import {
 } from "../types";
 import { formatLocalYMD } from "./notificationSchedulerService";
 import { escapeHtml } from "./inventoryPosService";
+import { normalizeWhatsAppPhone } from "./whatsappService";
 
 export type NumberFormatStyle = "western" | "eastern";
 
@@ -107,13 +108,8 @@ export const formatEmployeeNumber = (
   return formatDigits(formatted, numStyle);
 };
 
-export const normalizePhoneForWa = (phone?: string): string => {
-  const digits = (phone || "").replace(/[^0-9]/g, "");
-  if (!digits) return "";
-  if (digits.startsWith("01") && digits.length === 11) return `2${digits}`;
-  if (digits.startsWith("00")) return digits.slice(2);
-  return digits;
-};
+export const normalizePhoneForWa = (phone?: string): string =>
+  normalizeWhatsAppPhone(phone);
 
 export function calculateEmployeeFinancialStats(
   emp: Employee

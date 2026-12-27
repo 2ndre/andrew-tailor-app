@@ -85,6 +85,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        BackgroundNotificationPlugin.applySavedBrandWindowColors(this);
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        BackgroundNotificationPlugin.applyPendingLauncherAliasIfNeeded(getApplicationContext());
+        super.onUserLeaveHint();
+    }
+
+    @Override
     public void onStop() {
         BackgroundNotificationPlugin.applyPendingLauncherAliasIfNeeded(getApplicationContext());
         if (isFinishing()) {

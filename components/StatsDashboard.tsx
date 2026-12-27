@@ -58,7 +58,7 @@ import { playClick } from "../services/audioService";
 import { hapticSelectionChanged } from "../services/hapticsService";
 import PrintPreviewModal from "./PrintPreviewModal";
 import { printDocument, convertLogoToBlackDataUrl } from "../services/printService";
-import { openExternalUrl } from "../services/platformService";
+import { openWhatsAppChat } from "../services/whatsappService";
 import { formatLocalYMD } from "../services/notificationSchedulerService";
 import { ExpenseCategory, PosShiftRecord } from "../types";
 import {
@@ -4282,14 +4282,11 @@ const StatsDashboard: React.FC<StatsDashboardProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const cleanDigits = o.phone.replace(/[^0-9]/g, "");
-                                      const normalizedPhone = cleanDigits.startsWith("01")
-                                        ? `2${cleanDigits}`
-                                        : cleanDigits;
                                       const msg = `السلام عليكم يا أستاذ ${o.customerName}، تذكير ودي من مشغل ${settings.appName || "أندرو"} لوجود حساب معلق بقيمة ${remaining.toLocaleString()} ج.م على طلبك. شكراً لثقتكم.`;
-                                      void openExternalUrl(
-                                        `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(msg)}`,
-                                      );
+                                      void openWhatsAppChat({
+                                        phone: o.phone,
+                                        text: msg,
+                                      });
                                     }}
                                     title="إرسال تذكير واتساب"
                                     aria-label={`إرسال تذكير واتساب إلى ${o.customerName}`}

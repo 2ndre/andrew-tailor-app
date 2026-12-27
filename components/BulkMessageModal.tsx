@@ -55,6 +55,11 @@ import { useBarcodeScanner } from "../hooks/useBarcodeScanner";
 import { useAppStore } from "../store/useAppStore";
 import { openExternalUrl } from "../services/platformService";
 import {
+  buildWhatsAppUrl,
+  isValidWhatsAppPhone,
+  openWhatsAppChat,
+} from "../services/whatsappService";
+import {
   playClick,
   playSuccess,
   playScanSuccess,
@@ -209,10 +214,7 @@ const escapePrintHtml = (str: string): string =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-const isValidWhatsAppPhone = (cleanPhone: string): boolean => {
-  const digits = String(cleanPhone || "").replace(/\D/g, "");
-  return digits.length >= 10 && digits.length <= 15 && !digits.startsWith("0");
-};
+// WhatsApp phone validation is centralized in ../services/whatsappService.ts
 
 const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
   isOpen,
@@ -976,12 +978,7 @@ const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
     setSentSet((prev) => new Set(prev).add(item.id));
     setPreviewItem(item);
 
-    const baseUrl = isMobileDevice
-      ? "https://api.whatsapp.com/send"
-      : "https://web.whatsapp.com/send";
-    void openExternalUrl(
-      `${baseUrl}?phone=${item.phone}&text=${encodeURIComponent(finalMsg)}`,
-    );
+    void openWhatsAppChat({ phone: item.phone, text: finalMsg });
   };
 
   const sendSmsToItem = async (item: RecipientItem) => {
@@ -1056,12 +1053,7 @@ const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
         "تم نسخ النص وفتح واتساب — الصق الصورة المرفقة داخل المحادثة",
         "info",
       );
-      const baseUrl = isMobileDevice
-        ? "https://api.whatsapp.com/send"
-        : "https://web.whatsapp.com/send";
-      void openExternalUrl(
-        `${baseUrl}?phone=${item.phone}&text=${encodeURIComponent(finalMsg)}`,
-      );
+      void openWhatsAppChat({ phone: item.phone, text: finalMsg });
     } catch (err: any) {
       const msg = String(err?.message || "").toLowerCase();
       if (!msg.includes("cancel") && err?.name !== "AbortError") {
@@ -1204,7 +1196,11 @@ const BulkMessageModal: React.FC<BulkMessageModalProps> = ({
       ? targetItem.barcode || targetItem.phone || targetItem.id
       : titleApp;
     const qrPayload = targetItem
-      ? `https://wa.me/${targetItem.phone}?text=${encodeURIComponent(promoText)}`
+      ? buildWhatsAppUrl({
+          phone: targetItem.phone,
+          text: promoText,
+          forQr: true,
+        })
       : `CUST:${codeValue}`;
 
     let qrDataUrl = "";

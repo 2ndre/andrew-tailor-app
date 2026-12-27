@@ -60,6 +60,9 @@ export interface CloudBuildRunJobSummary {
   conclusion: string | null;
   failedStepName: string | null;
   platformKind: "android" | "windows" | "ios" | "publish" | "other";
+  startedAt?: string;
+  completedAt?: string;
+  steps?: CloudBuildStepInfo[];
 }
 
 export interface CloudBuildRunInfo {
@@ -1265,13 +1268,15 @@ export async function createPlatformDownloadArtifact(
         "          npx cap copy ios",
         "          cd ios/App && rm -rf Pods Podfile.lock && (pod install --no-repo-update || pod install || pod install --repo-update)",
         "          if [ ! -f \"App.xcworkspace/contents.xcworkspacedata\" ]; then echo \"::error::App.xcworkspace not found\"; exit 1; fi",
+        "          if [ ! -f \"Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig\" ]; then echo \"::error::Pods-App.release.xcconfig not found\"; exit 1; fi",
+        "          if [ ! -f \"App/public/index.html\" ]; then echo \"::error::App/public/index.html missing\"; exit 1; fi",
         "      - name: Build Unsigned iOS App Bundle",
         "        run: |",
         "          set -euo pipefail",
         "          rm -rf build/DerivedData build/Payload build/*.ipa",
         "          mkdir -p build",
         "          cd ios/App",
-        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ../../build/DerivedData -jobs \"$(sysctl -n hw.ncpu)\" build IPHONEOS_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_BITCODE=NO ENABLE_USER_SCRIPT_SANDBOXING=NO CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO GCC_WARN_INHIBIT_ALL_WARNINGS=YES GCC_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_STRICT_CONCURRENCY=minimal DEVELOPMENT_TEAM=\"\" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=\"\" EXPANDED_CODE_SIGN_IDENTITY=\"\" PROVISIONING_PROFILE_SPECIFIER=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
+        "          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ../../build/DerivedData -jobs \"$(sysctl -n hw.ncpu)\" build IPHONEOS_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_BITCODE=NO ENABLE_USER_SCRIPT_SANDBOXING=NO CLANG_ENABLE_EXPLICIT_MODULES=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO GCC_WARN_INHIBIT_ALL_WARNINGS=YES GCC_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=NO SWIFT_STRICT_CONCURRENCY=minimal DEVELOPMENT_TEAM=\"\" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=\"\" EXPANDED_CODE_SIGN_IDENTITY=\"\" PROVISIONING_PROFILE_SPECIFIER=\"\" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO",
         "      - name: Package IPA Payload",
         "        run: |",
         "          set -euo pipefail",
@@ -1279,9 +1284,10 @@ export async function createPlatformDownloadArtifact(
         "          APP_BUNDLE=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name \"*.app\" -type d | head -n 1 || true)",
         "          if [ -z \"$APP_BUNDLE\" ]; then APP_BUNDLE=$(find build/DerivedData -name \"*.app\" -type d | head -n 1 || true); fi",
         "          if [ -z \"$APP_BUNDLE\" ] || [ ! -d \"$APP_BUNDLE\" ]; then echo \"::error::Built .app bundle not found\"; exit 1; fi",
+        "          if [ ! -f \"$APP_BUNDLE/Info.plist\" ] || [ ! -f \"$APP_BUNDLE/public/index.html\" ]; then echo \"::error::Compiled .app bundle is missing Info.plist or public/index.html\"; exit 1; fi",
         "          rm -rf build/Payload && mkdir -p build/Payload",
         "          cp -R \"$APP_BUNDLE\" build/Payload/",
-        "          cd build && zip -qry \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
+        "          cd build && zip -qryy \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload && unzip -tq \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\"",
         "",
       ].join("\n")
     );
@@ -1358,6 +1364,8 @@ export async function createPlatformDownloadArtifact(
       "  COMPILER_INDEX_STORE_ENABLE=NO \\",
       "  ENABLE_BITCODE=NO \\",
       "  ENABLE_USER_SCRIPT_SANDBOXING=NO \\",
+      "  CLANG_ENABLE_EXPLICIT_MODULES=NO \\",
+      "  SWIFT_ENABLE_EXPLICIT_MODULES=NO \\",
       "  CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES \\",
       "  CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO \\",
       "  GCC_WARN_INHIBIT_ALL_WARNINGS=YES \\",
@@ -1378,7 +1386,7 @@ export async function createPlatformDownloadArtifact(
       "if [ -z \"$APP_BUNDLE\" ] || [ ! -d \"$APP_BUNDLE\" ]; then echo \"[ERROR] .app bundle not found\"; exit 1; fi",
       "rm -rf build/Payload && mkdir -p build/Payload",
       "cp -R \"$APP_BUNDLE\" build/Payload/",
-      "cd build && zip -qry \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
+      "cd build && zip -qryy \"Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\" Payload",
       "echo \"IPA built successfully: build/Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa\"",
       "",
     ].join("\n")
@@ -2554,9 +2562,10 @@ export async function syncProjectAndTriggerCloudBuild(options: {
         });
       } catch {}
 
-      for (let attempt = 0; attempt < 3; attempt++) {
+      const dispatchDelaysMs = [1200, 1800, 2200, 2500];
+      for (let attempt = 0; attempt < dispatchDelaysMs.length; attempt++) {
         if (attempt > 0 || uploadedFilesCount > 0) {
-          await new Promise((r) => setTimeout(r, attempt === 0 ? 1200 : 1500));
+          await new Promise((r) => setTimeout(r, dispatchDelaysMs[attempt]));
         }
         const dispRes = await ghApiRequest<{ message?: string }>(
           token,
@@ -2672,15 +2681,15 @@ export async function getCloudBuildStatus(options: {
   const [runsRes, artifactsRes, releasesRes, repoRes, permsRes] = await Promise.all([
     ghApiRequest<{ workflow_runs?: any[] }>(
       token,
-      `/repos/${cleanSlug}/actions/runs?per_page=10`
+      `/repos/${cleanSlug}/actions/runs?per_page=12`
     ),
     ghApiRequest<{ artifacts?: any[] }>(
       token,
-      `/repos/${cleanSlug}/actions/artifacts?per_page=15`
+      `/repos/${cleanSlug}/actions/artifacts?per_page=30`
     ),
     ghApiRequest<any[]>(
       token,
-      `/repos/${cleanSlug}/releases?per_page=4`
+      `/repos/${cleanSlug}/releases?per_page=12`
     ).catch(() => null),
     ghApiRequest<{ private: boolean; html_url?: string; default_branch?: string }>(
       token,
@@ -2701,6 +2710,7 @@ export async function getCloudBuildStatus(options: {
   const rawReleases = Array.isArray(releasesRes?.data) ? releasesRes!.data : [];
   const releaseAssets: CloudReleaseAssetInfo[] = [];
   for (const rel of rawReleases) {
+    if (rel?.draft) continue;
     const tagName = String(rel?.tag_name || "");
     const assetsList = Array.isArray(rel?.assets) ? rel.assets : [];
     for (const asset of assetsList) {
@@ -2765,7 +2775,7 @@ export async function getCloudBuildStatus(options: {
   let activeJobFetches = 0;
   let buildAllJobFetches = 0;
   const runs: CloudBuildRunInfo[] = await Promise.all(
-    rawRuns.slice(0, 10).map(async (run) => {
+    rawRuns.slice(0, 12).map(async (run) => {
       let steps: CloudBuildStepInfo[] | undefined = undefined;
       let jobs: CloudBuildRunJobSummary[] | undefined = undefined;
       const wfHint = `${run.path || ""} ${run.name || run.display_title || ""}`.toLowerCase();
@@ -2773,8 +2783,8 @@ export async function getCloudBuildStatus(options: {
       const isRunActive =
         run.status === "in_progress" || run.status === "queued" || run.status === "waiting";
       const shouldFetchJobs =
-        (isRunActive && activeJobFetches < 3) ||
-        (isBuildAllRun && !isRunActive && buildAllJobFetches < 2);
+        (isRunActive && activeJobFetches < 4) ||
+        (isBuildAllRun && !isRunActive && buildAllJobFetches < 5);
       if (shouldFetchJobs) {
         if (isRunActive) activeJobFetches++;
         else buildAllJobFetches++;
@@ -2786,8 +2796,14 @@ export async function getCloudBuildStatus(options: {
         if (firstJobs.length > 0) {
           jobs = firstJobs.map((j) => {
             const jSteps = Array.isArray(j.steps) ? j.steps : [];
-            const failedStep = jSteps.find(
-              (s: any) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
+            const mappedSteps: CloudBuildStepInfo[] = jSteps.map((s: any) => ({
+              name: String(s.name || ""),
+              status: String(s.status || ""),
+              conclusion: s.conclusion ? String(s.conclusion) : null,
+              number: Number(s.number || 0),
+            }));
+            const failedStep = mappedSteps.find(
+              (s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
             );
             const jName = String(j.name || "Job");
             return {
@@ -2795,8 +2811,11 @@ export async function getCloudBuildStatus(options: {
               name: jName,
               status: String(j.status || ""),
               conclusion: j.conclusion ? String(j.conclusion) : null,
-              failedStepName: failedStep ? String(failedStep.name || "") : null,
+              failedStepName: failedStep ? failedStep.name : null,
               platformKind: classifyJobPlatformKind(jName),
+              startedAt: j.started_at ? String(j.started_at) : undefined,
+              completedAt: j.completed_at ? String(j.completed_at) : undefined,
+              steps: isRunActive ? mappedSteps : undefined,
             };
           });
           if (isRunActive) {
@@ -3764,20 +3783,80 @@ function diagnoseCloudBuildFailureAr(options: {
   }
 
   if (
-    lower.includes("app.xcworkspace not found") ||
-    lower.includes("built .app bundle not found") ||
-    lower.includes("xcodebuild") ||
+    lower.includes("cfbundleicons") ||
+    lower.includes("actool") ||
+    lower.includes("assetcatalog") ||
+    lower.includes("appiconset")
+  ) {
+    return {
+      diagnosisTitleAr: "تعارض في ملف الأيقونات أو أصول الآيفون (Asset Catalog / Info.plist)",
+      diagnosisAr:
+        "اكتشف Xcode تعارضاً أثناء تجميع أيقونات التطبيق البديلة في Assets.xcassets أو مفاتيح CFBundleIcons داخل Info.plist.",
+      solutionAr:
+        "تم إصلاح تعارض CFBundleIcons وتحديث إعدادات Xcode؛ اضغط «تحويل وبناء IPA» لمزامنة الملفات المحدّثة وإعادة البناء.",
+    };
+  }
+
+  if (
+    lower.includes("explicit_modules") ||
+    lower.includes("explicit module") ||
+    lower.includes("non-modular header") ||
+    lower.includes("clang_enable_explicit_modules") ||
+    lower.includes("could not build objective-c module")
+  ) {
+    return {
+      diagnosisTitleAr: "تعارض Xcode 16 مع وحدات مكتبات CocoaPods",
+      diagnosisAr:
+        "فشلت ترجمة إحدى مكتبات iOS (مثل GoogleSignIn أو BarcodeScanner) بسبب تفعيل Explicit Modules في إصدار Xcode 16 الجديد.",
+      solutionAr:
+        "تم تعطيل Explicit Modules في Podfile ومشروع Xcode؛ اضغط «مزامنة الكود إلى GitHub» ثم أعد تشغيل بناء IPA.",
+    };
+  }
+
+  if (
+    lower.includes("requires a development team") ||
+    lower.includes("no profiles for") ||
+    lower.includes("code signing") && lower.includes("iphone") ||
+    lower.includes("provisioning profile")
+  ) {
+    return {
+      diagnosisTitleAr: "توقف البناء بسبب إعدادات التوقيع المؤقت في Xcode",
+      diagnosisAr:
+        "طالب Xcode بحساب مطوّر أو ملف Provisioning Profile أثناء بناء الحزمة غير الموقّعة (Unsigned IPA).",
+      solutionAr:
+        "اضغط «تحويل وبناء IPA» لإعادة تطبيق أعلام البناء بدون توقيع (CODE_SIGNING_ALLOWED=NO).",
+    };
+  }
+
+  if (
+    lower.includes("pods-app.release.xcconfig") ||
     lower.includes("pod install") ||
     lower.includes("cocoapods") ||
     lower.includes("cdn: trunk") ||
+    lower.includes("unable to read input file")
+  ) {
+    return {
+      diagnosisTitleAr: "تعذر تثبيت مكتبات الآيفون عبر CocoaPods",
+      diagnosisAr:
+        "واجه خادم macOS مشكلة أثناء تنزيل مكتبات Podfile أو توليد ملفات Pods-App.release.xcconfig.",
+      solutionAr:
+        "غالباً يكون السبب انقطاعاً مؤقتاً في شبكة CocoaPods CDN؛ اضغط زر «إعادة» ليُعاد التثبيت بوضع repo-update.",
+    };
+  }
+
+  if (
+    lower.includes("app.xcworkspace not found") ||
+    lower.includes("built .app bundle not found") ||
+    lower.includes("compiled .app bundle is missing") ||
+    lower.includes("xcodebuild") ||
     lower.includes("iphoneos")
   ) {
     return {
       diagnosisTitleAr: "فشل بناء حزمة الآيفون (iOS IPA)",
       diagnosisAr:
-        "حدث خطأ على خادم macOS أثناء تحديث مستودع CocoaPods أو إنشاء ملف الأرشيف (.app) عبر Xcode.",
+        "حدث خطأ على خادم macOS أثناء ترجمة مشروع iOS أو تجميع ملف التطبيق (.app) عبر Xcode.",
       solutionAr:
-        "إذا كان السبب انقطاع شبكة CocoaPods CDN أو عدم العثور على App.xcworkspace، اضغط زر «إعادة» ليُعاد التثبيت بوضع repo-update.",
+        "راجع سطر الخطأ الأخير في السجل أدناه؛ وتأكد من مزامنة آخر التعديلات ثم اضغط زر «إعادة».",
     };
   }
 
@@ -4052,7 +4131,8 @@ export type CloudBuildCleanupScope =
   | "artifacts"
   | "runs"
   | "releases"
-  | "android_runs";
+  | "android_runs"
+  | "ios_runs";
 
 export interface CloudBuildCleanupResult {
   ok: boolean;
@@ -4121,7 +4201,13 @@ export async function cleanupCloudBuildHistory(options: {
   let deletedTags = 0;
   let deletedLocalFiles = 0;
 
-  if (scope === "all" || scope === "artifacts" || scope === "releases" || scope === "android_runs") {
+  if (
+    scope === "all" ||
+    scope === "artifacts" ||
+    scope === "releases" ||
+    scope === "android_runs" ||
+    scope === "ios_runs"
+  ) {
     deletedLocalFiles = cleanLocalBuildOutputs(cwd);
   }
 
@@ -4184,8 +4270,8 @@ export async function cleanupCloudBuildHistory(options: {
     });
   }
 
-  // 2) Cancel active & delete Workflow Runs (all or Android APK & OTA runs only)
-  if (scope === "all" || scope === "runs" || scope === "android_runs") {
+  // 2) Cancel active & delete Workflow Runs (all, Android only, or iOS only)
+  if (scope === "all" || scope === "runs" || scope === "android_runs" || scope === "ios_runs") {
     const runsToDelete: Array<{ id: number; status: string }> = [];
     for (let page = 1; page <= 5; page++) {
       const res = await ghApiRequest<{
@@ -4211,6 +4297,15 @@ export async function cleanupCloudBuildHistory(options: {
             !hint.includes("android") &&
             !hint.includes("apk") &&
             !hint.includes("android-build")
+          ) {
+            continue;
+          }
+        } else if (scope === "ios_runs") {
+          const hint = `${r.path || ""} ${r.name || ""} ${r.display_title || ""}`.toLowerCase();
+          if (
+            !hint.includes("ios") &&
+            !hint.includes("ipa") &&
+            !hint.includes("ios-build")
           ) {
             continue;
           }
@@ -4282,7 +4377,12 @@ export async function cleanupCloudBuildHistory(options: {
   }
 
   // 4) Delete conflicting release & build-trigger tags
-  if (scope === "all" || scope === "releases" || scope === "android_runs") {
+  if (
+    scope === "all" ||
+    scope === "releases" ||
+    scope === "android_runs" ||
+    scope === "ios_runs"
+  ) {
     const tagsToDelete: string[] = [];
     for (let page = 1; page <= 5; page++) {
       const res = await ghApiRequest<Array<{ name?: string }>>(
@@ -4299,6 +4399,8 @@ export async function cleanupCloudBuildHistory(options: {
         if (!name) continue;
         if (scope === "android_runs") {
           if (/^build-android-/i.test(name)) tagsToDelete.push(name);
+        } else if (scope === "ios_runs") {
+          if (/^build-ios-/i.test(name)) tagsToDelete.push(name);
         } else {
           if (
             /^v\d+\.\d+\.\d+/i.test(name) ||

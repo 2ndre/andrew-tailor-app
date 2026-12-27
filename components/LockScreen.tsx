@@ -35,11 +35,9 @@ import {
   hapticImpactLight,
 } from "../services/hapticsService";
 import {
-  isBiometricSupported,
-  authenticateBiometric,
-  authenticateWithFace,
-  authenticateWithFingerprint,
+  authenticateBiometricDetailed,
   getBiometricInfo,
+  openBiometricSettings,
   BiometricInfo,
 } from "../services/biometricService";
 import * as googleDrive from "../services/googleDriveService";
@@ -111,6 +109,8 @@ const LockScreen: React.FC<LockScreenProps> = ({
   const [bioStatus, setBioStatus] = useState<BioStatus>("idle");
   const [bioAvailable, setBioAvailable] = useState(false);
   const [bioInfo, setBioInfo] = useState<BiometricInfo | null>(null);
+  const [bioErrorMessage, setBioErrorMessage] = useState<string | null>(null);
+  const [bioNotEnrolled, setBioNotEnrolled] = useState(false);
   const [activeBioMode, setActiveBioMode] = useState<
     "face" | "fingerprint" | "auto"
   >("auto");
@@ -228,42 +228,46 @@ const LockScreen: React.FC<LockScreenProps> = ({
 
       isBioBusyRef.current = true;
       setActiveBioMode(targetMode);
+      setBioErrorMessage(null);
       setBioStatus("scanning");
       try {
-        let verified = false;
         const targetApp = appName || "أندرو";
+        const resolvedMode: "face" | "fingerprint" | "both" =
+          targetMode === "auto" ? "both" : targetMode;
+        const reason =
+          resolvedMode === "face"
+            ? "يرجى النظر إلى الشاشة للتحقق من بصمة الوجه لفتح النظام"
+            : resolvedMode === "fingerprint"
+            ? "يرجى لمس مستشعر البصمة لفتح النظام"
+            : "تأكيد بصمة الوجه أو الإصبع لفتح النظام";
 
-        if (targetMode === "face") {
-          verified = await authenticateWithFace(
-            targetApp,
-            "التحقق من بصمة الوجه لفتح النظام",
-          );
-        } else if (targetMode === "fingerprint") {
-          verified = await authenticateWithFingerprint(
-            targetApp,
-            "التحقق من بصمة الإصبع لفتح النظام",
-          );
-        } else {
-          verified = await authenticateBiometric(
-            targetApp,
-            "تأكيد بصمة الوجه أو الإصبع لفتح النظام",
-          );
-        }
+        const res = await authenticateBiometricDetailed(
+          resolvedMode,
+          targetApp,
+          reason,
+        );
 
         if (!mountedRef.current) return;
 
-        if (verified) {
+        if (res.success) {
+          setBioNotEnrolled(false);
+          setBioErrorMessage(null);
           setBioStatus("success");
           playSuccess();
           hapticNotificationSuccess();
           finishUnlock("BIOMETRIC", 220);
         } else {
+          setBioNotEnrolled(!!res.notEnrolled);
+          setBioErrorMessage(res.message || null);
           setBioStatus("failed");
-          hapticNotificationError();
+          if (!res.cancelled) {
+            hapticNotificationError();
+          }
         }
       } catch (e) {
         console.warn("Biometric authentication error:", e);
         if (mountedRef.current) {
+          setBioErrorMessage("حدث خطأ أثناء تشغيل المصادقة الحيوية.");
           setBioStatus("failed");
           hapticNotificationError();
         }
@@ -274,20 +278,20 @@ const LockScreen: React.FC<LockScreenProps> = ({
     [appName, finishUnlock],
   );
 
-  // Check Biometric Availability & Auto-Trigger on Mount (only if not locked out)
+  // Check Biometric Availability & Auto-Trigger on Mount (honoring settings.biometricMode)
   useEffect(() => {
     let active = true;
     const checkAndTriggerBiometric = async () => {
       if (!settings.enableBiometric || mode !== "pin") return;
       try {
         setBioStatus("checking");
-        const supported = await isBiometricSupported();
+        const info = await getBiometricInfo();
         if (!active || !mountedRef.current) return;
 
-        if (supported) {
-          const info = await getBiometricInfo();
-          if (!active || !mountedRef.current) return;
-          setBioInfo(info);
+        setBioInfo(info);
+        setBioNotEnrolled(!!info.notEnrolled);
+
+        if (info.isAvailable) {
           bioAvailableRef.current = true;
           setBioAvailable(true);
 
@@ -295,9 +299,19 @@ const LockScreen: React.FC<LockScreenProps> = ({
           setPinLockState(freshLock);
           if (!autoAuthTriggeredRef.current && !freshLock.isLockedOut) {
             autoAuthTriggeredRef.current = true;
+            const preferredMode: "face" | "fingerprint" | "auto" =
+              settings.biometricMode === "face"
+                ? info.hasFace
+                  ? "face"
+                  : "auto"
+                : settings.biometricMode === "fingerprint"
+                ? info.hasFingerprint
+                  ? "fingerprint"
+                  : "auto"
+                : "auto";
             setTimeout(() => {
               if (active && mountedRef.current && !isUnlockingRef.current) {
-                performBiometricAuth("auto", true);
+                performBiometricAuth(preferredMode, true);
               }
             }, 250);
           } else {
@@ -306,6 +320,9 @@ const LockScreen: React.FC<LockScreenProps> = ({
         } else {
           bioAvailableRef.current = false;
           setBioAvailable(false);
+          if (info.notEnrolled) {
+            setBioErrorMessage(info.sublabel || "لم يتم تسجيل بصمة وجه أو إصبع في إعدادات الجهاز.");
+          }
           setBioStatus("idle");
         }
       } catch (e) {
@@ -319,7 +336,7 @@ const LockScreen: React.FC<LockScreenProps> = ({
     return () => {
       active = false;
     };
-  }, [settings.enableBiometric, mode, performBiometricAuth]);
+  }, [settings.enableBiometric, settings.biometricMode, mode, performBiometricAuth]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -723,9 +740,34 @@ const LockScreen: React.FC<LockScreenProps> = ({
   const renderBiometricSection = () => {
     if (!settings.enableBiometric) return null;
 
-    const hasFace = bioInfo?.hasFace ?? true;
-    const hasFingerprint = bioInfo?.hasFingerprint ?? true;
+    const preferredMode = settings.biometricMode || "both";
+    const hwFace = bioInfo?.hasFace ?? true;
+    const hwFingerprint = bioInfo?.hasFingerprint ?? true;
+
+    const hasFace =
+      preferredMode === "face"
+        ? true
+        : preferredMode === "fingerprint"
+        ? false
+        : hwFace;
+    const hasFingerprint =
+      preferredMode === "fingerprint"
+        ? true
+        : preferredMode === "face"
+        ? !hwFace && hwFingerprint
+        : hwFingerprint;
+
     const showBoth = hasFace && hasFingerprint;
+    const singleMode: "face" | "fingerprint" | "auto" =
+      preferredMode === "face"
+        ? "face"
+        : preferredMode === "fingerprint"
+        ? "fingerprint"
+        : hasFace && !hasFingerprint
+        ? "face"
+        : !hasFace && hasFingerprint
+        ? "fingerprint"
+        : "auto";
     const isBioDisabled = pinLockState.isLockedOut || bioStatus === "scanning";
 
     return (
@@ -749,7 +791,7 @@ const LockScreen: React.FC<LockScreenProps> = ({
             </div>
             <span className="text-xs font-black text-amber-500 mt-3 animate-pulse">
               {activeBioMode === "face"
-                ? "جاري فحص بصمة الوجه (Face ID)..."
+                ? "جاري فحص بصمة الوجه (Face ID / Face Unlock)..."
                 : activeBioMode === "fingerprint"
                 ? "جاري فحص بصمة الإصبع (Fingerprint)..."
                 : "جاري التحقق من المصادقة الحيوية..."}
@@ -800,11 +842,37 @@ const LockScreen: React.FC<LockScreenProps> = ({
                 </button>
               )}
             </div>
-            <span className="text-[11px] font-bold text-red-500/80">
+            <span className="text-[11px] font-bold text-red-500/85 text-center max-w-[260px]">
               {pinLockState.isLockedOut
                 ? "تم إيقاف التحقق مؤقتاً حتى انتهاء المهلة"
-                : "تعذر التحقق الحيوي — أعد المحاولة أو أدخل الرمز"}
+                : bioErrorMessage || "تعذر التحقق الحيوي — أعد المحاولة أو أدخل الرمز"}
             </span>
+            {bioNotEnrolled && Capacitor.isNativePlatform() && (
+              <button
+                type="button"
+                onClick={() => openBiometricSettings()}
+                className="px-3 py-1 rounded-lg bg-amber-500 text-white hover:bg-amber-600 text-[11px] font-bold transition"
+              >
+                فتح إعدادات الأمان في الجهاز
+              </button>
+            )}
+          </div>
+        )}
+
+        {(bioStatus === "idle" || bioStatus === "checking") && !bioAvailable && bioNotEnrolled && (
+          <div className="flex flex-col items-center gap-2 p-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 max-w-[280px]">
+            <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 text-center">
+              {bioErrorMessage || "لم يتم تسجيل بصمة وجه أو إصبع في إعدادات الجهاز بعد"}
+            </span>
+            {Capacitor.isNativePlatform() && (
+              <button
+                type="button"
+                onClick={() => openBiometricSettings()}
+                className="px-3 py-1 rounded-lg bg-amber-500 text-white hover:bg-amber-600 text-[11px] font-bold transition"
+              >
+                فتح إعدادات البصمة
+              </button>
+            )}
           </div>
         )}
 
@@ -866,21 +934,31 @@ const LockScreen: React.FC<LockScreenProps> = ({
                 disabled={isBioDisabled}
                 onClick={() => {
                   hapticImpactMedium();
-                  performBiometricAuth("auto", true);
+                  performBiometricAuth(singleMode, true);
                 }}
                 className="flex flex-col items-center group transition-all hover:scale-105 active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:scale-100"
               >
                 <div className="relative">
                   <div className="absolute inset-0 bg-amber-500/20 rounded-2xl blur-md group-hover:opacity-100 opacity-60 transition" />
                   <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center border-2 border-amber-500/50 text-amber-500 hover:border-amber-500 hover:bg-amber-500/10 transition shadow-md relative z-10">
-                    <div className="flex items-center gap-1.5">
-                      <ScanFace size={24} />
-                      <Fingerprint size={24} />
-                    </div>
+                    {singleMode === "face" ? (
+                      <ScanFace size={32} />
+                    ) : singleMode === "fingerprint" ? (
+                      <Fingerprint size={32} />
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <ScanFace size={24} />
+                        <Fingerprint size={24} />
+                      </div>
+                    )}
                   </div>
                 </div>
                 <span className="text-xs font-black text-slate-700 dark:text-slate-200 mt-2 group-hover:text-amber-500 transition-colors">
-                  {bioInfo?.label || "دخول سريع ببصمة الوجه أو الإصبع"}
+                  {singleMode === "face"
+                    ? "دخول سريع ببصمة الوجه"
+                    : singleMode === "fingerprint"
+                    ? "دخول سريع ببصمة الإصبع"
+                    : bioInfo?.label || "دخول سريع ببصمة الوجه أو الإصبع"}
                 </span>
               </button>
             )}

@@ -704,6 +704,7 @@ async function startServer() {
     "runs",
     "releases",
     "android_runs",
+    "ios_runs",
   ]);
 
   app.post("/api/cloud-build/cleanup", async (req, res) => {

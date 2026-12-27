@@ -213,6 +213,9 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     subImageId: string;
   } | null>(null);
   const [whatsAppTargets, setWhatsAppTargets] = useState<GalleryItem[]>([]);
+  const [whatsAppOnlySlideId, setWhatsAppOnlySlideId] = useState<string | null>(
+    null
+  );
 
   // Track broken images per card safely
   const [failedCardIds, setFailedCardIds] = useState<Record<string, boolean>>(
@@ -268,6 +271,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       setBackdropManagerOpen(false);
       setViewerIndex(null);
       setWhatsAppTargets([]);
+      setWhatsAppOnlySlideId(null);
       setDeleteTarget(null);
       setDeleteSubTarget(null);
       closePendingBatchUpload();
@@ -294,6 +298,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
     }
     if (whatsAppTargets.length > 0) {
       setWhatsAppTargets([]);
+      setWhatsAppOnlySlideId(null);
       return;
     }
     if (pendingBatchUpload) {
@@ -1762,6 +1767,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                   type="button"
                   onClick={() => {
                     playClick();
+                    setWhatsAppOnlySlideId(null);
                     setWhatsAppTargets(selectedItemsList);
                   }}
                   className="h-9 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-black flex items-center gap-1.5 whitespace-nowrap tabular-nums"
@@ -2056,6 +2062,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                             type="button"
                             onClick={() => {
                               playClick();
+                              setWhatsAppOnlySlideId(null);
                               setWhatsAppTargets([item]);
                             }}
                             title={
@@ -2292,8 +2299,9 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
         onSetPrimarySubImage={(item, subImageId) =>
           void handleSetPrimarySubImage(item, subImageId)
         }
-        onWhatsApp={(item) => {
+        onWhatsApp={(item, onlySlideId) => {
           playClick();
+          setWhatsAppOnlySlideId(onlySlideId || null);
           setWhatsAppTargets([item]);
         }}
         onToggleFavorite={handleToggleFavorite}
@@ -2303,9 +2311,13 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
       <GalleryWhatsAppModal
         target={whatsAppTargets.length === 1 ? whatsAppTargets[0] : null}
         targets={whatsAppTargets}
+        initialOnlySlideId={whatsAppOnlySlideId}
         settings={settings}
         databaseRecipients={databaseRecipients}
-        onClose={() => setWhatsAppTargets([])}
+        onClose={() => {
+          setWhatsAppTargets([]);
+          setWhatsAppOnlySlideId(null);
+        }}
         onAttachCustomer={(itemIds, name, phone) => {
           const idSet = new Set(itemIds);
           const nowIso = new Date().toISOString();

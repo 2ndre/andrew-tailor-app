@@ -66,13 +66,17 @@ jobs:
           $tag = "v$ver"
           $exes = @(Get-ChildItem -Path dist_exe -Filter "*.exe" | Select-Object -ExpandProperty FullName)
           if ($exes.Count -gt 0) {
-            gh release view $tag 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              gh release upload $tag @exes --clobber
-            } else {
-              gh release create $tag @exes --title "Andrew Tailor $tag" --notes "ملفات تثبيت ويندوز EXE" --latest
-              if ($LASTEXITCODE -ne 0) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              gh release view $tag 2>$null
+              if ($LASTEXITCODE -eq 0) {
                 gh release upload $tag @exes --clobber
+                if ($LASTEXITCODE -eq 0) { exit 0 }
+              } else {
+                gh release create $tag @exes --title "Andrew Tailor $tag" --notes "ملفات تثبيت ويندوز EXE" --latest
+                if ($LASTEXITCODE -eq 0) { exit 0 }
+                gh release upload $tag @exes --clobber
+                if ($LASTEXITCODE -eq 0) { exit 0 }
               }
+              Start-Sleep -Seconds 3
             }
           }

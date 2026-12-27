@@ -113,7 +113,7 @@ import {
   hapticSelectionChanged,
 } from "../services/hapticsService";
 import { exportSalesToCSV } from "../services/exportService";
-import { openExternalUrl } from "../services/platformService";
+import { openWhatsAppChat } from "../services/whatsappService";
 
 const INVENTORY_VIEW_ORDER: Array<"pos" | "list" | "sales"> = [
   "pos",
@@ -2325,22 +2325,10 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       .filter(Boolean)
       .join("\n");
 
-    let phone = String(sale.customerPhone || "").replace(/\D/g, "");
-    if (phone.length === 11 && phone.startsWith("01")) phone = "2" + phone;
-    else if (phone.length === 10 && phone.startsWith("1")) phone = "20" + phone;
-
-    const isMobileDevice =
-      typeof navigator !== "undefined" &&
-      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-        navigator.userAgent,
-      );
-    const baseUrl = isMobileDevice
-      ? "https://api.whatsapp.com/send"
-      : "https://web.whatsapp.com/send";
-    const url = phone
-      ? `${baseUrl}?phone=${phone}&text=${encodeURIComponent(msg)}`
-      : `${baseUrl}?text=${encodeURIComponent(msg)}`;
-    void openExternalUrl(url);
+    void openWhatsAppChat({
+      phone: sale.customerPhone || undefined,
+      text: msg,
+    });
   };
 
   const showTempStocktakingNotice = (msg: string) => {

@@ -11,9 +11,12 @@ import {
   powerSaveBlocker,
   powerMonitor,
   systemPreferences,
+  clipboard,
+  nativeImage,
   net as electronNet,
 } from "electron";
 import path from "path";
+import os from "os";
 import { fileURLToPath, pathToFileURL } from "url";
 import fs from "fs";
 import http from "http";
@@ -39,7 +42,13 @@ let pendingBtTimeoutTimer = null;
 let btForcePickerNext = false;
 let btChooserVisible = false;
 
-const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["https:", "http:", "mailto:", "tel:"]);
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set([
+  "https:",
+  "http:",
+  "mailto:",
+  "tel:",
+  "whatsapp:",
+]);
 const ALLOWED_PERMISSIONS = new Set([
   "notifications",
   "media",
@@ -62,6 +71,7 @@ const ALLOWED_PERMISSIONS = new Set([
   "fileSystem",
   "publickey-credentials-get",
   "publickey-credentials-create",
+  "security-key",
   "background-sync",
   "periodic-background-sync",
 ]);
@@ -168,10 +178,36 @@ const loadCustomBrandMeta = () => {
       return {
         appName: String(parsed?.appName || "").trim(),
         splashBgColor: String(parsed?.splashBgColor || "").trim(),
+        logoBgColor: String(parsed?.logoBgColor || "").trim(),
+        logoMaskColor: String(parsed?.logoMaskColor || "").trim(),
+        customIconFile: String(parsed?.customIconFile || "").trim(),
       };
     }
   } catch {}
-  return { appName: "", splashBgColor: "" };
+  return {
+    appName: "",
+    splashBgColor: "",
+    logoBgColor: "",
+    logoMaskColor: "",
+    customIconFile: "",
+  };
+};
+
+const cleanupOldCustomIcons = (keepFileName = "") => {
+  try {
+    const userData = app.getPath("userData");
+    const entries = fs.readdirSync(userData);
+    for (const name of entries) {
+      if (
+        name !== keepFileName &&
+        /^custom-app-icon(-\d+)?\.ico$/i.test(name)
+      ) {
+        try {
+          fs.unlinkSync(path.join(userData, name));
+        } catch {}
+      }
+    }
+  } catch {}
 };
 
 const createPngIcoBuffer = (pngBuffer) => {
@@ -193,8 +229,54 @@ const createPngIcoBuffer = (pngBuffer) => {
   return Buffer.concat([header, entry, pngBuffer]);
 };
 
+const createMultiSizeIcoBuffer = (sourceImg) => {
+  const sizes = [16, 32, 48, 64, 128, 256];
+  const images = [];
+  for (const size of sizes) {
+    try {
+      const buf = sourceImg
+        .resize({ width: size, height: size, quality: "best" })
+        .toPNG();
+      if (buf && buf.length > 0) {
+        images.push({ size, buf });
+      }
+    } catch {}
+  }
+  if (images.length === 0) {
+    return createPngIcoBuffer(sourceImg.toPNG());
+  }
+
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(images.length, 4);
+
+  const entries = [];
+  let offset = 6 + images.length * 16;
+  for (const { size, buf } of images) {
+    const entry = Buffer.alloc(16);
+    entry.writeUInt8(size >= 256 ? 0 : size, 0);
+    entry.writeUInt8(size >= 256 ? 0 : size, 1);
+    entry.writeUInt8(0, 2);
+    entry.writeUInt8(0, 3);
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
+    entry.writeUInt32LE(buf.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    entries.push(entry);
+    offset += buf.length;
+  }
+
+  return Buffer.concat([header, ...entries, ...images.map((i) => i.buf)]);
+};
+
 const resolveIconPath = () => {
   try {
+    const meta = loadCustomBrandMeta();
+    if (meta.customIconFile) {
+      const safePath = resolveSafeChildPath(app.getPath("userData"), meta.customIconFile);
+      if (fs.existsSync(safePath)) return safePath;
+    }
     const customIco = getCustomIcoPath();
     if (fs.existsSync(customIco)) return customIco;
     const customPng = getCustomLogoPath();
@@ -259,14 +341,53 @@ const escapeXml = (str = "") =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
 
+const normalizeWhatsAppPhoneDesktop = (rawPhone) => {
+  if (!rawPhone) return "";
+  let clean = String(rawPhone)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[^\d+]/g, "");
+  if (clean.startsWith("+")) clean = clean.slice(1);
+  if (clean.startsWith("00")) clean = clean.slice(2);
+  if (clean.length === 11 && clean.startsWith("01")) {
+    clean = "2" + clean;
+  } else if (
+    clean.length === 10 &&
+    (clean.startsWith("10") ||
+      clean.startsWith("11") ||
+      clean.startsWith("12") ||
+      clean.startsWith("15"))
+  ) {
+    clean = "20" + clean;
+  }
+  return clean;
+};
+
+const isWhatsAppDesktopInstalled = () => {
+  try {
+    const appName = app.getApplicationNameForProtocol("whatsapp://");
+    return Boolean(appName && String(appName).trim().length > 0);
+  } catch {
+    return false;
+  }
+};
+
+const encodeWhatsAppQueryDesktop = (phone, text) => {
+  const parts = [];
+  if (phone) parts.push(`phone=${encodeURIComponent(phone)}`);
+  if (text) parts.push(`text=${encodeURIComponent(text)}`);
+  return parts.join("&");
+};
+
 const buildWhatsappDirectUrl = (phone, customerName) => {
-  if (!phone || !String(phone).trim()) return "";
-  let clean = String(phone).replace(/\D/g, "");
-  if (clean.length === 11 && clean.startsWith("01")) clean = "2" + clean;
-  else if (clean.length === 10) clean = "20" + clean;
+  const clean = normalizeWhatsAppPhoneDesktop(phone);
   if (!clean) return "";
   const msg = `مرحباً ${customerName || ""}،\nنعتذر عن التأخير. تم تأجيل موعد تسليم طلبك يومين لظروف العمل. شكراً لتفهمكم. 🙏`;
-  return `https://api.whatsapp.com/send?phone=${clean}&text=${encodeURIComponent(msg)}`;
+  const query = encodeWhatsAppQueryDesktop(clean, msg);
+  if (isWhatsAppDesktopInstalled()) {
+    return `whatsapp://send?${query}`;
+  }
+  return `https://web.whatsapp.com/send?${query}`;
 };
 
 const toFileUrlSafe = (p) => {
@@ -719,6 +840,12 @@ const rebuildTrayMenu = () => {
 
 const createWindow = () => {
   const iconPath = resolveIconPath();
+  if (process.platform === "darwin" && app.dock?.setIcon) {
+    try {
+      const dockImg = nativeImage.createFromPath(iconPath);
+      if (!dockImg.isEmpty()) app.dock.setIcon(dockImg);
+    } catch {}
+  }
   const brandMeta = loadCustomBrandMeta();
   const initialTitle = brandMeta.appName || "أندرو";
   const preloadPath = path.join(__dirname, "preload.cjs");
@@ -1201,6 +1328,173 @@ ipcMain.handle("open-external", async (_event, { url }) => {
   }
   await shell.openExternal(url);
   return true;
+});
+
+// Dedicated environment-aware WhatsApp handler for Electron Desktop
+ipcMain.handle("open-whatsapp", async (_event, payload = {}) => {
+  const cleanPhone = normalizeWhatsAppPhoneDesktop(payload.phone || "");
+  const text = payload.text != null ? String(payload.text) : "";
+  const query = encodeWhatsAppQueryDesktop(cleanPhone, text);
+
+  if (isWhatsAppDesktopInstalled()) {
+    const nativeUrl = query ? `whatsapp://send?${query}` : "whatsapp://send";
+    try {
+      await shell.openExternal(nativeUrl);
+      return { opened: true, method: "whatsapp_desktop_protocol", url: nativeUrl };
+    } catch {
+      // Fallback to WhatsApp Web below
+    }
+  }
+
+  const webUrl = query
+    ? `https://web.whatsapp.com/send?${query}`
+    : "https://web.whatsapp.com";
+  await shell.openExternal(webUrl);
+  return { opened: true, method: "whatsapp_web_browser", url: webUrl };
+});
+
+// Gallery Single / Grouped / Multi-Select WhatsApp preparation on Desktop
+const copyFilesToWindowsClipboard = (filePaths) =>
+  new Promise((resolve) => {
+    if (process.platform !== "win32" || !Array.isArray(filePaths) || filePaths.length === 0) {
+      resolve(false);
+      return;
+    }
+    const escapedPaths = filePaths
+      .map((p) => `'${String(p).replace(/'/g, "''")}'`)
+      .join(",");
+    const psScript = `Set-Clipboard -LiteralPath @(${escapedPaths})`;
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-STA", "-Command", psScript],
+      { timeout: 6000, windowsHide: true },
+      (err) => {
+        resolve(!err);
+      }
+    );
+  });
+
+ipcMain.handle("prepare-gallery-whatsapp-desktop", async (_event, payload = {}) => {
+  try {
+    const rawImages = Array.isArray(payload.images) ? payload.images : [];
+    if (rawImages.length === 0) {
+      return { success: false, error: "لا توجد صور صالحة للإرسال." };
+    }
+
+    const batchRoot = path.join(os.tmpdir(), "andrew-whatsapp-batch");
+    fs.mkdirSync(batchRoot, { recursive: true });
+    // Clean up old temp batches older than 6 hours
+    try {
+      const cutoff = Date.now() - 6 * 3600 * 1000;
+      for (const entry of fs.readdirSync(batchRoot)) {
+        const entryPath = path.join(batchRoot, entry);
+        try {
+          const st = fs.statSync(entryPath);
+          if (st.mtimeMs < cutoff) {
+            fs.rmSync(entryPath, { recursive: true, force: true });
+          }
+        } catch {}
+      }
+    } catch {}
+
+    const batchStamp = Date.now();
+    const batchDir = path.join(batchRoot, String(batchStamp));
+    fs.mkdirSync(batchDir, { recursive: true });
+
+    const savedPaths = [];
+    let firstBuffer = null;
+
+    for (let i = 0; i < rawImages.length; i++) {
+      const item = rawImages[i];
+      const dataUrl = typeof item === "string" ? item : String(item?.dataUrl || "");
+      if (!dataUrl || !dataUrl.startsWith("data:image/")) continue;
+      const commaIdx = dataUrl.indexOf(",");
+      if (commaIdx === -1) continue;
+      const header = dataUrl.slice(0, commaIdx).toLowerCase();
+      const base64 = dataUrl.slice(commaIdx + 1);
+      const ext = header.includes("jpeg") || header.includes("jpg") ? ".jpg" : ".png";
+      const safeTitle = String(item?.title || `model_${i + 1}`)
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+        .trim()
+        .slice(0, 40) || `model_${i + 1}`;
+      const fileName = `${String(i + 1).padStart(2, "0")}_${safeTitle}${ext}`;
+      const filePath = resolveSafeChildPath(batchDir, fileName);
+      const buf = Buffer.from(base64, "base64");
+      if (!buf || buf.length === 0) continue;
+      fs.writeFileSync(filePath, buf);
+      savedPaths.push(filePath);
+      if (!firstBuffer) firstBuffer = buf;
+    }
+
+    if (savedPaths.length === 0) {
+      return { success: false, error: "تعذر تجهيز ملفات الصور." };
+    }
+
+    let clipboardMode = "none";
+    if (savedPaths.length === 1 && firstBuffer) {
+      try {
+        const img = nativeImage.createFromBuffer(firstBuffer);
+        if (!img.isEmpty()) {
+          clipboard.writeImage(img);
+          clipboardMode = "image";
+        }
+      } catch {}
+      if (clipboardMode === "none" && process.platform === "win32") {
+        const ok = await copyFilesToWindowsClipboard(savedPaths);
+        if (ok) clipboardMode = "files";
+      }
+    } else if (process.platform === "win32") {
+      const ok = await copyFilesToWindowsClipboard(savedPaths);
+      if (ok) clipboardMode = "files";
+    }
+
+    if (clipboardMode === "none") {
+      try {
+        await shell.openPath(batchDir);
+        clipboardMode = "folder_opened";
+      } catch {}
+    }
+
+    let method = "desktop_prepared_only";
+    if (payload.openWhatsApp !== false) {
+      const cleanPhone = normalizeWhatsAppPhoneDesktop(payload.phone || "");
+      const text = payload.text != null ? String(payload.text) : "";
+      const query = encodeWhatsAppQueryDesktop(cleanPhone, text);
+
+      if (isWhatsAppDesktopInstalled()) {
+        const nativeUrl = query ? `whatsapp://send?${query}` : "whatsapp://send";
+        try {
+          await shell.openExternal(nativeUrl);
+          method = "whatsapp_desktop_protocol";
+        } catch {
+          const webUrl = query
+            ? `https://web.whatsapp.com/send?${query}`
+            : "https://web.whatsapp.com";
+          await shell.openExternal(webUrl);
+          method = "whatsapp_web_browser";
+        }
+      } else {
+        const webUrl = query
+          ? `https://web.whatsapp.com/send?${query}`
+          : "https://web.whatsapp.com";
+        await shell.openExternal(webUrl);
+        method = "whatsapp_web_browser";
+      }
+    }
+
+    return {
+      success: true,
+      count: savedPaths.length,
+      clipboardMode,
+      folderPath: batchDir,
+      method,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err?.message || "تعذر تجهيز الصور لإرسالها عبر واتساب سطح المكتب.",
+    };
+  }
 });
 
 // 1. Print Handler
@@ -2478,6 +2772,30 @@ ipcMain.handle("google-auth", async (_event, config = {}) => {
   });
 });
 
+const collectShortcutLnkFiles = (rootDir, maxDepth = 3) => {
+  const results = [];
+  if (!rootDir || !fs.existsSync(rootDir)) return results;
+  const walk = (currentDir, depth) => {
+    if (depth > maxDepth) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath, depth + 1);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".lnk")) {
+        results.push({ fullPath, name: entry.name, dir: currentDir });
+      }
+    }
+  };
+  walk(rootDir, 0);
+  return results;
+};
+
 const refreshExistingDesktopShortcuts = (appName, iconPath) => {
   if (process.platform !== "win32") return 0;
   let updatedCount = 0;
@@ -2491,29 +2809,38 @@ const refreshExistingDesktopShortcuts = (appName, iconPath) => {
       )
     );
 
+    let desktopDir = "";
     const scanDirs = [];
     try {
-      scanDirs.push(app.getPath("desktop"));
+      desktopDir = app.getPath("desktop");
+      if (desktopDir) scanDirs.push({ dir: desktopDir, depth: 0 });
     } catch {}
     try {
       const appData = app.getPath("appData");
       if (appData) {
-        scanDirs.push(path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs"));
+        scanDirs.push({
+          dir: path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs"),
+          depth: 3,
+        });
+        scanDirs.push({
+          dir: path.join(
+            appData,
+            "Microsoft",
+            "Internet Explorer",
+            "Quick Launch",
+            "User Pinned",
+            "TaskBar"
+          ),
+          depth: 1,
+        });
       }
     } catch {}
 
     const seenPaths = new Set();
-    for (const dir of scanDirs) {
-      if (!dir || !fs.existsSync(dir)) continue;
-      let entries = [];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".lnk")) continue;
-        const shortcutPath = path.join(dir, entry.name);
+    for (const { dir, depth } of scanDirs) {
+      const files = collectShortcutLnkFiles(dir, depth);
+      for (const fileInfo of files) {
+        const shortcutPath = fileInfo.fullPath;
         if (seenPaths.has(shortcutPath.toLowerCase())) continue;
         seenPaths.add(shortcutPath.toLowerCase());
 
@@ -2528,11 +2855,11 @@ const refreshExistingDesktopShortcuts = (appName, iconPath) => {
           if (linkTarget && linkTarget === expectedExe) {
             shouldUpdate = true;
             if (info?.description) existingDesc = info.description;
-          } else if (knownNames.has(entry.name.toLowerCase()) && dir === app.getPath("desktop")) {
+          } else if (knownNames.has(fileInfo.name.toLowerCase()) && fileInfo.dir === desktopDir) {
             shouldUpdate = true;
           }
         } catch {
-          if (knownNames.has(entry.name.toLowerCase())) {
+          if (knownNames.has(fileInfo.name.toLowerCase()) && fileInfo.dir === desktopDir) {
             shouldUpdate = true;
           }
         }
@@ -2558,20 +2885,49 @@ const refreshExistingDesktopShortcuts = (appName, iconPath) => {
   return updatedCount;
 };
 
-const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = {}) => {
-  const { nativeImage } = await import("electron");
+const flushWindowsShellIconCache = () => {
+  if (process.platform !== "win32") return;
+  try {
+    execFile("ie4uinit.exe", ["-show"], { windowsHide: true }, () => {});
+  } catch {}
+};
+
+const applyCustomElectronLogo = async ({
+  iconBase64,
+  appName,
+  splashBgColor,
+  logoBgColor,
+  logoMaskColor,
+} = {}) => {
   const cleanName = String(appName || "").trim() || "أندرو";
   const prevMeta = loadCustomBrandMeta();
   const resolvedSplashBg = /^#[0-9a-fA-F]{6}$/.test(String(splashBgColor || "").trim())
     ? String(splashBgColor).trim()
     : prevMeta.splashBgColor || "#0f172a";
-  try {
-    fs.writeFileSync(
-      getCustomMetaPath(),
-      JSON.stringify({ appName: cleanName, splashBgColor: resolvedSplashBg }, null, 2),
-      "utf-8"
-    );
-  } catch {}
+  const resolvedLogoBg =
+    logoBgColor !== undefined ? String(logoBgColor || "").trim() : prevMeta.logoBgColor || "transparent";
+  const resolvedLogoMask =
+    logoMaskColor !== undefined ? String(logoMaskColor || "").trim() : prevMeta.logoMaskColor || "gold";
+
+  const persistMeta = (customIconFile) => {
+    try {
+      fs.writeFileSync(
+        getCustomMetaPath(),
+        JSON.stringify(
+          {
+            appName: cleanName,
+            splashBgColor: resolvedSplashBg,
+            logoBgColor: resolvedLogoBg,
+            logoMaskColor: resolvedLogoMask,
+            customIconFile,
+          },
+          null,
+          2
+        ),
+        "utf-8"
+      );
+    } catch {}
+  };
 
   if (mainWindow && !mainWindow.isDestroyed() && /^#[0-9a-fA-F]{6}$/.test(resolvedSplashBg)) {
     try {
@@ -2582,8 +2938,9 @@ const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = 
   if (!iconBase64 || typeof iconBase64 !== "string") {
     try {
       if (fs.existsSync(getCustomLogoPath())) fs.unlinkSync(getCustomLogoPath());
-      if (fs.existsSync(getCustomIcoPath())) fs.unlinkSync(getCustomIcoPath());
+      cleanupOldCustomIcons("");
     } catch {}
+    persistMeta("");
     const defaultIconPath = resolveIconPath();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setIcon(defaultIconPath);
@@ -2593,22 +2950,43 @@ const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = 
       tray.setIcon(defaultIconPath);
       tray.setToolTip(cleanName);
     }
+    if (process.platform === "darwin" && app.dock?.setIcon) {
+      try {
+        const dockImg = nativeImage.createFromPath(defaultIconPath);
+        if (!dockImg.isEmpty()) app.dock.setIcon(dockImg);
+      } catch {}
+    }
     setupWindowsJumpList();
     const updatedShortcuts = refreshExistingDesktopShortcuts(cleanName, defaultIconPath);
-    return { success: true, updatedShortcuts };
+    if (updatedShortcuts > 0) flushWindowsShellIconCache();
+    return {
+      success: true,
+      updatedShortcuts,
+      splashBgColor: resolvedSplashBg,
+      logoBgColor: resolvedLogoBg,
+      logoMaskColor: resolvedLogoMask,
+      customIconActive: false,
+    };
   }
 
-  if (!iconBase64.startsWith("data:image/")) return { success: false, updatedShortcuts: 0 };
+  if (!iconBase64.startsWith("data:image/")) {
+    return { success: false, updatedShortcuts: 0 };
+  }
   const img = nativeImage.createFromDataURL(iconBase64);
   if (img.isEmpty()) return { success: false, updatedShortcuts: 0 };
 
   const resized = img.resize({ width: 256, height: 256, quality: "best" });
   const pngBuf = resized.toPNG();
+  const versionedIcoName = `custom-app-icon-${Date.now()}.ico`;
+  const versionedIcoPath = path.join(app.getPath("userData"), versionedIcoName);
   try {
     fs.writeFileSync(getCustomLogoPath(), pngBuf);
-    fs.writeFileSync(getCustomIcoPath(), createPngIcoBuffer(pngBuf));
+    fs.writeFileSync(versionedIcoPath, createMultiSizeIcoBuffer(img));
+    cleanupOldCustomIcons(versionedIcoName);
+    persistMeta(versionedIcoName);
   } catch (writeErr) {
     console.warn("Failed to persist custom Electron logo/ico:", writeErr);
+    persistMeta(prevMeta.customIconFile || "");
   }
 
   const persistentIcon = resolveIconPath();
@@ -2620,12 +2998,26 @@ const applyCustomElectronLogo = async ({ iconBase64, appName, splashBgColor } = 
     tray.setIcon(resized);
     tray.setToolTip(cleanName);
   }
+  if (process.platform === "darwin" && app.dock?.setIcon) {
+    try {
+      app.dock.setIcon(resized);
+    } catch {}
+  }
   setupWindowsJumpList();
   const updatedShortcuts = refreshExistingDesktopShortcuts(cleanName, persistentIcon);
-  return { success: true, updatedShortcuts };
+  flushWindowsShellIconCache();
+  return {
+    success: true,
+    updatedShortcuts,
+    iconPath: persistentIcon,
+    splashBgColor: resolvedSplashBg,
+    logoBgColor: resolvedLogoBg,
+    logoMaskColor: resolvedLogoMask,
+    customIconActive: true,
+  };
 };
 
-// 3b. Dynamic App Icon & Tray Icon Handler (Windows / Desktop)
+// 3b. Dynamic App Icon & Tray Icon Handler (Windows / macOS Desktop)
 ipcMain.handle("set-app-icon", async (_event, payload = {}) => {
   try {
     return await applyCustomElectronLogo(payload || {});
@@ -2635,15 +3027,47 @@ ipcMain.handle("set-app-icon", async (_event, payload = {}) => {
   }
 });
 
+ipcMain.handle("get-branding-status", async () => {
+  try {
+    const meta = loadCustomBrandMeta();
+    const iconPath = resolveIconPath();
+    const customIconActive =
+      Boolean(meta.customIconFile && fs.existsSync(path.join(app.getPath("userData"), meta.customIconFile))) ||
+      fs.existsSync(getCustomLogoPath());
+    return {
+      supported: true,
+      platform: process.platform,
+      brandingAllowed: true,
+      customIconActive,
+      iconPath,
+      appName: meta.appName || "أندرو",
+      splashBgColor: meta.splashBgColor || "#0f172a",
+      logoBgColor: meta.logoBgColor || "transparent",
+      logoMaskColor: meta.logoMaskColor || "gold",
+      shortcutRefreshSupported: process.platform === "win32",
+      dockIconSupported: process.platform === "darwin",
+      traySupported: true,
+    };
+  } catch (err) {
+    return {
+      supported: true,
+      platform: process.platform,
+      brandingAllowed: true,
+      customIconActive: false,
+      error: err?.message || "Failed reading branding status",
+    };
+  }
+});
+
 // 3c. Create or Update Windows Desktop Shortcut (.lnk) with Custom Icon
-ipcMain.handle("create-desktop-shortcut", async (_event, { appName, iconBase64, shortcutAction, splashBgColor } = {}) => {
+ipcMain.handle("create-desktop-shortcut", async (_event, { appName, iconBase64, shortcutAction, splashBgColor, logoBgColor, logoMaskColor } = {}) => {
   try {
     const safeAction =
       shortcutAction && typeof shortcutAction === "string"
         ? shortcutAction.trim().replace(/[^a-zA-Z0-9_-]/g, "")
         : "";
-    if (!safeAction && (iconBase64 !== undefined || splashBgColor)) {
-      await applyCustomElectronLogo({ iconBase64, appName, splashBgColor });
+    if (!safeAction && (iconBase64 !== undefined || splashBgColor || logoBgColor || logoMaskColor)) {
+      await applyCustomElectronLogo({ iconBase64, appName, splashBgColor, logoBgColor, logoMaskColor });
     }
     const cleanName = (String(appName || "").trim() || "أندرو").replace(/[<>:"/\\|?*]/g, "_");
     if (process.platform !== "win32") {
@@ -3112,6 +3536,10 @@ ipcMain.handle("get-desktop-hardware-permissions", async () => {
       process.platform === "darwin" && typeof systemPreferences?.getMediaAccessStatus === "function"
         ? systemPreferences.getMediaAccessStatus("camera")
         : "granted";
+    const brandMeta = loadCustomBrandMeta();
+    const customIconActive =
+      Boolean(brandMeta.customIconFile && fs.existsSync(path.join(app.getPath("userData"), brandMeta.customIconFile))) ||
+      fs.existsSync(getCustomLogoPath());
     return {
       supported: true,
       platform: process.platform,
@@ -3136,6 +3564,13 @@ ipcMain.handle("get-desktop-hardware-permissions", async () => {
       launchOnStartup: behavior.launchOnStartup,
       minimizeToTrayOnClose: behavior.minimizeToTrayOnClose,
       scheduledNotificationsCount: scheduledNotifications.size,
+      brandingAllowed: true,
+      customIconActive,
+      splashBgColor: brandMeta.splashBgColor || "#0f172a",
+      logoBgColor: brandMeta.logoBgColor || "transparent",
+      logoMaskColor: brandMeta.logoMaskColor || "gold",
+      shortcutRefreshSupported: process.platform === "win32",
+      dockIconSupported: process.platform === "darwin",
     };
   } catch (err) {
     return {
@@ -3225,6 +3660,21 @@ ipcMain.handle("request-desktop-hardware-permission", async (_event, { type } = 
         return { granted: Boolean(granted), supported: true };
       }
       return { granted: ALLOWED_PERMISSIONS.has("media"), supported: true };
+    }
+    if (type === "windows_desktop_icon" || type === "branding_icon") {
+      const meta = loadCustomBrandMeta();
+      const updatedShortcuts = refreshExistingDesktopShortcuts(
+        meta.appName || "أندرو",
+        resolveIconPath()
+      );
+      flushWindowsShellIconCache();
+      return {
+        granted: true,
+        supported: true,
+        updatedShortcuts,
+        shortcutRefreshSupported: process.platform === "win32",
+        dockIconSupported: process.platform === "darwin",
+      };
     }
     if (type === "clipboard" || type === "media_photos" || type === "storage") {
       return {

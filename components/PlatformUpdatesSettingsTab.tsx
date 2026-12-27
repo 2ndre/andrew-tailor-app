@@ -330,7 +330,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const pollingInFlightRef = useRef<boolean>(false);
   const verifySeqRef = useRef<number>(0);
   const tokenDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const runProgressHighWaterRef = useRef<Record<number, number>>({});
+  const runProgressHighWaterRef = useRef<Record<string, number>>({});
   const nativeUpgradeInFlightRef = useRef<boolean>(false);
 
   const autoSyncedVersionRef = useRef<string>("");
@@ -550,9 +550,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           (res.runs || []).filter((r) => isRunActiveState(r)).map((r) => r.id)
         );
         for (const key of Object.keys(runProgressHighWaterRef.current)) {
-          const num = Number(key);
-          if (!activeIds.has(num)) {
-            delete runProgressHighWaterRef.current[num];
+          const runNum = Number(key.split(":")[0]);
+          if (!activeIds.has(runNum)) {
+            delete runProgressHighWaterRef.current[key];
           }
         }
       } catch (err: any) {
@@ -745,36 +745,43 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     return runs;
   }, [cloudStatus, runFilter]);
 
-  // Monotonic cloud run progress so the bar NEVER drops backward to 8%
-  const computeCloudRunProgress = (run: CloudBuildRunInfo) => {
-    const steps = (run.steps || []).filter((s) => Boolean(s?.name));
+  // Monotonic cloud run progress (per-platform aware so build-all cards show accurate iOS/Android/Windows progress)
+  const computeCloudRunProgress = (
+    run: CloudBuildRunInfo,
+    platform?: "android" | "windows" | "ios"
+  ) => {
+    const job = platform ? getRunPlatformJob(run, platform) : undefined;
+    const effectiveStatus = job?.status || run.status;
+    const effectiveConclusion = job ? job.conclusion : run.conclusion;
+    const rawSteps = job?.steps && job.steps.length > 0 ? job.steps : run.steps || [];
+    const steps = rawSteps.filter((s) => Boolean(s?.name));
     const totalSteps = steps.length;
     const completedSteps = steps.filter((s) => s.status === "completed").length;
     const inProgressStep = steps.find((s) => s.status === "in_progress");
-    const createdMs = Date.parse(run.createdAt || run.updatedAt || "");
+    const startedIso = job?.startedAt || run.createdAt || run.updatedAt || "";
+    const createdMs = Date.parse(startedIso);
     const elapsedSec = !Number.isNaN(createdMs)
       ? Math.max(0, Math.floor((nowMs - createdMs) / 1000))
       : 0;
 
     let rawPercent: number;
-    if (run.status === "completed") {
+    if (effectiveStatus === "completed") {
       rawPercent = 100;
     } else if (totalSteps > 0) {
       const ratio = (completedSteps + (inProgressStep ? 0.5 : 0.15)) / totalSteps;
       rawPercent = Math.min(96, Math.max(12, Math.round(ratio * 100)));
-    } else if (run.status === "queued" || run.status === "waiting") {
-      // Smoothly creep 8% -> 18% while queued so UI feels alive
+    } else if (effectiveStatus === "queued" || effectiveStatus === "waiting") {
       rawPercent = Math.min(18, 8 + Math.floor(elapsedSec / 6));
     } else {
-      // Runner is in_progress before GitHub expands individual steps (18% -> 34%)
       rawPercent = Math.min(34, 18 + Math.floor(elapsedSec / 8));
     }
 
-    const prevBest = runProgressHighWaterRef.current[run.id] || 0;
+    const hwKey = `${run.id}:${platform || "all"}`;
+    const prevBest = runProgressHighWaterRef.current[hwKey] || 0;
     const percent =
-      run.status === "completed" ? 100 : Math.max(prevBest, rawPercent);
-    if (run.status !== "completed") {
-      runProgressHighWaterRef.current[run.id] = percent;
+      effectiveStatus === "completed" ? 100 : Math.max(prevBest, rawPercent);
+    if (effectiveStatus !== "completed") {
+      runProgressHighWaterRef.current[hwKey] = percent;
     }
 
     const stepIndexLabel =
@@ -783,17 +790,19 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         : "";
     const stepLabel = inProgressStep?.name
       ? `الخطوة${stepIndexLabel}: ${inProgressStep.name}`
-      : run.status === "queued" || run.status === "waiting"
-        ? "في طابور خادم البناء (بانتظار بدء المعالج)..."
-        : run.status === "completed"
-          ? run.conclusion === "success"
+      : effectiveStatus === "queued" || effectiveStatus === "waiting"
+        ? platform === "ios"
+          ? "في طابور خادم macOS (بانتظار بدء المعالج)..."
+          : "في طابور خادم البناء (بانتظار بدء المعالج)..."
+        : effectiveStatus === "completed"
+          ? effectiveConclusion === "success"
             ? "اكتمل البناء بنجاح"
-            : run.conclusion === "cancelled"
+            : effectiveConclusion === "cancelled"
               ? "تم إيقاف البناء"
               : "تعذر إكمال البناء"
           : "جاري تهيئة بيئة البناء وتثبيت الحزم...";
 
-    const elapsedLabel = formatElapsedShort(run.createdAt || run.updatedAt, nowMs, digitStyle);
+    const elapsedLabel = formatElapsedShort(startedIso, nowMs, digitStyle);
     return { percent, completedSteps, totalSteps, stepLabel, elapsedLabel };
   };
 
@@ -1100,13 +1109,17 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         ? "تنظيف حزم البناء الاحتياطية"
         : scope === "android_runs"
           ? "تنظيف عمليات Build Android APK & OTA"
-          : "تنظيف الكل والبدء من جديد";
+          : scope === "ios_runs"
+            ? "تنظيف عمليات بناء الآيفون (iOS IPA)"
+            : "تنظيف الكل والبدء من جديد";
     const message =
       scope === "artifacts"
         ? "سيتم حذف جميع حزم البناء الاحتياطية (Artifacts ZIP) من GitHub ومن التطبيق لتحرير المساحة وإزالة الملفات القديمة المتداخلة."
         : scope === "android_runs"
           ? "سيتم إيقاف وحذف جميع عمليات Build Android APK & OTA Package والوسوم المرتبطة بها (build-android-*) من GitHub ومن التطبيق."
-          : "سيتم حذف جميع عمليات البناء (بما فيها Build Android APK & OTA Package)، وجميع الملفات الجاهزة والإصدارات القديمة المتداخلة، وحزم البناء الاحتياطية (Artifacts ZIP) من GitHub ومن التطبيق للبدء من جديد بترقيم نظيف. لن تتأثر بيانات العملاء أو الطلبات أو كود المشروع أو مفتاح التوقيع.";
+          : scope === "ios_runs"
+            ? "سيتم إيقاف وحذف جميع عمليات بناء الآيفون (Build iOS App Archive) والوسوم المرتبطة بها (build-ios-*) من GitHub ومن التطبيق."
+            : "سيتم حذف جميع عمليات البناء (بما فيها Build Android APK & OTA Package و iOS IPA)، وجميع الملفات الجاهزة والإصدارات القديمة المتداخلة، وحزم البناء الاحتياطية (Artifacts ZIP) من GitHub ومن التطبيق للبدء من جديد بترقيم نظيف. لن تتأثر بيانات العملاء أو الطلبات أو كود المشروع أو مفتاح التوقيع.";
 
     showDialog({
       title,
@@ -1141,26 +1154,33 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
             updatePreference({ lastUpdateCheckAt: undefined });
           } else if (scope === "artifacts") {
             setCloudStatus((prev) => (prev ? { ...prev, artifacts: [] } : prev));
-          } else if (scope === "android_runs") {
-            const androidRunIds = new Set(
+          } else if (scope === "android_runs" || scope === "ios_runs") {
+            const filterPlatform = scope === "ios_runs" ? "ios" : "android";
+            const matchedRunIds = new Set(
               (cloudStatus?.runs || [])
-                .filter((r) => matchRunPlatform(r, "android"))
+                .filter((r) => {
+                  const wf = `${r.workflowPath || ""} ${r.name || ""}`.toLowerCase();
+                  if (wf.includes("build-all")) return false;
+                  return filterPlatform === "ios"
+                    ? wf.includes("ios") || wf.includes("ipa")
+                    : wf.includes("android") || wf.includes("apk");
+                })
                 .map((r) => r.id)
             );
             setCloudStatus((prev) =>
               prev
                 ? {
                     ...prev,
-                    runs: prev.runs.filter((r) => !androidRunIds.has(r.id)),
+                    runs: prev.runs.filter((r) => !matchedRunIds.has(r.id)),
                   }
                 : prev
             );
-            if (openDiagRunId && androidRunIds.has(openDiagRunId)) {
+            if (openDiagRunId && matchedRunIds.has(openDiagRunId)) {
               setOpenDiagRunId(null);
             }
             setDiagResultMap((prev) => {
               const next = { ...prev };
-              for (const id of androidRunIds) delete next[id];
+              for (const id of matchedRunIds) delete next[id];
               return next;
             });
           }
@@ -1528,6 +1548,27 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     }
     if (platform === "ios" && envInfo?.hasXcode) {
       await handleRunBuild("ios_sync");
+      return;
+    }
+    if (activeRunByPlatform[platform]) {
+      const platName =
+        platform === "ios"
+          ? "الآيفون (iOS IPA)"
+          : platform === "android"
+            ? "الأندرويد (APK)"
+            : "الكمبيوتر (Windows EXE)";
+      showDialog({
+        title: `يوجد بناء قيد التنفيذ لـ ${platName}`,
+        message:
+          "هناك عملية بناء سحابية تعمل حالياً لهذه المنصة. هل تريد تشغيل بناء إضافي جديد أم الاستمرار في متابعة البناء الحالي؟",
+        variant: "info",
+        confirmText: "تشغيل بناء جديد",
+        cancelText: "متابعة الحالي",
+        onConfirm: async () => {
+          hideDialog();
+          await handleCloudBuildTarget(platform);
+        },
+      });
       return;
     }
     await handleCloudBuildTarget(platform);
@@ -2762,7 +2803,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                   )}
 
                   {activeRun && (() => {
-                    const p = computeCloudRunProgress(activeRun);
+                    const p = computeCloudRunProgress(activeRun, card.id);
                     return (
                       <div className={`mt-2 space-y-1.5 p-2.5 rounded-lg ${card.progressBoxClass}`}>
                         <div className={`flex items-center justify-between gap-2 text-[11px] font-bold tabular-nums ${card.progressTextClass}`}>
@@ -3089,7 +3130,10 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     سجل مهام البناء السحابي:
                   </div>
                   <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold">
-                    {cloudStatus.runs.some((r) => matchRunPlatform(r, "android")) && (
+                    {cloudStatus.runs.some((r) => {
+                      const wf = `${r.workflowPath || ""} ${r.name || ""}`.toLowerCase();
+                      return !wf.includes("build-all") && (wf.includes("android") || wf.includes("apk"));
+                    }) && (
                       <button
                         type="button"
                         disabled={Boolean(cleaningScope)}
@@ -3103,6 +3147,25 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                           <Trash2 size={11} />
                         )}
                         <span>تنظيف Android</span>
+                      </button>
+                    )}
+                    {cloudStatus.runs.some((r) => {
+                      const wf = `${r.workflowPath || ""} ${r.name || ""}`.toLowerCase();
+                      return !wf.includes("build-all") && (wf.includes("ios") || wf.includes("ipa"));
+                    }) && (
+                      <button
+                        type="button"
+                        disabled={Boolean(cleaningScope)}
+                        onClick={() => handleCleanupCloudBuilds("ios_runs")}
+                        title="حذف عمليات بناء الآيفون (iOS IPA) والوسوم المرتبطة بها"
+                        className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/30 hover:bg-red-100 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800/60 flex items-center gap-1 disabled:opacity-50 ml-1"
+                      >
+                        {cleaningScope === "ios_runs" ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={11} />
+                        )}
+                        <span>تنظيف iOS</span>
                       </button>
                     )}
                     {(

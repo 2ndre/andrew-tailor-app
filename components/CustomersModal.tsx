@@ -59,7 +59,7 @@ import {
   hapticNotificationSuccess,
   hapticNotificationError,
 } from "../services/hapticsService";
-import { openExternalUrl } from "../services/platformService";
+import { openWhatsAppChat } from "../services/whatsappService";
 import {
   normalizeScannedBarcode,
   getHardwareScannerStatus,
@@ -964,9 +964,7 @@ const CustomersModal: React.FC<CustomersModalProps> = ({
 
   const openWhatsApp = (phone: string) => {
     if (!phone) return;
-    let p = phone.replace(/\D/g, "");
-    if (p.startsWith("0")) p = "2" + p;
-    void openExternalUrl(`https://api.whatsapp.com/send?phone=${p}`);
+    void openWhatsAppChat({ phone });
   };
 
   if (!isOpen) return null;

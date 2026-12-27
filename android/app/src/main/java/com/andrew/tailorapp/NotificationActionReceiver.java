@@ -104,10 +104,24 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 ? "تم تأجيل موعد طلب «" + customerName + "» وإعادة جدولة التذكير."
                 : "تم تأجيل موعد التسليم يومين بنجاح.";
             if (phone != null && !phone.trim().isEmpty()) {
-                String cleanPhone = phone.replaceAll("\\D", "");
+                String cleanPhone = phone
+                    .replace('\u0660', '0').replace('\u0661', '1').replace('\u0662', '2')
+                    .replace('\u0663', '3').replace('\u0664', '4').replace('\u0665', '5')
+                    .replace('\u0666', '6').replace('\u0667', '7').replace('\u0668', '8')
+                    .replace('\u0669', '9')
+                    .replaceAll("\\D", "");
+                if (cleanPhone.startsWith("00")) {
+                    cleanPhone = cleanPhone.substring(2);
+                }
                 if (cleanPhone.length() == 11 && cleanPhone.startsWith("01")) {
                     cleanPhone = "2" + cleanPhone;
-                } else if (cleanPhone.length() == 10) {
+                } else if (
+                    cleanPhone.length() == 10 &&
+                    (cleanPhone.startsWith("10") ||
+                     cleanPhone.startsWith("11") ||
+                     cleanPhone.startsWith("12") ||
+                     cleanPhone.startsWith("15"))
+                ) {
                     cleanPhone = "20" + cleanPhone;
                 }
                 if (!cleanPhone.isEmpty()) {
@@ -115,7 +129,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                         String msg = "مرحباً " + (customerName != null ? customerName : "") +
                             "، نعتذر عن التأخير، تم تأجيل موعد تسليم طلبك يومين لظروف العمل. شكراً لتفهمك.";
                         String encoded = URLEncoder.encode(msg, StandardCharsets.UTF_8.name()).replace("+", "%20");
-                        whatsappUrl = "https://wa.me/" + cleanPhone + "?text=" + encoded;
+                        whatsappUrl = "whatsapp://send?phone=" + cleanPhone + "&text=" + encoded;
                     } catch (Exception ignored) {}
                 }
             }

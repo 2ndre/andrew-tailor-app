@@ -61,6 +61,7 @@ import {
   getIpcRenderer,
   openExternalUrl,
 } from "../services/platformService";
+import { openWhatsAppChat } from "../services/whatsappService";
 import { convertLogoToBlackDataUrl } from "../services/printService";
 import { playClick, playSuccess } from "../services/audioService";
 import {
@@ -1326,11 +1327,10 @@ const EmployeesModal: React.FC<EmployeesModalProps> = ({
                                   numStyle
                                 );
                                 if (waPhone) {
-                                  void openExternalUrl(
-                                    `https://wa.me/${waPhone}?text=${encodeURIComponent(
-                                      msg
-                                    )}`
-                                  );
+                                  void openWhatsAppChat({
+                                    phone: waPhone,
+                                    text: msg,
+                                  });
                                 }
                               }}
                               title="إرسال بيان الراتب واتساب"

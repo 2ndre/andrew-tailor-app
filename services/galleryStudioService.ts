@@ -21,8 +21,13 @@ import {
   getNativeBackgroundNotificationsPlugin,
   getNativeIosBridgePlugin,
   isElectron,
-  openExternalUrl,
 } from "./platformService";
+import {
+  getWhatsAppEnvironment,
+  normalizeWhatsAppPhone,
+  openWhatsAppChat,
+} from "./whatsappService";
+export { normalizeWhatsAppPhone };
 import {
   AiCutoutProgressInfo,
   AiMaskResult,
@@ -2888,25 +2893,7 @@ export const composeStudioImage = async (
 // 5. WHATSAPP, CONTACTS, CALL LOG, EXPORT & NATIVE SHARE HELPERS
 // =====================================================================
 
-export const normalizeWhatsAppPhone = (rawPhone: string): string => {
-  if (!rawPhone) return "";
-  let digits = rawPhone.replace(/[^\d+]/g, "");
-  if (digits.startsWith("+")) digits = digits.slice(1);
-  if (!digits) return "";
-  if (digits.startsWith("00")) digits = digits.slice(2);
-  if (digits.length === 11 && digits.startsWith("01")) {
-    digits = "2" + digits;
-  } else if (
-    digits.length === 10 &&
-    (digits.startsWith("10") ||
-      digits.startsWith("11") ||
-      digits.startsWith("12") ||
-      digits.startsWith("15"))
-  ) {
-    digits = "20" + digits;
-  }
-  return digits;
-};
+// Phone normalization is centralized in ./whatsappService.ts (re-exported above)
 
 export const getAppCustomerRecipients = (
   orders: Order[],
@@ -3321,68 +3308,212 @@ export const shareGalleryImageNativeOrWeb = async (
   return true;
 };
 
+const toDataUrlForDesktop = async (src: string): Promise<string> => {
+  if (!src) return "";
+  if (src.startsWith("data:image/")) return src;
+  try {
+    const img = await loadImageElement(src);
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth || img.width || 1080;
+    c.height = img.naturalHeight || img.height || 1350;
+    const cx = c.getContext("2d");
+    if (cx) {
+      cx.drawImage(img, 0, 0);
+      return c.toDataURL("image/png");
+    }
+  } catch {}
+  return src;
+};
+
+const formatAndroidWaMethodLabel = (method?: string): string => {
+  if (method === "com.whatsapp.w4b") return "واتساب أعمال";
+  if (method === "com.whatsapp") return "واتساب";
+  return "نافذة المشاركة";
+};
+
+export interface GalleryWhatsAppSendResult {
+  success: boolean;
+  infoMessage: string;
+  sentCount?: number;
+  cancelled?: boolean;
+  method?: string;
+}
+
 export const sendGalleryImageToWhatsApp = async (
   item: GalleryItem,
   recipientPhone: string,
   recipientName: string,
-  caption: string
-): Promise<{ success: boolean; infoMessage: string }> => {
+  caption: string,
+  options?: { allowWithoutPhone?: boolean }
+): Promise<GalleryWhatsAppSendResult> => {
   const imageSrc = resolveGalleryItemImage(item);
   if (!imageSrc) {
     return { success: false, infoMessage: "الصورة غير متوفرة حالياً للإرسال." };
   }
 
   const normalizedPhone = normalizeWhatsAppPhone(recipientPhone);
-  if (!normalizedPhone) {
+  if (!normalizedPhone && !options?.allowWithoutPhone) {
     return { success: false, infoMessage: "يرجى إدخال رقم هاتف صحيح." };
   }
 
-  recordRecentWhatsAppRecipient(recipientName, recipientPhone);
-
-  const nativeBg = getNativeBackgroundNotificationsPlugin();
-  if (
-    Capacitor.isNativePlatform() &&
-    Capacitor.getPlatform() === "android" &&
-    nativeBg?.shareImageToWhatsApp
-  ) {
-    const res = await nativeBg.shareImageToWhatsApp({
-      imageBase64: imageSrc,
-      phone: normalizedPhone,
-      caption,
-    });
-    if (res?.success) {
-      return { success: true, infoMessage: "تم فتح واتساب وإرفاق الصورة للعميل بنجاح." };
-    }
+  if (normalizedPhone) {
+    recordRecentWhatsAppRecipient(recipientName, recipientPhone);
   }
 
-  const iosBridge = getNativeIosBridgePlugin();
-  if (
-    Capacitor.isNativePlatform() &&
-    Capacitor.getPlatform() === "ios" &&
-    iosBridge?.shareImageToWhatsApp
-  ) {
-    try {
-      const res = await iosBridge.shareImageToWhatsApp({
+  const env = getWhatsAppEnvironment();
+
+  // 1. Android Native — direct Intent to WhatsApp / WhatsApp Business with ClipData permissions
+  if (env === "android_native") {
+    const nativeBg = getNativeBackgroundNotificationsPlugin();
+    if (nativeBg?.shareImageToWhatsApp) {
+      const res = await nativeBg.shareImageToWhatsApp({
         imageBase64: imageSrc,
         phone: normalizedPhone,
         caption,
       });
       if (res?.success) {
-        return { success: true, infoMessage: "تمت مشاركة الصورة عبر قائمة الآيفون بنجاح." };
+        const waLabel = formatAndroidWaMethodLabel(res.method);
+        return {
+          success: true,
+          sentCount: 1,
+          method: res.method || "android_native",
+          infoMessage:
+            res.method === "chooser"
+              ? "تم فتح نافذة المشاركة لإرسال الصورة عبر واتساب."
+              : `تم فتح ${waLabel} وإرفاق الصورة ${normalizedPhone ? "للعميل " : ""}بنجاح.`,
+        };
       }
-    } catch {}
-  }
-
-  if (Capacitor.isNativePlatform()) {
+    }
     const ok = await shareGalleryImageNativeOrWeb(item);
     return {
       success: ok,
+      sentCount: ok ? 1 : 0,
+      method: "android_share_fallback",
       infoMessage: ok
         ? "تم تجهيز الصورة للمشاركة عبر واتساب."
         : "تعذر فتح نافذة المشاركة.",
     };
   }
 
+  // 2. iOS Native — UIActivityViewController with pasteboard caption backup
+  if (env === "ios_native") {
+    const iosBridge = getNativeIosBridgePlugin();
+    if (iosBridge?.shareImageToWhatsApp) {
+      try {
+        const res = await iosBridge.shareImageToWhatsApp({
+          imageBase64: imageSrc,
+          phone: normalizedPhone,
+          caption,
+        });
+        if (res?.cancelled) {
+          return {
+            success: false,
+            cancelled: true,
+            sentCount: 0,
+            method: "ios_activity_sheet",
+            infoMessage: "تم إلغاء المشاركة.",
+          };
+        }
+        if (res?.success) {
+          return {
+            success: true,
+            sentCount: 1,
+            method: res.method || "ios_activity_sheet",
+            infoMessage: res.captionCopied
+              ? "تمت مشاركة الصورة عبر قائمة الآيفون (تم نسخ الوصف أيضاً للصقه عند الحاجة)."
+              : "تمت مشاركة الصورة عبر قائمة الآيفون بنجاح.",
+          };
+        }
+      } catch {}
+    }
+    const ok = await shareGalleryImageNativeOrWeb(item);
+    return {
+      success: ok,
+      sentCount: ok ? 1 : 0,
+      method: "ios_share_fallback",
+      infoMessage: ok
+        ? "تم تجهيز الصورة للمشاركة عبر واتساب."
+        : "تعذر فتح نافذة المشاركة.",
+    };
+  }
+
+  // 3. Electron Desktop — native clipboard image + WhatsApp Desktop protocol or Web fallback
+  if (env === "electron_desktop") {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      try {
+        const dataUrl = await toDataUrlForDesktop(imageSrc);
+        const res = (await ipc.invoke("prepare-gallery-whatsapp-desktop", {
+          images: [{ dataUrl, title: item.title || "model" }],
+          phone: normalizedPhone,
+          text: caption,
+          openWhatsApp: true,
+        })) as {
+          success?: boolean;
+          count?: number;
+          clipboardMode?: string;
+          method?: string;
+        } | null;
+        if (res?.success) {
+          const targetLabel =
+            res.method === "whatsapp_desktop_protocol"
+              ? "واتساب سطح المكتب"
+              : "واتساب ويب";
+          return {
+            success: true,
+            sentCount: res.count || 1,
+            method: res.method || "electron_desktop",
+            infoMessage:
+              res.clipboardMode === "image" || res.clipboardMode === "files"
+                ? `تم نسخ الصورة وفتح ${targetLabel} — اضغط لصق (Ctrl+V) لإرسالها فوراً.`
+                : `تم تجهيز الصورة وفتح مجلدها مع ${targetLabel} — اسحب الصورة وأرسلها.`,
+          };
+        }
+      } catch {}
+    }
+  }
+
+  // 4. Mobile Web / PWA — Web Share API sends file directly to WhatsApp app when supported
+  if (env === "mobile_web") {
+    try {
+      const dataUrl = await toDataUrlForDesktop(imageSrc);
+      const isJpeg = dataUrl.startsWith("data:image/jpeg");
+      const file = new File(
+        [dataUrlToBlob(dataUrl)],
+        `model.${isJpeg ? "jpg" : "png"}`,
+        { type: isJpeg ? "image/jpeg" : "image/png" }
+      );
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [file] })
+      ) {
+        await navigator.share({
+          title: item.title || "معرض الأعمال",
+          text: caption,
+          files: [file],
+        });
+        return {
+          success: true,
+          sentCount: 1,
+          method: "mobile_web_share",
+          infoMessage: "تم فتح المشاركة لإرسال الصورة عبر واتساب.",
+        };
+      }
+    } catch (err: any) {
+      if (String(err?.name || "") === "AbortError") {
+        return {
+          success: false,
+          cancelled: true,
+          sentCount: 0,
+          method: "mobile_web_share",
+          infoMessage: "تم إلغاء المشاركة.",
+        };
+      }
+    }
+  }
+
+  // 5. Desktop Web (or fallback): copy PNG to clipboard or download, then open environment WhatsApp
   let copiedImage = false;
   try {
     if (
@@ -3415,19 +3546,12 @@ export const sendGalleryImageToWhatsApp = async (
     await downloadGalleryImage(item);
   }
 
-  const isMobileDevice =
-    !isElectron() &&
-    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-      navigator.userAgent
-    );
-  const baseUrl = isMobileDevice
-    ? "https://api.whatsapp.com/send"
-    : "https://web.whatsapp.com/send";
-  const url = `${baseUrl}?phone=${normalizedPhone}&text=${encodeURIComponent(caption)}`;
-  await openExternalUrl(url);
+  await openWhatsAppChat({ phone: normalizedPhone, text: caption });
 
   return {
     success: true,
+    sentCount: 1,
+    method: env === "mobile_web" ? "mobile_api_fallback" : "desktop_web_clipboard",
     infoMessage: copiedImage
       ? "تم نسخ الصورة للحافظة وفتح محادثة واتساب — اضغط لصق (Ctrl+V) لإرسال الصورة فوراً."
       : "تم تنزيل الصورة وفتح محادثة واتساب — أرفق الصورة المحفوظة وأرسلها للعميل.",
@@ -3544,8 +3668,9 @@ export const sendGalleryImagesToWhatsApp = async (
   slides: Array<{ id: string; title: string; imageSrc: string }>,
   recipientPhone: string,
   recipientName: string,
-  caption: string
-): Promise<{ success: boolean; infoMessage: string; sentCount: number }> => {
+  caption: string,
+  options?: { allowWithoutPhone?: boolean }
+): Promise<GalleryWhatsAppSendResult & { sentCount: number }> => {
   const valid = slides.filter((s) => isValidGalleryImageSrc(s.imageSrc));
   if (valid.length === 0) {
     return {
@@ -3566,13 +3691,14 @@ export const sendGalleryImagesToWhatsApp = async (
       },
       recipientPhone,
       recipientName,
-      caption
+      caption,
+      options
     );
-    return { ...res, sentCount: res.success ? 1 : 0 };
+    return { ...res, sentCount: res.sentCount ?? (res.success ? 1 : 0) };
   }
 
   const normalizedPhone = normalizeWhatsAppPhone(recipientPhone);
-  if (!normalizedPhone) {
+  if (!normalizedPhone && !options?.allowWithoutPhone) {
     return {
       success: false,
       infoMessage: "يرجى إدخال رقم هاتف صحيح.",
@@ -3580,52 +3706,36 @@ export const sendGalleryImagesToWhatsApp = async (
     };
   }
 
-  recordRecentWhatsAppRecipient(recipientName, recipientPhone);
-  const imagesBase64 = valid.map((v) => v.imageSrc);
-
-  const nativeBg = getNativeBackgroundNotificationsPlugin();
-  if (
-    Capacitor.isNativePlatform() &&
-    Capacitor.getPlatform() === "android" &&
-    nativeBg?.shareImagesToWhatsApp
-  ) {
-    const res = await nativeBg.shareImagesToWhatsApp({
-      imagesBase64,
-      phone: normalizedPhone,
-      caption,
-    });
-    if (res?.success) {
-      return {
-        success: true,
-        sentCount: res.count || valid.length,
-        infoMessage: `تم فتح واتساب وإرفاق ${res.count || valid.length} صور دفعة واحدة للعميل بنجاح.`,
-      };
-    }
+  if (normalizedPhone) {
+    recordRecentWhatsAppRecipient(recipientName, recipientPhone);
   }
 
-  const iosBridge = getNativeIosBridgePlugin();
-  if (
-    Capacitor.isNativePlatform() &&
-    Capacitor.getPlatform() === "ios" &&
-    iosBridge?.shareImagesToWhatsApp
-  ) {
-    try {
-      const res = await iosBridge.shareImagesToWhatsApp({
+  const env = getWhatsAppEnvironment();
+  const imagesBase64 = valid.map((v) => v.imageSrc);
+
+  // 1. Android Native — ACTION_SEND_MULTIPLE with ClipData URI permissions
+  if (env === "android_native") {
+    const nativeBg = getNativeBackgroundNotificationsPlugin();
+    if (nativeBg?.shareImagesToWhatsApp) {
+      const res = await nativeBg.shareImagesToWhatsApp({
         imagesBase64,
         phone: normalizedPhone,
         caption,
       });
       if (res?.success) {
+        const waLabel = formatAndroidWaMethodLabel(res.method);
+        const count = res.count || valid.length;
         return {
           success: true,
-          sentCount: res.count || valid.length,
-          infoMessage: `تمت مشاركة ${res.count || valid.length} صور دفعة واحدة عبر قائمة الآيفون بنجاح.`,
+          sentCount: count,
+          method: res.method || "android_native",
+          infoMessage:
+            res.method === "chooser"
+              ? `تم فتح نافذة المشاركة لإرسال ${count} صور دفعة واحدة عبر واتساب.`
+              : `تم فتح ${waLabel} وإرفاق ${count} صور دفعة واحدة ${normalizedPhone ? "للعميل " : ""}بنجاح.`,
         };
       }
-    } catch {}
-  }
-
-  if (Capacitor.isNativePlatform()) {
+    }
     const ok = await shareGalleryImagesBatchNativeOrWeb(
       valid,
       valid[0].title,
@@ -3634,28 +3744,116 @@ export const sendGalleryImagesToWhatsApp = async (
     return {
       success: ok,
       sentCount: ok ? valid.length : 0,
+      method: "android_share_fallback",
       infoMessage: ok
         ? `تم تجهيز ${valid.length} صور للمشاركة دفعة واحدة عبر واتساب.`
         : "تعذر فتح نافذة المشاركة.",
     };
   }
 
-  // Mobile browser Web Share API supports sending multiple files straight to WhatsApp
-  const isMobileDevice =
-    !isElectron() &&
-    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-      navigator.userAgent
-    );
-  if (isMobileDevice) {
-    try {
-      const files = valid.map((s, idx) => {
-        const isJpeg = s.imageSrc.startsWith("data:image/jpeg");
-        const ext = isJpeg ? "jpg" : "png";
-        const mime = isJpeg ? "image/jpeg" : "image/png";
-        return new File([dataUrlToBlob(s.imageSrc)], `model_${idx + 1}.${ext}`, {
-          type: mime,
+  // 2. iOS Native — UIActivityViewController batch share + pasteboard caption backup
+  if (env === "ios_native") {
+    const iosBridge = getNativeIosBridgePlugin();
+    if (iosBridge?.shareImagesToWhatsApp) {
+      try {
+        const res = await iosBridge.shareImagesToWhatsApp({
+          imagesBase64,
+          phone: normalizedPhone,
+          caption,
         });
-      });
+        if (res?.cancelled) {
+          return {
+            success: false,
+            cancelled: true,
+            sentCount: 0,
+            method: "ios_activity_sheet",
+            infoMessage: "تم إلغاء المشاركة.",
+          };
+        }
+        if (res?.success) {
+          const count = res.count || valid.length;
+          return {
+            success: true,
+            sentCount: count,
+            method: res.method || "ios_activity_sheet",
+            infoMessage: res.captionCopied
+              ? `تمت مشاركة ${count} صور دفعة واحدة عبر قائمة الآيفون (تم نسخ الوصف أيضاً للصقه عند الحاجة).`
+              : `تمت مشاركة ${count} صور دفعة واحدة عبر قائمة الآيفون بنجاح.`,
+          };
+        }
+      } catch {}
+    }
+    const ok = await shareGalleryImagesBatchNativeOrWeb(
+      valid,
+      valid[0].title,
+      caption
+    );
+    return {
+      success: ok,
+      sentCount: ok ? valid.length : 0,
+      method: "ios_share_fallback",
+      infoMessage: ok
+        ? `تم تجهيز ${valid.length} صور للمشاركة دفعة واحدة عبر واتساب.`
+        : "تعذر فتح نافذة المشاركة.",
+    };
+  }
+
+  // 3. Electron Desktop — Windows clipboard file-drop list (Ctrl+V sends ALL images together!)
+  if (env === "electron_desktop") {
+    const ipc = getIpcRenderer();
+    if (ipc) {
+      try {
+        const prepared = await Promise.all(
+          valid.map(async (v) => ({
+            dataUrl: await toDataUrlForDesktop(v.imageSrc),
+            title: v.title || "model",
+          }))
+        );
+        const res = (await ipc.invoke("prepare-gallery-whatsapp-desktop", {
+          images: prepared,
+          phone: normalizedPhone,
+          text: caption,
+          openWhatsApp: true,
+        })) as {
+          success?: boolean;
+          count?: number;
+          clipboardMode?: string;
+          method?: string;
+        } | null;
+        if (res?.success) {
+          const count = res.count || valid.length;
+          const targetLabel =
+            res.method === "whatsapp_desktop_protocol"
+              ? "واتساب سطح المكتب"
+              : "واتساب ويب";
+          return {
+            success: true,
+            sentCount: count,
+            method: res.method || "electron_desktop",
+            infoMessage:
+              res.clipboardMode === "files"
+                ? `تم نسخ ${count} صور دفعة واحدة وفتح ${targetLabel} — اضغط لصق (Ctrl+V) لإرسالها كلها معاً.`
+                : `تم تجهيز ${count} صور وفتح مجلدها مع ${targetLabel} — حددها واسحبها لإرسالها دفعة واحدة.`,
+          };
+        }
+      } catch {}
+    }
+  }
+
+  // 4. Mobile Web / PWA — Web Share API supports sending multiple files straight to WhatsApp
+  if (env === "mobile_web") {
+    try {
+      const files = await Promise.all(
+        valid.map(async (s, idx) => {
+          const dataUrl = await toDataUrlForDesktop(s.imageSrc);
+          const isJpeg = dataUrl.startsWith("data:image/jpeg");
+          const ext = isJpeg ? "jpg" : "png";
+          const mime = isJpeg ? "image/jpeg" : "image/png";
+          return new File([dataUrlToBlob(dataUrl)], `model_${idx + 1}.${ext}`, {
+            type: mime,
+          });
+        })
+      );
       if (
         typeof navigator !== "undefined" &&
         typeof navigator.canShare === "function" &&
@@ -3669,31 +3867,31 @@ export const sendGalleryImagesToWhatsApp = async (
         return {
           success: true,
           sentCount: valid.length,
+          method: "mobile_web_share",
           infoMessage: `تم فتح المشاركة لإرسال ${valid.length} صور دفعة واحدة.`,
         };
       }
     } catch (err: any) {
       if (String(err?.name || "") === "AbortError") {
         return {
-          success: true,
+          success: false,
+          cancelled: true,
           sentCount: 0,
+          method: "mobile_web_share",
           infoMessage: "تم إلغاء المشاركة.",
         };
       }
     }
   }
 
-  // Desktop / fallback: download all images cleanly & open WhatsApp chat
+  // 5. Desktop Web / fallback: download all images cleanly & open environment-specific WhatsApp chat
   const dlRes = await downloadGalleryImagesBatch(valid);
-  const baseUrl = isMobileDevice
-    ? "https://api.whatsapp.com/send"
-    : "https://web.whatsapp.com/send";
-  const url = `${baseUrl}?phone=${normalizedPhone}&text=${encodeURIComponent(caption)}`;
-  await openExternalUrl(url);
+  await openWhatsAppChat({ phone: normalizedPhone, text: caption });
 
   return {
     success: true,
     sentCount: dlRes.savedCount,
+    method: env === "mobile_web" ? "mobile_api_fallback" : "desktop_web_download",
     infoMessage: `تم تنزيل ${dlRes.savedCount} صور وفتح محادثة واتساب — اسحب الصور المحفوظة وأرفقها دفعة واحدة للعميل.`,
   };
 };

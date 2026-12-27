@@ -175,9 +175,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v${APP_VER}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --clobber
-          else
-            gh release create "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --title "Andrew Tailor $TAG" --notes "إصدار أندرويد APK وحزمة التحديث السحابي" --latest \
-              || gh release upload "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --clobber
-          fi
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --clobber && exit 0
+            else
+              gh release create "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --title "Andrew Tailor $TAG" --notes "إصدار أندرويد APK وحزمة التحديث السحابي" --latest && exit 0
+              gh release upload "$TAG" build_out/*.apk build_out/Andrew_App_Update_Package.zip build_out/Andrew_App_Update_Meta.json --clobber && exit 0
+            fi
+            sleep 3
+          done
+          exit 1

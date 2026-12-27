@@ -377,6 +377,11 @@ export async function syncBrandLogoAcrossPlatforms(options: {
     updateMetaTag("property", "og:image", pngIconUrl);
     updateMetaTag("name", "twitter:image", pngIconUrl);
     updateMetaTag("name", "theme-color", splashBg);
+    updateMetaTag(
+      "name",
+      "apple-mobile-web-app-status-bar-style",
+      isLightHexColor(splashBg) ? "default" : "black-translucent"
+    );
     updateDynamicManifest(
       `/custom-app-icon.png?v=${updatedAt}`,
       `/custom-app-icon.png?v=${updatedAt}`,
@@ -387,13 +392,17 @@ export async function syncBrandLogoAcrossPlatforms(options: {
       splashBg
     );
 
-    updateElectronAppIcon(pngIconUrl, appName, splashBg);
+    updateElectronAppIcon(pngIconUrl, appName, splashBg, logoBg, maskColor);
     await updateAndroidNativeLogo(pngIconUrl, appName, {
       logoBgColor: logoBg,
       splashBgColor: splashBg,
       logoMaskColor: maskColor,
     });
-    await updateIosNativeBranding(splashBg);
+    await updateIosNativeBranding({
+      splashBgColor: splashBg,
+      logoBgColor: logoBg,
+      logoMaskColor: maskColor,
+    });
     notifyServiceWorkerLogoChanged(hasCustomLogo, updatedAt, appName);
 
     return pngIconUrl;
@@ -443,12 +452,29 @@ async function updateAndroidNativeLogo(
   }
 }
 
-async function updateIosNativeBranding(splashBgColor: string): Promise<void> {
+function isLightHexColor(hexColor: string): boolean {
+  const clean = (hexColor || "").trim().replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 170;
+}
+
+async function updateIosNativeBranding(brandColors: {
+  splashBgColor: string;
+  logoBgColor?: string;
+  logoMaskColor?: string;
+}): Promise<void> {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== "ios") return;
   const iosBridge = getNativeIosBridgePlugin();
   if (!iosBridge?.setBrandingColors) return;
   try {
-    await iosBridge.setBrandingColors({ splashBgColor });
+    await iosBridge.setBrandingColors({
+      splashBgColor: brandColors.splashBgColor,
+      logoBgColor: brandColors.logoBgColor,
+      logoMaskColor: brandColors.logoMaskColor,
+    });
   } catch (err) {
     console.warn("iOS setBrandingColors failed:", err);
   }
@@ -617,7 +643,9 @@ function updateDynamicManifest(
 function updateElectronAppIcon(
   iconUrl: string | null,
   appName: string = DEFAULT_APP_NAME,
-  splashBgColor: string = "#0f172a"
+  splashBgColor: string = "#0f172a",
+  logoBgColor: string = "transparent",
+  logoMaskColor: string = "gold"
 ): void {
   if (typeof window === "undefined" || !isElectron()) return;
 
@@ -625,7 +653,13 @@ function updateElectronAppIcon(
     const ipcRenderer = getIpcRenderer();
     if (ipcRenderer && typeof ipcRenderer.invoke === "function") {
       ipcRenderer
-        .invoke("set-app-icon", { iconBase64: iconUrl, appName, splashBgColor })
+        .invoke("set-app-icon", {
+          iconBase64: iconUrl,
+          appName,
+          splashBgColor,
+          logoBgColor,
+          logoMaskColor,
+        })
         .catch((err: any) => {
           console.warn("Electron set-app-icon IPC error:", err);
         });
@@ -667,7 +701,7 @@ export async function installOrUpdateScreenAppIcon(options?: {
     logoMaskColor,
   });
 
-  // 1. Windows Electron: update main window, taskbar, tray, jump list, splash bg & EXISTING shortcuts only (never create a new .lnk)
+  // 1. Desktop Electron (Windows & macOS): update main window, taskbar/dock, tray, jump list, splash bg & EXISTING shortcuts only
   if (isElectron()) {
     const ipc = getIpcRenderer();
     if (ipc) {
@@ -676,17 +710,23 @@ export async function installOrUpdateScreenAppIcon(options?: {
           appName: name,
           iconBase64: syncedPng && syncedPng.startsWith("data:image/") ? syncedPng : null,
           splashBgColor,
+          logoBgColor,
+          logoMaskColor,
         });
         const ok = typeof res === "boolean" ? res : Boolean(res?.success);
         const updatedShortcuts =
           typeof res === "object" && res !== null ? Number(res.updatedShortcuts || 0) : 0;
+        const isMac =
+          typeof window !== "undefined" &&
+          (window as any).electron?.platform === "darwin";
         if (ok) {
           return {
             success: true,
             platform: "windows",
-            message:
-              updatedShortcuts > 0
-                ? "تم تحديث الأيقونة الرئيسية للتطبيق وشريط المهام وصينية النظام ولون الشاشة الافتتاحية وتحديث الاختصارات الموجودة مسبقاً دون إنشاء اختصار جديد."
+            message: isMac
+              ? "تم تحديث أيقونة التطبيق في Dock والنافذة وشريط القائمة ولون خلفية الشاشة الافتتاحية بنجاح دون إنشاء اختصارات إضافية."
+              : updatedShortcuts > 0
+                ? "تم تحديث الأيقونة الرئيسية للتطبيق وشريط المهام وصينية النظام ولون الشاشة الافتتاحية وتحديث الاختصارات الموجودة مسبقاً (سطح المكتب / قائمة ابدأ / شريط المهام) وتحديث ذاكرة أيقونات ويندوز."
                 : "تم تحديث الأيقونة الرئيسية للتطبيق وشريط المهام وصينية النظام ولون خلفية النافذة الافتتاحية بنجاح دون إنشاء اختصار جديد.",
           };
         }
@@ -700,7 +740,7 @@ export async function installOrUpdateScreenAppIcon(options?: {
     }
   }
 
-  // 2. Android Native: switch MAIN launcher icon via <activity-alias> + update splash/widget/notifications (NO pinAppShortcut!)
+  // 2. Android Native: switch MAIN launcher icon via <activity-alias> + update TaskDescription/splash/widget/notifications
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
     const nativeBg = getNativeBackgroundNotificationsPlugin();
     if (nativeBg?.setMainLauncherIcon) {
@@ -709,14 +749,15 @@ export async function installOrUpdateScreenAppIcon(options?: {
           logoBgColor,
           splashBgColor,
           logoMaskColor,
+          applyNow: false,
         });
         if (res?.updated) {
           return {
             success: true,
             platform: "android",
             message: res.changed
-              ? "تم اعتماد الألوان للأيقونة الرئيسية للتطبيق وتحديث الشاشة الافتتاحية والويدجت والإشعارات. ستتبدل الأيقونة الرئيسية تلقائياً فور خروجك إلى شاشة الهاتف بدون إنشاء اختصار مكرر."
-              : "الأيقونة الرئيسية للتطبيق مفعّلة بالفعل بهذا المظهر، وتم تحديث الشاشة الافتتاحية والويدجت والإشعارات بنجاح.",
+              ? "تم اعتماد الألوان للأيقونة الرئيسية للتطبيق وتحديث شاشة التطبيقات الأخيرة والشاشة الافتتاحية والويدجت والإشعارات. ستتبدل الأيقونة الرئيسية تلقائياً فور خروجك إلى شاشة الهاتف بدون إنشاء اختصار مكرر."
+              : "الأيقونة الرئيسية للتطبيق مفعّلة بالفعل بهذا المظهر، وتم تحديث شاشة التطبيقات الأخيرة والشاشة الافتتاحية والويدجت والإشعارات بنجاح.",
           };
         }
       } catch {}
@@ -740,18 +781,45 @@ export async function installOrUpdateScreenAppIcon(options?: {
 
   if (isIos) {
     if (Capacitor.isNativePlatform()) {
+      const iosBridge = getNativeIosBridgePlugin();
+      if (iosBridge?.setMainLauncherIcon) {
+        try {
+          const res = await iosBridge.setMainLauncherIcon({
+            logoBgColor,
+            splashBgColor,
+            logoMaskColor,
+          });
+          if (res?.updated) {
+            return {
+              success: true,
+              platform: "ios",
+              message: res.changed
+                ? "تم تبديل أيقونة تطبيق الآيفون الرئيسية وتحديث ألوان الشاشة الافتتاحية وشريط الحالة بنجاح دون إنشاء اختصارات مكررة."
+                : "أيقونة الآيفون الرئيسية مفعّلة بالفعل بهذه الألوان، وتم تحديث الشاشة الافتتاحية وشريط الحالة بنجاح.",
+            };
+          }
+          if (res && res.supported === false) {
+            return {
+              success: true,
+              platform: "ios",
+              message:
+                "تم تحديث ألوان الشاشة الافتتاحية وشريط الحالة داخل تطبيق الآيفون. لا يدعم الجهاز تبديل الأيقونة البديلة برمجياً.",
+            };
+          }
+        } catch {}
+      }
       return {
         success: true,
         platform: "ios",
         message:
-          "تم تحديث الشعار وخلفية الشاشة الافتتاحية داخل تطبيق الآيفون بنجاح دون إنشاء اختصارات. ملاحظة: يقيّد نظام iOS تغيير الأيقونة الرئيسية للتطبيق المثبت برمجياً خارج ملف البناء.",
+          "تم تحديث الشعار وخلفية الشاشة الافتتاحية وشريط الحالة داخل تطبيق الآيفون. يرجى إعادة بناء نسخة iOS (Xcode/IPA) لتفعيل حزمة الأيقونات البديلة على الجهاز.",
       };
     }
     return {
       success: true,
       platform: "ios",
       message:
-        "تم تحديث شعار التطبيق وألوان الشاشة الافتتاحية لمتصفح Safari والأيقونة الرئيسية. لم تُنشأ أي اختصارات إضافية.",
+        "تم تحديث شعار التطبيق وألوان الشاشة الافتتاحية وشريط الحالة لمتصفح Safari والأيقونة الرئيسية. لم تُنشأ أي اختصارات إضافية.",
     };
   }
 
@@ -760,6 +828,158 @@ export async function installOrUpdateScreenAppIcon(options?: {
     platform: "web",
     message:
       "تم تحديث الأيقونة الرئيسية للتطبيق ولون خلفيته والشاشة الافتتاحية على المتصفح وملف التثبيت (PWA) وجميع الإشعارات الخارجية دون إنشاء اختصارات مكررة.",
+  };
+}
+
+export interface BrandingEnvironmentStatus {
+  environment: "android" | "ios_native" | "ios_pwa" | "windows" | "macos" | "web";
+  label: string;
+  supportsDynamicIcon: boolean;
+  supportsSplashColor: boolean;
+  permissionsGranted: boolean;
+  permissionId: "android_home_shortcut" | "ios_home_icon" | "windows_desktop_icon" | "web_custom_app_icon";
+  activeIcon: string;
+  details: string;
+}
+
+export async function getBrandingEnvironmentStatus(): Promise<BrandingEnvironmentStatus> {
+  if (typeof window === "undefined") {
+    return {
+      environment: "web",
+      label: "الويب / PWA",
+      supportsDynamicIcon: true,
+      supportsSplashColor: true,
+      permissionsGranted: false,
+      permissionId: "web_custom_app_icon",
+      activeIcon: "manifest",
+      details: "جارٍ التحقق من البيئة...",
+    };
+  }
+
+  if (isElectron()) {
+    const isMac = (window as any).electron?.platform === "darwin";
+    const ipc = getIpcRenderer();
+    let customIconActive = false;
+    let brandingAllowed = true;
+    try {
+      const status = await ipc?.invoke("get-branding-status");
+      if (status) {
+        brandingAllowed = Boolean(status.brandingAllowed ?? true);
+        customIconActive = Boolean(status.customIconActive);
+      }
+    } catch {}
+    return {
+      environment: isMac ? "macos" : "windows",
+      label: isMac ? "macOS (Desktop)" : "ويندوز (Desktop)",
+      supportsDynamicIcon: true,
+      supportsSplashColor: true,
+      permissionsGranted: brandingAllowed,
+      permissionId: "windows_desktop_icon",
+      activeIcon: customIconActive ? "مخصّصة نشطة" : "الافتراضية",
+      details: isMac
+        ? "تحكم كامل بأيقونة Dock والنافذة وشريط القائمة ولون خلفية البدء"
+        : "ملف ICO متعدد الدقات مع تحديث تلقائي للنافذة وشريط المهام وصينية النظام والاختصارات",
+    };
+  }
+
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+    const nativeBg = getNativeBackgroundNotificationsPlugin();
+    let dynamicLauncherIcon = true;
+    let notificationsGranted = true;
+    let currentAlias = "";
+    let pendingAlias = "";
+    try {
+      const check = await nativeBg?.checkShortcutPinPermission?.();
+      if (check) {
+        dynamicLauncherIcon = Boolean(check.dynamicLauncherIcon ?? check.supported);
+        notificationsGranted = Boolean(check.notificationsGranted ?? true);
+        currentAlias = check.currentAlias || "";
+        pendingAlias = check.pendingAlias || "";
+      }
+    } catch {}
+    const shortAlias = (pendingAlias || currentAlias).split(".").pop() || "Default";
+    return {
+      environment: "android",
+      label: "أندرويد (APK)",
+      supportsDynamicIcon: dynamicLauncherIcon,
+      supportsSplashColor: true,
+      permissionsGranted: dynamicLauncherIcon && notificationsGranted,
+      permissionId: "android_home_shortcut",
+      activeIcon: pendingAlias && pendingAlias !== currentAlias ? `${shortAlias} (قيد التطبيق عند الخروج)` : shortAlias,
+      details: "تبديل تلقائي للأيقونة الرئيسية + ألوان شاشة التطبيقات الأخيرة والشاشة الافتتاحية والويدجت",
+    };
+  }
+
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isIos =
+    Capacitor.getPlatform() === "ios" ||
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (typeof navigator !== "undefined" &&
+      navigator.platform === "MacIntel" &&
+      navigator.maxTouchPoints > 1);
+
+  if (isIos) {
+    if (Capacitor.isNativePlatform()) {
+      const iosBridge = getNativeIosBridgePlugin();
+      let supportsAlt = true;
+      let currentIconName = "AppIcon";
+      let notificationsGranted = true;
+      try {
+        const check = await iosBridge?.checkBrandingPermissions?.();
+        if (check) {
+          supportsAlt = Boolean(check.supportsAlternateIcons ?? check.supported);
+          currentIconName = check.currentIconName || "AppIcon";
+          notificationsGranted = Boolean(check.notificationsGranted ?? true);
+        }
+      } catch {}
+      return {
+        environment: "ios_native",
+        label: "آيفون (IPA / Native)",
+        supportsDynamicIcon: supportsAlt,
+        supportsSplashColor: true,
+        permissionsGranted: supportsAlt && notificationsGranted,
+        permissionId: "ios_home_icon",
+        activeIcon: currentIconName,
+        details: supportsAlt
+          ? "حزمة أيقونات بديلة مدمجة + تحديث فوري للون الشاشة الافتتاحية وشريط الحالة"
+          : "يتم تحديث الشاشة الافتتاحية وشريط الحالة فقط (الأيقونات البديلة غير مدعومة)",
+      };
+    }
+    const isStandalone =
+      window.matchMedia?.("(display-mode: standalone)").matches ||
+      Boolean((navigator as any).standalone);
+    return {
+      environment: "ios_pwa",
+      label: "آيفون (Safari / PWA)",
+      supportsDynamicIcon: true,
+      supportsSplashColor: true,
+      permissionsGranted: isStandalone,
+      permissionId: "ios_home_icon",
+      activeIcon: isStandalone ? "مُثبّتة على الشاشة" : "Apple Touch Icon",
+      details: "تحديث تلقائي لأيقونة Safari ولون شريط الحالة والشاشة الافتتاحية",
+    };
+  }
+
+  let swActive = false;
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    try {
+      const reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
+      ]);
+      swActive = Boolean(reg?.active);
+    } catch {}
+  }
+
+  return {
+    environment: "web",
+    label: "الويب / PWA",
+    supportsDynamicIcon: true,
+    supportsSplashColor: true,
+    permissionsGranted: swActive,
+    permissionId: "web_custom_app_icon",
+    activeIcon: swActive ? "Service Worker نشط" : "أيقونة المتصفح",
+    details: "تحديث فوري لأيقونة التثبيت وملف Manifest ولون الشاشة الافتتاحية والإشعارات",
   };
 }
 

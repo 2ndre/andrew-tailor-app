@@ -361,6 +361,9 @@ export interface CloudBuildRunJobSummary {
   conclusion: string | null;
   failedStepName: string | null;
   platformKind: "android" | "windows" | "ios" | "publish" | "other";
+  startedAt?: string;
+  completedAt?: string;
+  steps?: CloudBuildStepInfo[];
 }
 
 export interface CloudBuildRunInfo {
@@ -3186,17 +3189,17 @@ async function fetchCloudBuildStatusDirect(
 
   const [runsRes, artifactsRes, releasesRes, repoRes, permsRes] = await Promise.all([
     githubDirectJsonRequest<{ workflow_runs?: any[] }>(
-      `https://api.github.com/repos/${cleanSlug}/actions/runs?per_page=10`,
+      `https://api.github.com/repos/${cleanSlug}/actions/runs?per_page=12`,
       headers,
       15000
     ),
     githubDirectJsonRequest<{ artifacts?: any[] }>(
-      `https://api.github.com/repos/${cleanSlug}/actions/artifacts?per_page=15`,
+      `https://api.github.com/repos/${cleanSlug}/actions/artifacts?per_page=30`,
       headers,
       15000
     ),
     githubDirectJsonRequest<any[]>(
-      `https://api.github.com/repos/${cleanSlug}/releases?per_page=4`,
+      `https://api.github.com/repos/${cleanSlug}/releases?per_page=12`,
       headers,
       15000
     ).catch(() => null),
@@ -3289,7 +3292,7 @@ async function fetchCloudBuildStatusDirect(
   let activeJobFetches = 0;
   let buildAllJobFetches = 0;
   const runs: CloudBuildRunInfo[] = await Promise.all(
-    rawRuns.slice(0, 10).map(async (run: any) => {
+    rawRuns.slice(0, 12).map(async (run: any) => {
       let steps: CloudBuildStepInfo[] | undefined = undefined;
       let jobs: CloudBuildRunJobSummary[] | undefined = undefined;
       const wfHint = `${run.path || ""} ${run.name || run.display_title || ""}`.toLowerCase();
@@ -3297,8 +3300,8 @@ async function fetchCloudBuildStatusDirect(
       const isRunActive =
         run.status === "in_progress" || run.status === "queued" || run.status === "waiting";
       const shouldFetchJobs =
-        (isRunActive && activeJobFetches < 3) ||
-        (isBuildAllRun && !isRunActive && buildAllJobFetches < 2);
+        (isRunActive && activeJobFetches < 4) ||
+        (isBuildAllRun && !isRunActive && buildAllJobFetches < 5);
       if (shouldFetchJobs) {
         if (isRunActive) activeJobFetches++;
         else buildAllJobFetches++;
@@ -3311,8 +3314,14 @@ async function fetchCloudBuildStatusDirect(
         if (firstJobs.length > 0) {
           jobs = firstJobs.map((j: any) => {
             const jSteps = Array.isArray(j.steps) ? j.steps : [];
-            const failedStep = jSteps.find(
-              (s: any) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
+            const mappedSteps: CloudBuildStepInfo[] = jSteps.map((s: any) => ({
+              name: String(s.name || ""),
+              status: String(s.status || ""),
+              conclusion: s.conclusion ? String(s.conclusion) : null,
+              number: Number(s.number || 0),
+            }));
+            const failedStep = mappedSteps.find(
+              (s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped"
             );
             const jName = String(j.name || "Job");
             return {
@@ -3320,8 +3329,11 @@ async function fetchCloudBuildStatusDirect(
               name: jName,
               status: String(j.status || ""),
               conclusion: j.conclusion ? String(j.conclusion) : null,
-              failedStepName: failedStep ? String(failedStep.name || "") : null,
+              failedStepName: failedStep ? failedStep.name : null,
               platformKind: classifyJobPlatformKind(jName),
+              startedAt: j.started_at ? String(j.started_at) : undefined,
+              completedAt: j.completed_at ? String(j.completed_at) : undefined,
+              steps: isRunActive ? mappedSteps : undefined,
             };
           });
           if (isRunActive) {
@@ -3453,35 +3465,89 @@ export async function syncAndTriggerCloudBuild(options: {
   commitMessage?: string;
 }): Promise<CloudSyncAndTriggerResponse> {
   const cleanToken = options.token.trim();
-  const res = await fetchApiWithFallback(
-    "/api/cloud-build/sync-and-trigger",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: cleanToken,
-        repoSlug: options.repoSlug?.trim() || "",
-        target: options.target,
-        autoCreateRepo: options.autoCreateRepo !== false,
-        bumpVersion: options.bumpVersion !== false,
-        bumpType: options.bumpType || "patch",
-        commitMessage: options.commitMessage,
-      }),
-    },
-    150000
-  );
-  const contentType = (res.headers.get("content-type") || "").toLowerCase();
-  const data = contentType.includes("application/json")
-    ? await res.json().catch(() => null)
-    : null;
-  if (!res.ok || !data?.ok) {
-    const fallbackStatus = res.status ? ` (HTTP ${res.status})` : "";
-    throw new Error(
-      data?.message ||
-        `تعذر تشغيل بيئة البناء السحابية${fallbackStatus}. تأكد من اتصال الخادم وصلاحية رمز GitHub ثم أعد المحاولة.`
+  const cleanRepoSlug = normalizeGithubRepoSlugClient(options.repoSlug || "");
+  const isStandaloneApp = Capacitor.isNativePlatform() || isElectron();
+  const workflowMap: Record<
+    Exclude<CloudBuildPlatformTarget, "sync_only">,
+    "android-build.yml" | "windows-build.yml" | "ios-build.yml" | "build-all-platforms.yml"
+  > = {
+    android: "android-build.yml",
+    windows: "windows-build.yml",
+    ios: "ios-build.yml",
+    all: "build-all-platforms.yml",
+  };
+
+  let backendErrorMsg = "";
+  let backendValidationFailure = false;
+  try {
+    const res = await fetchApiWithFallback(
+      "/api/cloud-build/sync-and-trigger",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: cleanToken,
+          repoSlug: cleanRepoSlug,
+          target: options.target,
+          autoCreateRepo: options.autoCreateRepo !== false,
+          bumpVersion: options.bumpVersion !== false,
+          bumpType: options.bumpType || "patch",
+          commitMessage: options.commitMessage,
+        }),
+      },
+      isStandaloneApp ? 15000 : 150000
     );
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    const data = contentType.includes("application/json")
+      ? await res.json().catch(() => null)
+      : null;
+    if (res.ok && data?.ok) {
+      return data as CloudSyncAndTriggerResponse;
+    }
+    if (data?.message && res.status >= 400 && res.status < 500 && res.status !== 404) {
+      backendValidationFailure = true;
+      backendErrorMsg = String(data.message);
+    } else {
+      const fallbackStatus = res.status ? ` (HTTP ${res.status})` : "";
+      backendErrorMsg =
+        data?.message ||
+        `تعذر تشغيل بيئة البناء السحابية${fallbackStatus}. تأكد من اتصال الخادم وصلاحية رمز GitHub ثم أعد المحاولة.`;
+    }
+  } catch (err: any) {
+    backendErrorMsg = err?.message || "تعذر الاتصال بخادم البناء المحلي.";
   }
-  return data as CloudSyncAndTriggerResponse;
+
+  if (backendValidationFailure) {
+    throw new Error(backendErrorMsg);
+  }
+
+  // Standalone fallback: when running from APK/EXE/IPA or offline server, dispatch workflow directly on synced repo
+  if (cleanToken && cleanRepoSlug.includes("/") && options.target !== "sync_only") {
+    const wfFile = workflowMap[options.target];
+    const disp = await triggerGithubWorkflowDispatch({
+      repoSlug: cleanRepoSlug,
+      token: cleanToken,
+      workflowFile: wfFile,
+    });
+    return {
+      ok: true,
+      repoSlug: cleanRepoSlug,
+      repoUrl: `https://github.com/${cleanRepoSlug}`,
+      createdRepo: false,
+      uploadedFiles: 0,
+      skippedUnchanged: 0,
+      totalFiles: 0,
+      commitSha: "",
+      dispatchedWorkflow: wfFile,
+      actionsUrl: disp.actionsUrl,
+      message: `تم تشغيل البناء السحابي (${wfFile}) مباشرة عبر GitHub Actions بنجاح (على آخر كود متزامن في المستودع).`,
+    };
+  }
+
+  throw new Error(
+    backendErrorMsg ||
+      "تعذر تشغيل بيئة البناء السحابية. تأكد من اتصال الخادم وصلاحية رمز GitHub ثم أعد المحاولة."
+  );
 }
 
 export async function fetchCloudBuildStatus(options: {
@@ -3840,7 +3906,8 @@ export type CloudBuildCleanupScope =
   | "artifacts"
   | "runs"
   | "releases"
-  | "android_runs";
+  | "android_runs"
+  | "ios_runs";
 
 export interface CloudBuildCleanupResult {
   ok: boolean;
@@ -3929,7 +3996,7 @@ async function cleanupCloudBuildDirect(
     });
   }
 
-  if (scope === "all" || scope === "runs" || scope === "android_runs") {
+  if (scope === "all" || scope === "runs" || scope === "android_runs" || scope === "ios_runs") {
     const runsToDelete: Array<{ id: number; status: string }> = [];
     for (let page = 1; page <= 5; page++) {
       const res = await githubDirectJsonRequest<{ workflow_runs?: any[] }>(
@@ -3951,6 +4018,15 @@ async function cleanupCloudBuildDirect(
             !hint.includes("android") &&
             !hint.includes("apk") &&
             !hint.includes("android-build")
+          ) {
+            continue;
+          }
+        } else if (scope === "ios_runs") {
+          const hint = `${r.path || ""} ${r.name || ""} ${r.display_title || ""}`.toLowerCase();
+          if (
+            !hint.includes("ios") &&
+            !hint.includes("ipa") &&
+            !hint.includes("ios-build")
           ) {
             continue;
           }
@@ -4033,7 +4109,12 @@ async function cleanupCloudBuildDirect(
     });
   }
 
-  if (scope === "all" || scope === "releases" || scope === "android_runs") {
+  if (
+    scope === "all" ||
+    scope === "releases" ||
+    scope === "android_runs" ||
+    scope === "ios_runs"
+  ) {
     const tagsToDelete: string[] = [];
     for (let page = 1; page <= 5; page++) {
       const res = await githubDirectJsonRequest<any[]>(
@@ -4049,6 +4130,8 @@ async function cleanupCloudBuildDirect(
         if (!name) continue;
         if (scope === "android_runs") {
           if (/^build-android-/i.test(name)) tagsToDelete.push(name);
+        } else if (scope === "ios_runs") {
+          if (/^build-ios-/i.test(name)) tagsToDelete.push(name);
         } else if (
           /^v\d+\.\d+\.\d+/i.test(name) ||
           /^build-(android|windows|ios|all)-/i.test(name)
@@ -4365,14 +4448,63 @@ export async function fetchCloudBuildRunDiagnostics(options: {
       "تعذر إتمام بناء مثبت ويندوز عبر Electron Builder. راجع سطر الخطأ الأخير في السجل أدناه.";
     solutionAr = "تأكد من وجود ملف الأيقونة في مجلد public ثم أعد تشغيل البناء.";
   } else if (
-    lower.includes("xcodebuild") ||
+    lower.includes("cfbundleicons") ||
+    lower.includes("actool") ||
+    lower.includes("assetcatalog") ||
+    lower.includes("appiconset")
+  ) {
+    diagnosisTitleAr = "تعارض في ملف الأيقونات أو أصول الآيفون (Asset Catalog / Info.plist)";
+    diagnosisAr =
+      "اكتشف Xcode تعارضاً أثناء تجميع أيقونات التطبيق البديلة في Assets.xcassets أو مفاتيح CFBundleIcons داخل Info.plist.";
+    solutionAr =
+      "تم إصلاح تعارض CFBundleIcons وتحديث إعدادات Xcode؛ اضغط «تحويل وبناء IPA» لمزامنة الملفات المحدّثة وإعادة البناء.";
+  } else if (
+    lower.includes("explicit_modules") ||
+    lower.includes("explicit module") ||
+    lower.includes("non-modular header") ||
+    lower.includes("clang_enable_explicit_modules") ||
+    lower.includes("could not build objective-c module")
+  ) {
+    diagnosisTitleAr = "تعارض Xcode 16 مع وحدات مكتبات CocoaPods";
+    diagnosisAr =
+      "فشلت ترجمة إحدى مكتبات iOS (مثل GoogleSignIn أو BarcodeScanner) بسبب تفعيل Explicit Modules في إصدار Xcode 16 الجديد.";
+    solutionAr =
+      "تم تعطيل Explicit Modules في Podfile ومشروع Xcode؛ اضغط «مزامنة الكود إلى GitHub» ثم أعد تشغيل بناء IPA.";
+  } else if (
+    lower.includes("requires a development team") ||
+    lower.includes("no profiles for") ||
+    (lower.includes("code signing") && lower.includes("iphone")) ||
+    lower.includes("provisioning profile")
+  ) {
+    diagnosisTitleAr = "توقف البناء بسبب إعدادات التوقيع المؤقت في Xcode";
+    diagnosisAr =
+      "طالب Xcode بحساب مطوّر أو ملف Provisioning Profile أثناء بناء الحزمة غير الموقّعة (Unsigned IPA).";
+    solutionAr =
+      "اضغط «تحويل وبناء IPA» لإعادة تطبيق أعلام البناء بدون توقيع (CODE_SIGNING_ALLOWED=NO).";
+  } else if (
+    lower.includes("pods-app.release.xcconfig") ||
     lower.includes("pod install") ||
     lower.includes("cocoapods") ||
+    lower.includes("cdn: trunk") ||
+    lower.includes("unable to read input file")
+  ) {
+    diagnosisTitleAr = "تعذر تثبيت مكتبات الآيفون عبر CocoaPods";
+    diagnosisAr =
+      "واجه خادم macOS مشكلة أثناء تنزيل مكتبات Podfile أو توليد ملفات Pods-App.release.xcconfig.";
+    solutionAr =
+      "غالباً يكون السبب انقطاعاً مؤقتاً في شبكة CocoaPods CDN؛ اضغط زر «إعادة» ليُعاد التثبيت بوضع repo-update.";
+  } else if (
+    lower.includes("app.xcworkspace not found") ||
+    lower.includes("built .app bundle not found") ||
+    lower.includes("compiled .app bundle is missing") ||
+    lower.includes("xcodebuild") ||
     lower.includes("iphoneos")
   ) {
     diagnosisTitleAr = "فشل بناء حزمة الآيفون (iOS IPA)";
-    diagnosisAr = "حدث خطأ على خادم macOS أثناء تحديث CocoaPods أو أرشفة المشروع عبر Xcode.";
-    solutionAr = "راجع السطور الأخيرة في السجل؛ وإذا كان الخطأ مؤقتاً فاضغط «إعادة».";
+    diagnosisAr =
+      "حدث خطأ على خادم macOS أثناء ترجمة مشروع iOS أو تجميع ملف التطبيق (.app) عبر Xcode.";
+    solutionAr =
+      "راجع سطر الخطأ الأخير في السجل أدناه؛ وتأكد من مزامنة آخر التعديلات ثم اضغط زر «إعادة».";
   } else if (lower.includes("npm err") || lower.includes("npm error") || lower.includes("eresolve")) {
     diagnosisTitleAr = "تعذر تثبيت مكتبات المشروع (npm)";
     diagnosisAr = "واجهت بيئة البناء مشكلة أثناء تثبيت حزم package.json أو تنزيلها من الخادم.";

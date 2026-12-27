@@ -8,7 +8,8 @@ import {
   isFingerprintSupported,
   authenticateWithFace,
   authenticateWithFingerprint,
-  isBiometricEnrolled,
+  isBiometricEnrolledAsync,
+  getBiometricInfo,
 } from "./biometricService";
 
 import {
@@ -278,6 +279,7 @@ export const checkPermission = async (
         if (nativeBg?.checkShortcutPinPermission) {
           try {
             const res = await nativeBg.checkShortcutPinPermission();
+            if (res?.dynamicLauncherIcon === false) return "prompt";
             return res?.supported ? "granted" : "prompt";
           } catch {}
         }
@@ -309,9 +311,23 @@ export const checkPermission = async (
         return behavior?.launchOnStartup ? "granted" : "prompt";
       }
 
-      case "windows_desktop_icon":
+      case "windows_desktop_icon": {
         if (!isElectron) return "unsupported";
+        const ipc = getIpcRenderer();
+        if (ipc) {
+          try {
+            const status = await ipc.invoke("get-branding-status");
+            if (status && status.brandingAllowed === false) return "denied";
+            return status?.supported ? "granted" : "prompt";
+          } catch {
+            try {
+              const hw = await ipc.invoke("get-desktop-hardware-permissions");
+              return hw?.brandingAllowed === false ? "prompt" : "granted";
+            } catch {}
+          }
+        }
         return "granted";
+      }
 
       case "windows_printers": {
         const { isWindows } = getPlatformInfo();
@@ -520,9 +536,20 @@ export const checkPermission = async (
         if (!isIos) return "unsupported";
         return isNative || isPWA ? "granted" : "prompt";
 
-      case "ios_home_icon":
+      case "ios_home_icon": {
         if (!isIos) return "unsupported";
-        return isNative || isPWA ? "granted" : "prompt";
+        if (isNative) {
+          const iosBridge = getNativeIosBridgePlugin();
+          if (iosBridge?.checkBrandingPermissions) {
+            try {
+              const res = await iosBridge.checkBrandingPermissions();
+              return res?.supportsAlternateIcons ? "granted" : "prompt";
+            } catch {}
+          }
+          return "granted";
+        }
+        return isPWA ? "granted" : "prompt";
+      }
 
       case "ios_background_sync":
         if (!isIos) return "unsupported";
@@ -542,15 +569,19 @@ export const checkPermission = async (
 
       // --- COMMON / HARDWARE ---
       case "biometric_face": {
+        const info = await getBiometricInfo();
         const supported = await isFaceIdSupported();
-        if (!supported) return "unsupported";
-        return isBiometricEnrolled() ? "granted" : "prompt";
+        if (!supported && !info.hasFace) return "unsupported";
+        if (info.notEnrolled || !info.isAvailable) return "prompt";
+        return (await isBiometricEnrolledAsync()) ? "granted" : "prompt";
       }
 
       case "biometric_fingerprint": {
+        const info = await getBiometricInfo();
         const supported = await isFingerprintSupported();
-        if (!supported) return "unsupported";
-        return isBiometricEnrolled() ? "granted" : "prompt";
+        if (!supported && !info.hasFingerprint) return "unsupported";
+        if (info.notEnrolled || !info.isAvailable) return "prompt";
+        return (await isBiometricEnrolledAsync()) ? "granted" : "prompt";
       }
 
       case "camera":
@@ -1357,6 +1388,14 @@ export const requestPermission = async (
         const currentSettings = loadSettings();
         const currentLogo = currentSettings?.logo || undefined;
         const appName = currentSettings?.appName || document.title || "أندرو";
+        if (type === "windows_desktop_icon" && detectElectron()) {
+          const ipc = getIpcRenderer();
+          await ipc
+            ?.invoke("request-desktop-hardware-permission", {
+              type: "windows_desktop_icon",
+            })
+            .catch(() => null);
+        }
         if (type === "web_custom_app_icon" || type === "ios_home_icon") {
           if (typeof navigator !== "undefined" && navigator.storage?.persist) {
             await navigator.storage.persist().catch(() => false);
@@ -1821,10 +1860,10 @@ export const getPlatformPermissionsCatalog = (): PermissionItem[] => {
       id: "android_home_shortcut",
       platform: "android",
       platformBadge: "أندرويد Android",
-      title: "تثبيت الشعار وألوان الخلفية والشاشة الافتتاحية (INSTALL_SHORTCUT)",
+      title: "الأيقونة الرئيسية والألوان والشاشة الافتتاحية وشاشة التطبيقات الأخيرة (Dynamic Launcher Icon)",
       description:
-        "يسمح بتثبيت أيقونة التطبيق على الشاشة الرئيسية والويدجت بالماسك ولون الخلفية المحددين من تبويبة المظهر، وتخصيص لون الشاشة الافتتاحية وظهور الشعار جوار الإشعارات الخارجية.",
-      guideAction: "اضغط لمنح الإذن وتثبيت/تحديث أيقونة الشاشة الرئيسية بالشعار والألوان المحددة",
+        "يسمح بتبديل الأيقونة الرئيسية للتطبيق تلقائياً بلون الخلفية والماسك المحددين من تبويبة المظهر، وتحديث ألوان الشاشة الافتتاحية وشاشة التطبيقات الأخيرة (Recents) والويدجت والإشعارات الخارجية دون إنشاء اختصارات مكررة.",
+      guideAction: "اضغط لاعتماد الأيقونة والألوان وتحديث الشاشة الافتتاحية والتطبيقات الأخيرة فوراً",
       iconName: "Sparkles",
       status: "granted",
       isEssential: true,
@@ -1861,10 +1900,10 @@ export const getPlatformPermissionsCatalog = (): PermissionItem[] => {
       id: "windows_desktop_icon",
       platform: "windows",
       platformBadge: "ويندوز Windows",
-      title: "الأيقونة الرئيسية ولون الشاشة الافتتاحية والماسك (Desktop Icon / Taskbar)",
+      title: "الأيقونة الرئيسية وشريط المهام وDock ولون الشاشة الافتتاحية (Desktop Icon / Taskbar / Dock)",
       description:
-        "يسمح بتحديث الأيقونة الرئيسية للتطبيق وشريط المهام وصينية النظام وأي اختصارات موجودة مسبقاً على سطح المكتب وقائمة ابدأ بلون خلفية الشعار ولون الماسك المحددين، وتطبيق لون الشاشة الافتتاحية على النافذة دون إنشاء اختصار جديد.",
-      guideAction: "اضغط لتطبيق ألوان الشعار والشاشة الافتتاحية على الأيقونة الرئيسية والاختصارات الموجودة",
+        "يسمح بتوليد أيقونة متعددة الدقات (ICO) وتحديث الأيقونة الرئيسية للتطبيق وشريط المهام وصينية النظام وDock (في macOS) وتحديث جميع الاختصارات الموجودة في سطح المكتب وقائمة ابدأ وشريط المهام ولون خلفية النافذة الافتتاحية دون إنشاء اختصار جديد.",
+      guideAction: "اضغط لتطبيق ألوان الشعار والماسك والشاشة الافتتاحية وتحديث ذاكرة أيقونات النظام",
       iconName: "Sparkles",
       status: "granted",
       isEssential: true,
@@ -2026,11 +2065,11 @@ export const getPlatformPermissionsCatalog = (): PermissionItem[] => {
       id: "ios_home_icon",
       platform: "ios",
       platformBadge: "آيفون iPhone & iOS",
-      title: "شعار الآيفون ولون الخلفية والماسك والشاشة الافتتاحية (Apple Touch Icon)",
+      title: "الأيقونات البديلة للآيفون وألوان الشاشة الافتتاحية وشريط الحالة (Alternate App Icons / Apple Touch)",
       description:
-        "تجهيز الشعار المرفق ولون خلفيته ولون الماسك ولون خلفية الشاشة الافتتاحية من تبويبة المظهر كأيقونة لشاشة الآيفون عبر Safari Add to Home Screen وصورة الإشعارات الخارجية.",
+        "يسمح بتبديل الأيقونة الرئيسية لتطبيق الآيفون المثبت عبر حزمة الأيقونات البديلة (17 لون وماسك) وتحديث لون الشاشة الافتتاحية وشريط الحالة وتجهيز أيقونة Safari Add to Home Screen والإشعارات الخارجية.",
       guideAction:
-        "اختر الألوان في تبويبة المظهر ثم أضف التطبيق للشاشة الرئيسية من Safari لعرض الأيقونة والشاشة المخصصة",
+        "اضغط لتطبيق الألوان والأيقونة البديلة على الآيفون وتحديث الشاشة الافتتاحية وشريط الحالة",
       iconName: "Sparkles",
       status: "prompt",
       isEssential: true,

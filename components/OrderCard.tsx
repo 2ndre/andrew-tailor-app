@@ -47,7 +47,7 @@ import { Share } from "@capacitor/share";
 import { useBackButton } from "../hooks/useBackButton";
 import { useAppStore } from "../store/useAppStore";
 import { printDocument } from "../services/printService";
-import { openExternalUrl } from "../services/platformService";
+import { openWhatsAppChat } from "../services/whatsappService";
 import {
   generateLinearBarcodeDataUrl,
   getBarcodeDynamicCss,
@@ -706,8 +706,6 @@ const OrderCard: React.FC<OrderCardProps> = ({
     templateType: "ready" | "fitting" | "delay" | "holiday",
   ) => {
     if (!order.phone) return;
-    let phone = order.phone.replace(/\D/g, "");
-    if (phone.startsWith("0")) phone = "2" + phone;
     let msg = "";
     switch (templateType) {
       case "ready":
@@ -723,15 +721,7 @@ const OrderCard: React.FC<OrderCardProps> = ({
         msg = `كل عام وأنتم بخير! 🎉\nيهنئكم محل ${appName} بحلول العيد.`;
         break;
     }
-    const isMobileDevice =
-      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-        navigator.userAgent,
-      );
-    const baseUrl = isMobileDevice
-      ? "https://api.whatsapp.com/send"
-      : "https://web.whatsapp.com/send";
-    const url = `${baseUrl}?phone=${phone}&text=${encodeURIComponent(msg)}`;
-    void openExternalUrl(url);
+    void openWhatsAppChat({ phone: order.phone, text: msg });
     setShowWhatsAppMenu(false);
   };
 

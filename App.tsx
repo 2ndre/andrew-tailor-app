@@ -198,11 +198,11 @@ import {
 import {
   isElectron,
   getIpcRenderer,
-  openExternalUrl,
   getNativeBackgroundNotificationsPlugin,
   getNativeIosBridgePlugin,
   reportSyncProgressOS,
 } from "./services/platformService";
+import { openWhatsAppChat } from "./services/whatsappService";
 import { formatArabicError } from "./services/errorHelper";
 import {
   parseSharedContentToOrderDraft,
@@ -2115,22 +2115,8 @@ const App: React.FC = () => {
       const nowIso = new Date().toISOString();
 
       if (actionId === "whatsapp_order" && extra?.phone) {
-        let phone = extra.phone.replace(/\D/g, "");
-        if (phone.length === 11 && phone.startsWith("01")) phone = "2" + phone;
-        else if (phone.length === 10) phone = "20" + phone;
-        if (phone) {
-          const msg = `مرحباً ${extra.customerName || ""}،\nنعتذر عن التأخير. تم تأجيل موعد تسليم طلبك يومين لظروف العمل. شكراً لتفهمكم. 🙏`;
-          const isMobileDevice =
-            /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-              navigator.userAgent
-            );
-          const baseUrl = isMobileDevice
-            ? "https://api.whatsapp.com/send"
-            : "https://web.whatsapp.com/send";
-          void openExternalUrl(
-            `${baseUrl}?phone=${phone}&text=${encodeURIComponent(msg)}`
-          );
-        }
+        const msg = `مرحباً ${extra.customerName || ""}،\nنعتذر عن التأخير. تم تأجيل موعد تسليم طلبك يومين لظروف العمل. شكراً لتفهمكم. 🙏`;
+        void openWhatsAppChat({ phone: extra.phone, text: msg });
         return;
       }
 
@@ -6344,18 +6330,6 @@ const App: React.FC = () => {
   };
   const handleSendWhatsApp = useCallback((order: Order) => {
     if (!order.phone) return;
-    let phone = normalizeSearchDigits(order.phone).replace(/\D/g, "");
-    if (phone.length === 11 && phone.startsWith("01")) {
-      phone = "2" + phone;
-    } else if (
-      phone.length === 10 &&
-      (phone.startsWith("10") ||
-        phone.startsWith("11") ||
-        phone.startsWith("12") ||
-        phone.startsWith("15"))
-    ) {
-      phone = "20" + phone;
-    }
     const latestSettings = useAppStore.getState().settings;
     const template =
       latestSettings?.whatsappTemplate || "مرحباً {name}،\nطلبك جاهز.";
@@ -6364,15 +6338,7 @@ const App: React.FC = () => {
       .replace(/{id}/g, (order.id || "").slice(-4))
       .replace(/{type}/g, order.orderType || "")
       .replace(/{appName}/g, latestSettings?.appName || "أندرو");
-    const isMobileDevice =
-      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-        navigator.userAgent
-      );
-    const baseUrl = isMobileDevice
-      ? "https://api.whatsapp.com/send"
-      : "https://web.whatsapp.com/send";
-    const url = `${baseUrl}?phone=${phone}&text=${encodeURIComponent(msg)}`;
-    void openExternalUrl(url);
+    void openWhatsAppChat({ phone: order.phone, text: msg });
   }, []);
   const closeAllModals = useCallback(() => {
     setIsFormOpen(false);
@@ -7286,10 +7252,6 @@ const App: React.FC = () => {
 
         // Trigger WhatsApp contact and postponement notification to the customer
         if (order.phone) {
-          let phone = order.phone.replace(/\D/g, "");
-          if (phone.length === 11 && phone.startsWith("01"))
-            phone = "2" + phone;
-          else if (phone.length === 10) phone = "20" + phone;
           const msg = `مرحباً ${
             order.customerName
           }،\nنعتذر عن التأخير. تم تأجيل موعد تسليم طلبك (${
@@ -7299,16 +7261,7 @@ const App: React.FC = () => {
             day: "numeric",
             month: "long",
           })} لظروف العمل. شكراً لتفهمكم. 🙏`;
-          const isMobileDevice =
-            /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-              navigator.userAgent
-            );
-          const baseUrl = isMobileDevice
-            ? "https://api.whatsapp.com/send"
-            : "https://web.whatsapp.com/send";
-          void openExternalUrl(
-            `${baseUrl}?phone=${phone}&text=${encodeURIComponent(msg)}`
-          );
+          void openWhatsAppChat({ phone: order.phone, text: msg });
         }
       }
     } else if (action === "disable" && notification.type === "inventory") {

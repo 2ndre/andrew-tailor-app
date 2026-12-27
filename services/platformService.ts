@@ -167,16 +167,31 @@ interface BackgroundNotificationsPlugin {
     logoBgColor?: string;
     splashBgColor?: string;
     logoMaskColor?: string;
+    applyNow?: boolean;
   }): Promise<{
     supported: boolean;
     updated: boolean;
     alias?: string;
     currentAlias?: string;
     changed?: boolean;
+    appliedImmediately?: boolean;
     scheduledOnExit?: boolean;
+    splashBgColor?: string;
+    logoBgColor?: string;
+    logoMaskColor?: string;
     error?: string;
   }>;
-  checkShortcutPinPermission?(): Promise<{ supported: boolean }>;
+  checkShortcutPinPermission?(): Promise<{
+    supported: boolean;
+    dynamicLauncherIcon?: boolean;
+    taskDescriptionSupported?: boolean;
+    notificationsGranted?: boolean;
+    currentAlias?: string;
+    pendingAlias?: string;
+    splashBgColor?: string;
+    logoBgColor?: string;
+    logoMaskColor?: string;
+  }>;
   openAppNotificationSettings?(): Promise<{ opened: boolean }>;
   checkRuntimeHardwarePermissions?(): Promise<{
     recordAudio: boolean;
@@ -237,6 +252,8 @@ interface BackgroundNotificationsPlugin {
   }): Promise<{
     success: boolean;
     method?: string;
+    cancelled?: boolean;
+    captionCopied?: boolean;
     error?: string;
   }>;
   shareImagesToWhatsApp?(options: {
@@ -247,6 +264,16 @@ interface BackgroundNotificationsPlugin {
     success: boolean;
     method?: string;
     count?: number;
+    cancelled?: boolean;
+    captionCopied?: boolean;
+    error?: string;
+  }>;
+  openWhatsAppChat?(options: {
+    phone?: string;
+    text?: string;
+  }): Promise<{
+    opened: boolean;
+    method?: string;
     error?: string;
   }>;
   saveImageToGallery?(options: {
@@ -399,6 +426,49 @@ interface BackgroundNotificationsPlugin {
     message?: string;
     error?: string;
   }>;
+  getBiometricCapabilities?(): Promise<{
+    isAvailable: boolean;
+    strongAvailable?: boolean;
+    weakAvailable?: boolean;
+    strongStatus?: number;
+    weakStatus?: number;
+    hasFace?: boolean;
+    hasFingerprint?: boolean;
+    hasIris?: boolean;
+    hasFaceHardware?: boolean;
+    hasFingerprintHardware?: boolean;
+    weakFaceOnlyMode?: boolean;
+    deviceSecure?: boolean;
+    notEnrolled?: boolean;
+    hardwareUnavailable?: boolean;
+    securityUpdateRequired?: boolean;
+    sdkInt?: number;
+    error?: string;
+  }>;
+  verifyBiometric?(options: {
+    mode?: "face" | "fingerprint" | "both";
+    title?: string;
+    subtitle?: string;
+    description?: string;
+    reason?: string;
+    negativeButtonText?: string;
+    confirmationRequired?: boolean;
+  }): Promise<{
+    success: boolean;
+    cancelled?: boolean;
+    lockout?: boolean;
+    notEnrolled?: boolean;
+    hardwareUnavailable?: boolean;
+    errorCode?: number;
+    modeUsed?: string;
+    authenticatorLevel?: string;
+    authenticationType?: number;
+    error?: string;
+  }>;
+  openSecuritySettings?(): Promise<{
+    opened: boolean;
+    error?: string;
+  }>;
 }
 
 export interface IosNativeBridgePlugin {
@@ -436,6 +506,8 @@ export interface IosNativeBridgePlugin {
     mediaPhotos: boolean;
     contacts: boolean;
     notificationsGranted: boolean;
+    biometricAvailable?: boolean;
+    biometricType?: string;
   }>;
   requestRuntimePermission(options: {
     permission: "camera" | "microphone" | "photos" | "contacts";
@@ -456,6 +528,8 @@ export interface IosNativeBridgePlugin {
   }): Promise<{
     success: boolean;
     method?: string;
+    cancelled?: boolean;
+    captionCopied?: boolean;
     error?: string;
   }>;
   shareImagesToWhatsApp?(options: {
@@ -466,13 +540,51 @@ export interface IosNativeBridgePlugin {
     success: boolean;
     method?: string;
     count?: number;
+    cancelled?: boolean;
+    captionCopied?: boolean;
+    error?: string;
+  }>;
+  openWhatsAppChat?(options: {
+    phone?: string;
+    text?: string;
+  }): Promise<{
+    opened: boolean;
+    method?: string;
     error?: string;
   }>;
   setBrandingColors?(options: {
     splashBgColor?: string;
+    logoBgColor?: string;
+    logoMaskColor?: string;
   }): Promise<{
     updated: boolean;
     splashBgColor?: string;
+    logoBgColor?: string;
+    logoMaskColor?: string;
+  }>;
+  setMainLauncherIcon?(options: {
+    logoBgColor?: string;
+    splashBgColor?: string;
+    logoMaskColor?: string;
+  }): Promise<{
+    supported: boolean;
+    updated: boolean;
+    changed?: boolean;
+    alternateIconName?: string;
+    currentIconName?: string;
+    splashBgColor?: string;
+    logoBgColor?: string;
+    logoMaskColor?: string;
+    error?: string;
+  }>;
+  checkBrandingPermissions?(): Promise<{
+    supported: boolean;
+    supportsAlternateIcons?: boolean;
+    currentIconName?: string;
+    notificationsGranted?: boolean;
+    splashBgColor?: string;
+    logoBgColor?: string;
+    logoMaskColor?: string;
   }>;
   saveCloudCredentials?(options: {
     accessToken?: string;
@@ -503,6 +615,38 @@ export interface IosNativeBridgePlugin {
     email?: string;
   }>;
   clearCloudCredentials?(): Promise<{ cleared: boolean }>;
+  getBiometricCapabilities?(): Promise<{
+    isAvailable: boolean;
+    hasFace?: boolean;
+    hasFingerprint?: boolean;
+    biometryType?: string;
+    deviceSecure?: boolean;
+    notEnrolled?: boolean;
+    lockout?: boolean;
+    hardwareUnavailable?: boolean;
+    strongAvailable?: boolean;
+    weakAvailable?: boolean;
+  }>;
+  verifyBiometric?(options: {
+    mode?: "face" | "fingerprint" | "both";
+    reason?: string;
+    description?: string;
+    negativeButtonText?: string;
+  }): Promise<{
+    success: boolean;
+    cancelled?: boolean;
+    lockout?: boolean;
+    notEnrolled?: boolean;
+    hardwareUnavailable?: boolean;
+    errorCode?: number;
+    modeUsed?: string;
+    biometryType?: string;
+    error?: string;
+  }>;
+  openSecuritySettings?(): Promise<{
+    opened: boolean;
+    error?: string;
+  }>;
 }
 
 const BackgroundNotifications = registerPlugin<BackgroundNotificationsPlugin>(
@@ -560,7 +704,14 @@ export const getIpcRenderer = (): ElectronIpcRendererLike | null => {
   return null;
 };
 
-const SAFE_EXTERNAL_PROTOCOLS = new Set(["https:", "http:", "mailto:", "tel:", "sms:"]);
+const SAFE_EXTERNAL_PROTOCOLS = new Set([
+  "https:",
+  "http:",
+  "mailto:",
+  "tel:",
+  "sms:",
+  "whatsapp:",
+]);
 
 export const openExternalUrl = async (rawUrl: string): Promise<boolean> => {
   if (typeof window === "undefined" || !rawUrl) return false;

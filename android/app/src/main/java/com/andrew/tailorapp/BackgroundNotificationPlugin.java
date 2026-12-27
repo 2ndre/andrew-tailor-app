@@ -3,7 +3,9 @@ package com.andrew.tailorapp;
 import android.Manifest;
 import android.accounts.Account;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlarmManager;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -46,6 +48,9 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.widget.RemoteViews;
 
+import androidx.annotation.NonNull;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -55,6 +60,7 @@ import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
 import androidx.core.graphics.drawable.IconCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.fragment.app.FragmentActivity;
 
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSArray;
@@ -519,7 +525,7 @@ public class BackgroundNotificationPlugin extends Plugin {
             ? cleanLogoBg
             : (isValidHexColor(cleanSplashBg) ? cleanSplashBg : "#0f172a");
 
-        // 1. Exact mask + background match (covers all mask presets cleanly)
+        // 1. Exact mask + background match (preserves user's chosen mask color cleanly)
         if (!"gold".equals(maskId)) {
             String bestMaskAlias = null;
             for (LauncherAliasDef def : LAUNCHER_ALIASES) {
@@ -529,18 +535,18 @@ public class BackgroundNotificationPlugin extends Plugin {
                 }
             }
             if (bestMaskAlias != null) {
-                // Use the mask alias if background wasn't customized away from default navy (or white for black mask)
-                if (logoBgIsDefault && splashBgIsDefault) {
+                if (logoBgIsDefault) {
                     return bestMaskAlias;
                 }
                 if ("black".equals(maskId) && "#ffffff".equals(tileBg)) {
                     return bestMaskAlias;
                 }
-                if (!"black".equals(maskId) && "#0f172a".equals(tileBg)) {
-                    return bestMaskAlias;
-                }
-                // If user changed both background and mask, prefer the matching mask alias when tile is dark
-                if (bestMaskAlias != null && logoBgIsDefault) {
+                if (!"black".equals(maskId) && (
+                    "#0f172a".equals(tileBg) ||
+                    "#020617".equals(tileBg) ||
+                    "#000000".equals(tileBg) ||
+                    "#1e293b".equals(tileBg)
+                )) {
                     return bestMaskAlias;
                 }
             }
@@ -676,6 +682,41 @@ public class BackgroundNotificationPlugin extends Plugin {
                 if (staticBridge != null && staticBridge.getWebView() != null) {
                     staticBridge.getWebView().setBackgroundColor(color);
                 }
+                try {
+                    String taskLabel = null;
+                    try {
+                        taskLabel = activity.getString(R.string.app_name);
+                    } catch (Exception ignored) {}
+                    Bitmap taskIcon = getAppLogoBitmap(activity.getApplicationContext());
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ActivityManager.TaskDescription.Builder tdBuilder =
+                            new ActivityManager.TaskDescription.Builder()
+                                .setPrimaryColor(color)
+                                .setBackgroundColor(color)
+                                .setStatusBarColor(color)
+                                .setNavigationBarColor(color);
+                        if (taskLabel != null && !taskLabel.isEmpty()) {
+                            tdBuilder.setLabel(taskLabel);
+                        }
+                        activity.setTaskDescription(tdBuilder.build());
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        activity.setTaskDescription(
+                            new ActivityManager.TaskDescription(
+                                taskLabel != null ? taskLabel : "أندرو",
+                                taskIcon,
+                                color
+                            )
+                        );
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        activity.setTaskDescription(
+                            new ActivityManager.TaskDescription(
+                                taskLabel != null ? taskLabel : "أندرو",
+                                taskIcon,
+                                color
+                            )
+                        );
+                    }
+                } catch (Exception ignored) {}
             } catch (Exception ignored) {}
         });
     }
@@ -717,6 +758,7 @@ public class BackgroundNotificationPlugin extends Plugin {
         String logoBgColor = call.getString("logoBgColor", "transparent");
         String splashBgColor = call.getString("splashBgColor", "#0f172a");
         String logoMaskColor = call.getString("logoMaskColor", "gold");
+        boolean applyNow = call.getBoolean("applyNow", false);
 
         try {
             persistBrandColorsAndQueueAlias(context, logoBgColor, splashBgColor, logoMaskColor);
@@ -725,6 +767,13 @@ public class BackgroundNotificationPlugin extends Plugin {
             String targetAlias = resolveBestLauncherAlias(logoBgColor, splashBgColor, logoMaskColor);
             String currentAlias = getCurrentEnabledLauncherAlias(context);
             boolean changed = !targetAlias.equals(currentAlias);
+            boolean appliedImmediately = false;
+
+            if (applyNow && changed) {
+                applyPendingLauncherAliasIfNeeded(context);
+                currentAlias = getCurrentEnabledLauncherAlias(context);
+                appliedImmediately = targetAlias.equals(currentAlias);
+            }
 
             call.resolve(
                 new JSObject()
@@ -733,7 +782,11 @@ public class BackgroundNotificationPlugin extends Plugin {
                     .put("alias", targetAlias)
                     .put("currentAlias", currentAlias)
                     .put("changed", changed)
-                    .put("scheduledOnExit", changed)
+                    .put("appliedImmediately", appliedImmediately)
+                    .put("scheduledOnExit", changed && !appliedImmediately)
+                    .put("splashBgColor", splashBgColor)
+                    .put("logoBgColor", logoBgColor)
+                    .put("logoMaskColor", logoMaskColor)
             );
         } catch (Exception e) {
             call.resolve(
@@ -993,7 +1046,15 @@ public class BackgroundNotificationPlugin extends Plugin {
         }
 
         if (whatsappUrl != null && !whatsappUrl.isEmpty()) {
-            Intent waIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(whatsappUrl));
+            String waPkg = findInstalledWhatsAppPackage(context);
+            String resolvedWaUrl = whatsappUrl;
+            if (waPkg == null && resolvedWaUrl.startsWith("whatsapp://")) {
+                resolvedWaUrl = resolvedWaUrl.replaceFirst("^whatsapp://send", "https://api.whatsapp.com/send");
+            }
+            Intent waIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(resolvedWaUrl));
+            if (waPkg != null) {
+                waIntent.setPackage(waPkg);
+            }
             waIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -2704,7 +2765,25 @@ public class BackgroundNotificationPlugin extends Plugin {
     public void checkShortcutPinPermission(PluginCall call) {
         Context context = getContext();
         boolean supported = ShortcutManagerCompat.isRequestPinShortcutSupported(context);
-        call.resolve(new JSObject().put("supported", supported));
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_BRAND, Context.MODE_PRIVATE);
+        boolean notificationsGranted = true;
+        try {
+            notificationsGranted = NotificationManagerCompat.from(context).areNotificationsEnabled();
+        } catch (Exception ignored) {}
+        String currentAlias = getCurrentEnabledLauncherAlias(context);
+        String pendingAlias = prefs.getString(KEY_PENDING_ALIAS, "");
+        call.resolve(
+            new JSObject()
+                .put("supported", supported)
+                .put("dynamicLauncherIcon", true)
+                .put("taskDescriptionSupported", true)
+                .put("notificationsGranted", notificationsGranted)
+                .put("currentAlias", currentAlias)
+                .put("pendingAlias", pendingAlias != null ? pendingAlias : "")
+                .put("splashBgColor", prefs.getString(KEY_SPLASH_BG, "#0f172a"))
+                .put("logoBgColor", prefs.getString(KEY_LOGO_BG, "transparent"))
+                .put("logoMaskColor", prefs.getString(KEY_LOGO_MASK, "gold"))
+        );
     }
 
     @PluginMethod
@@ -3900,27 +3979,24 @@ public class BackgroundNotificationPlugin extends Plugin {
                     outFile
                 );
 
-                String cleanPhone = rawPhone != null ? rawPhone.replaceAll("[^0-9]", "") : "";
-                String targetPkg = null;
-                PackageManager pm = context.getPackageManager();
-                String[] waPackages = new String[]{ "com.whatsapp", "com.whatsapp.w4b" };
-                for (String pkg : waPackages) {
-                    try {
-                        pm.getPackageInfo(pkg, 0);
-                        targetPkg = pkg;
-                        break;
-                    } catch (Exception ignored) {}
-                }
+                String cleanPhone = normalizeWhatsAppPhoneNative(rawPhone);
+                String targetPkg = findInstalledWhatsAppPackage(context);
 
+                android.content.ClipData clipData = android.content.ClipData.newRawUri("image", contentUri);
                 Intent sendIntent = new Intent(Intent.ACTION_SEND);
                 sendIntent.setType(mimeType);
                 sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                sendIntent.setClipData(clipData);
                 if (caption != null && !caption.trim().isEmpty()) {
                     sendIntent.putExtra(Intent.EXTRA_TEXT, caption);
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, caption);
                 }
                 sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
 
                 if (targetPkg != null) {
+                    try {
+                        context.grantUriPermission(targetPkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Exception ignored) {}
                     sendIntent.setPackage(targetPkg);
                     if (!cleanPhone.isEmpty()) {
                         sendIntent.putExtra("jid", cleanPhone + "@s.whatsapp.net");
@@ -3938,11 +4014,13 @@ public class BackgroundNotificationPlugin extends Plugin {
                     .setType(mimeType)
                     .putExtra(Intent.EXTRA_STREAM, contentUri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                chooserBase.setClipData(clipData);
                 if (caption != null && !caption.trim().isEmpty()) {
                     chooserBase.putExtra(Intent.EXTRA_TEXT, caption);
+                    chooserBase.putExtra(Intent.EXTRA_SUBJECT, caption);
                 }
                 Intent chooser = Intent.createChooser(chooserBase, "إرسال الصورة عبر واتساب");
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 context.startActivity(chooser);
                 call.resolve(new JSObject().put("success", true).put("method", "chooser"));
             } catch (Exception e) {
@@ -4017,21 +4095,18 @@ public class BackgroundNotificationPlugin extends Plugin {
                 }
 
                 String mimeType = (hasJpeg && hasPng) ? "image/*" : (hasJpeg ? "image/jpeg" : "image/png");
-                String cleanPhone = rawPhone != null ? rawPhone.replaceAll("[^0-9]", "") : "";
-                String targetPkg = null;
-                PackageManager pm = context.getPackageManager();
-                String[] waPackages = new String[]{ "com.whatsapp", "com.whatsapp.w4b" };
-                for (String pkg : waPackages) {
-                    try {
-                        pm.getPackageInfo(pkg, 0);
-                        targetPkg = pkg;
-                        break;
-                    } catch (Exception ignored) {}
+                String cleanPhone = normalizeWhatsAppPhoneNative(rawPhone);
+                String targetPkg = findInstalledWhatsAppPackage(context);
+
+                android.content.ClipData clipData = android.content.ClipData.newRawUri("images", contentUris.get(0));
+                for (int i = 1; i < contentUris.size(); i++) {
+                    clipData.addItem(new android.content.ClipData.Item(contentUris.get(i)));
                 }
 
                 boolean isMultiple = contentUris.size() > 1;
                 Intent sendIntent = new Intent(isMultiple ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND);
                 sendIntent.setType(mimeType);
+                sendIntent.setClipData(clipData);
                 if (isMultiple) {
                     sendIntent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, contentUris);
                 } else {
@@ -4039,10 +4114,16 @@ public class BackgroundNotificationPlugin extends Plugin {
                 }
                 if (caption != null && !caption.trim().isEmpty()) {
                     sendIntent.putExtra(Intent.EXTRA_TEXT, caption);
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, caption);
                 }
                 sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
 
                 if (targetPkg != null) {
+                    for (Uri u : contentUris) {
+                        try {
+                            context.grantUriPermission(targetPkg, u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } catch (Exception ignored) {}
+                    }
                     sendIntent.setPackage(targetPkg);
                     if (!cleanPhone.isEmpty()) {
                         sendIntent.putExtra("jid", cleanPhone + "@s.whatsapp.net");
@@ -4059,6 +4140,7 @@ public class BackgroundNotificationPlugin extends Plugin {
                 Intent chooserBase = new Intent(isMultiple ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND)
                     .setType(mimeType)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                chooserBase.setClipData(clipData);
                 if (isMultiple) {
                     chooserBase.putParcelableArrayListExtra(Intent.EXTRA_STREAM, contentUris);
                 } else {
@@ -4066,9 +4148,10 @@ public class BackgroundNotificationPlugin extends Plugin {
                 }
                 if (caption != null && !caption.trim().isEmpty()) {
                     chooserBase.putExtra(Intent.EXTRA_TEXT, caption);
+                    chooserBase.putExtra(Intent.EXTRA_SUBJECT, caption);
                 }
                 Intent chooser = Intent.createChooser(chooserBase, "إرسال الصور عبر واتساب");
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 context.startActivity(chooser);
                 call.resolve(new JSObject().put("success", true).put("method", "chooser").put("count", contentUris.size()));
             } catch (Exception e) {
@@ -4077,6 +4160,104 @@ public class BackgroundNotificationPlugin extends Plugin {
                     .put("error", e.getMessage() != null ? e.getMessage() : "تعذر مشاركة الصور عبر واتساب."));
             }
         });
+    }
+
+    private static String findInstalledWhatsAppPackage(Context context) {
+        PackageManager pm = context.getPackageManager();
+        String[] waPackages = new String[]{ "com.whatsapp", "com.whatsapp.w4b" };
+        for (String pkg : waPackages) {
+            try {
+                pm.getPackageInfo(pkg, 0);
+                return pkg;
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    private static String normalizeWhatsAppPhoneNative(String rawPhone) {
+        if (rawPhone == null || rawPhone.trim().isEmpty()) return "";
+        StringBuilder ascii = new StringBuilder();
+        for (int i = 0; i < rawPhone.length(); i++) {
+            char c = rawPhone.charAt(i);
+            if (c >= '\u0660' && c <= '\u0669') {
+                ascii.append((char) ('0' + (c - '\u0660')));
+            } else if (c >= '\u06F0' && c <= '\u06F9') {
+                ascii.append((char) ('0' + (c - '\u06F0')));
+            } else if (c >= '0' && c <= '9') {
+                ascii.append(c);
+            }
+        }
+        String digits = ascii.toString();
+        if (digits.startsWith("00")) digits = digits.substring(2);
+        if (digits.length() == 11 && digits.startsWith("01")) {
+            digits = "2" + digits;
+        } else if (
+            digits.length() == 10 &&
+            (digits.startsWith("10") ||
+             digits.startsWith("11") ||
+             digits.startsWith("12") ||
+             digits.startsWith("15"))
+        ) {
+            digits = "20" + digits;
+        }
+        return digits;
+    }
+
+    @PluginMethod
+    public void openWhatsAppChat(PluginCall call) {
+        final Context context = getContext().getApplicationContext();
+        final String rawPhone = call.getString("phone", "");
+        final String text = call.getString("text", "");
+        final String cleanPhone = normalizeWhatsAppPhoneNative(rawPhone);
+
+        StringBuilder query = new StringBuilder();
+        try {
+            if (!cleanPhone.isEmpty()) {
+                query.append("phone=").append(java.net.URLEncoder.encode(cleanPhone, "UTF-8"));
+            }
+            if (text != null && !text.isEmpty()) {
+                if (query.length() > 0) query.append("&");
+                String encodedText = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20");
+                query.append("text=").append(encodedText);
+            }
+        } catch (Exception ignored) {}
+
+        String qStr = query.toString();
+        String schemeUrl = qStr.isEmpty() ? "whatsapp://send" : "whatsapp://send?" + qStr;
+        String webFallbackUrl = qStr.isEmpty() ? "https://api.whatsapp.com/send" : "https://api.whatsapp.com/send?" + qStr;
+
+        String targetPkg = findInstalledWhatsAppPackage(context);
+        if (targetPkg != null) {
+            try {
+                Intent waIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(schemeUrl));
+                waIntent.setPackage(targetPkg);
+                waIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(waIntent);
+                call.resolve(new JSObject().put("opened", true).put("method", targetPkg));
+                return;
+            } catch (Exception ignored) {
+                // Try generic scheme or web fallback below
+            }
+        }
+
+        try {
+            Intent genericIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(schemeUrl));
+            genericIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(genericIntent);
+            call.resolve(new JSObject().put("opened", true).put("method", "whatsapp_scheme"));
+            return;
+        } catch (Exception ignored) {}
+
+        try {
+            Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(webFallbackUrl));
+            browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(browserIntent);
+            call.resolve(new JSObject().put("opened", true).put("method", "api_whatsapp_fallback"));
+        } catch (Exception e) {
+            call.resolve(new JSObject()
+                .put("opened", false)
+                .put("error", e.getMessage() != null ? e.getMessage() : "تعذر فتح واتساب."));
+        }
     }
 
     @PluginMethod
@@ -4785,5 +4966,325 @@ public class BackgroundNotificationPlugin extends Plugin {
                 }
             }
         });
+    }
+
+    private JSObject buildBiometricCapabilitiesObject(Context context) {
+        JSObject out = new JSObject();
+        PackageManager pm = context.getPackageManager();
+        boolean hasFaceHw = false;
+        boolean hasFingerprintHw = false;
+        boolean hasIrisHw = false;
+
+        try {
+            hasFingerprintHw = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT);
+        } catch (Exception ignored) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                hasFaceHw = pm.hasSystemFeature(PackageManager.FEATURE_FACE);
+            } catch (Exception ignored) {}
+            try {
+                hasIrisHw = pm.hasSystemFeature(PackageManager.FEATURE_IRIS);
+            } catch (Exception ignored) {}
+        } else {
+            try {
+                hasFaceHw = pm.hasSystemFeature("android.hardware.biometrics.face");
+            } catch (Exception ignored) {}
+        }
+
+        boolean deviceSecure = false;
+        try {
+            KeyguardManager km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    deviceSecure = km.isDeviceSecure();
+                } else {
+                    deviceSecure = km.isKeyguardSecure();
+                }
+            }
+        } catch (Exception ignored) {}
+
+        int strongStatus = BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE;
+        int weakStatus = BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE;
+        try {
+            BiometricManager bm = BiometricManager.from(context);
+            strongStatus = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG);
+            weakStatus = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK);
+        } catch (Exception ignored) {}
+
+        boolean strongAvailable = strongStatus == BiometricManager.BIOMETRIC_SUCCESS;
+        boolean weakAvailable = weakStatus == BiometricManager.BIOMETRIC_SUCCESS;
+        boolean isAvailable = strongAvailable || weakAvailable;
+        boolean notEnrolled =
+            !isAvailable &&
+            (weakStatus == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
+                strongStatus == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED);
+        boolean hwUnavailable =
+            !isAvailable &&
+            !notEnrolled &&
+            (weakStatus == BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ||
+                weakStatus == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ||
+                weakStatus == BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED);
+        boolean securityUpdateRequired =
+            !isAvailable &&
+            (weakStatus == BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED ||
+                strongStatus == BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED);
+
+        // Class 2 Face Unlock is included in BIOMETRIC_WEAK on Android OEMs (Samsung, Xiaomi, Oppo, etc.)
+        boolean effectiveHasFace = hasFaceHw || hasIrisHw || (weakAvailable && !strongAvailable);
+        boolean effectiveHasFingerprint = hasFingerprintHw || strongAvailable;
+        if (!hasFaceHw && !hasFingerprintHw && !hasIrisHw && isAvailable) {
+            effectiveHasFingerprint = true;
+            effectiveHasFace = weakAvailable;
+        }
+
+        boolean weakFaceOnlyMode = weakAvailable && (hasFaceHw || hasIrisHw || !strongAvailable);
+
+        out.put("isAvailable", isAvailable);
+        out.put("strongAvailable", strongAvailable);
+        out.put("weakAvailable", weakAvailable);
+        out.put("strongStatus", strongStatus);
+        out.put("weakStatus", weakStatus);
+        out.put("hasFace", effectiveHasFace);
+        out.put("hasFingerprint", effectiveHasFingerprint);
+        out.put("hasIris", hasIrisHw);
+        out.put("hasFaceHardware", hasFaceHw);
+        out.put("hasFingerprintHardware", hasFingerprintHw);
+        out.put("weakFaceOnlyMode", weakFaceOnlyMode);
+        out.put("deviceSecure", deviceSecure);
+        out.put("notEnrolled", notEnrolled);
+        out.put("hardwareUnavailable", hwUnavailable);
+        out.put("securityUpdateRequired", securityUpdateRequired);
+        out.put("sdkInt", Build.VERSION.SDK_INT);
+        return out;
+    }
+
+    @PluginMethod
+    public void getBiometricCapabilities(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context == null) {
+                call.resolve(new JSObject().put("isAvailable", false).put("error", "تعذر الوصول إلى سياق التطبيق."));
+                return;
+            }
+            call.resolve(buildBiometricCapabilitiesObject(context));
+        } catch (Exception e) {
+            call.resolve(new JSObject()
+                .put("isAvailable", false)
+                .put("error", e.getMessage() != null ? e.getMessage() : "تعذر فحص مستشعر البصمة."));
+        }
+    }
+
+    @PluginMethod
+    public void verifyBiometric(PluginCall call) {
+        Activity rawActivity = getActivity();
+        Context context = getContext();
+        if (rawActivity == null || context == null || !(rawActivity instanceof FragmentActivity)) {
+            call.resolve(new JSObject()
+                .put("success", false)
+                .put("hardwareUnavailable", true)
+                .put("error", "تعذر فتح نافذة المصادقة الحيوية حالياً."));
+            return;
+        }
+
+        final FragmentActivity activity = (FragmentActivity) rawActivity;
+        final String mode = call.getString("mode", "both");
+        final String title = call.getString("title", "التحقق من الهوية");
+        final String subtitle = call.getString("subtitle", "");
+        final String description = call.getString("description", "");
+        final String negativeText = call.getString("negativeButtonText", "إلغاء");
+        final boolean requestConfirmation = call.getBoolean("confirmationRequired", false);
+
+        final JSObject caps = buildBiometricCapabilitiesObject(context);
+        final boolean strongAvailable = caps.optBoolean("strongAvailable", false);
+        final boolean weakAvailable = caps.optBoolean("weakAvailable", false);
+        final boolean isAvailable = caps.optBoolean("isAvailable", false);
+        final boolean notEnrolled = caps.optBoolean("notEnrolled", false);
+
+        if (!isAvailable) {
+            call.resolve(new JSObject()
+                .put("success", false)
+                .put("notEnrolled", notEnrolled)
+                .put("hardwareUnavailable", !notEnrolled)
+                .put("error", notEnrolled
+                    ? "لم يتم تسجيل بصمة وجه أو إصبع في إعدادات الهاتف بعد."
+                    : "المصادقة الحيوية غير متاحة حالياً على هذا الجهاز."));
+            return;
+        }
+
+        // CRITICAL FIX: Android 2D Face Unlock on most OEMs (Samsung/Xiaomi/Oppo/Realme/Vivo)
+        // is Class 2 (BIOMETRIC_WEAK). Using BIOMETRIC_STRONG silently excludes Face Unlock and
+        // only triggers Fingerprint! For "face" and "both", ALWAYS allow BIOMETRIC_WEAK and
+        // disable explicit confirmation tap so Face Unlock works seamlessly.
+        final int authenticators;
+        final boolean allowNoConfirmation;
+        if ("fingerprint".equals(mode)) {
+            if (strongAvailable) {
+                authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG;
+                allowNoConfirmation = true;
+            } else {
+                authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK;
+                allowNoConfirmation = !requestConfirmation;
+            }
+        } else {
+            // "face" or "both"
+            if (weakAvailable) {
+                authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK;
+            } else {
+                authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG;
+            }
+            allowNoConfirmation = !requestConfirmation;
+        }
+
+        final String usedLevel = authenticators == BiometricManager.Authenticators.BIOMETRIC_WEAK
+            ? "BIOMETRIC_WEAK"
+            : "BIOMETRIC_STRONG";
+
+        activity.runOnUiThread(() -> {
+            final java.util.concurrent.atomic.AtomicBoolean settled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+            try {
+                java.util.concurrent.Executor executor = ContextCompat.getMainExecutor(activity);
+                BiometricPrompt biometricPrompt = new BiometricPrompt(
+                    activity,
+                    executor,
+                    new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                            super.onAuthenticationSucceeded(result);
+                            if (settled.compareAndSet(false, true)) {
+                                JSObject res = new JSObject()
+                                    .put("success", true)
+                                    .put("modeUsed", mode)
+                                    .put("authenticatorLevel", usedLevel)
+                                    .put("authenticationType", result.getAuthenticationType());
+                                call.resolve(res);
+                            }
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                            super.onAuthenticationError(errorCode, errString);
+                            if (settled.compareAndSet(false, true)) {
+                                boolean cancelled =
+                                    errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                                    errorCode == BiometricPrompt.ERROR_CANCELED;
+                                boolean lockout =
+                                    errorCode == BiometricPrompt.ERROR_LOCKOUT ||
+                                    errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT;
+                                boolean noBio =
+                                    errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS ||
+                                    errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL;
+                                boolean hwUnavail =
+                                    errorCode == BiometricPrompt.ERROR_HW_UNAVAILABLE ||
+                                    errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT;
+
+                                String message;
+                                if (cancelled) {
+                                    message = "تم إلغاء التحقق الحيوي.";
+                                } else if (errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT) {
+                                    message = "تم قفل البصمة مؤقتاً لكثرة المحاولات. استخدم رمز القفل (PIN) لفتح التطبيق.";
+                                } else if (errorCode == BiometricPrompt.ERROR_LOCKOUT) {
+                                    message = "محاولات كثيرة فاشلة. انتظر 30 ثانية ثم أعد المحاولة أو استخدم رمز PIN.";
+                                } else if (noBio) {
+                                    message = "لم يتم تسجيل بصمة وجه أو إصبع في إعدادات الهاتف.";
+                                } else if (hwUnavail) {
+                                    message = "مستشعر البصمة أو الوجه غير متاح حالياً.";
+                                } else {
+                                    message = errString != null && errString.length() > 0
+                                        ? errString.toString()
+                                        : "تعذر التحقق الحيوي.";
+                                }
+
+                                call.resolve(new JSObject()
+                                    .put("success", false)
+                                    .put("cancelled", cancelled)
+                                    .put("lockout", lockout)
+                                    .put("notEnrolled", noBio)
+                                    .put("hardwareUnavailable", hwUnavail)
+                                    .put("errorCode", errorCode)
+                                    .put("modeUsed", mode)
+                                    .put("authenticatorLevel", usedLevel)
+                                    .put("error", message));
+                            }
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            super.onAuthenticationFailed();
+                            // Let BiometricPrompt stay open for retries until success, cancel, or lockout.
+                        }
+                    }
+                );
+
+                BiometricPrompt.PromptInfo.Builder promptBuilder = new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(title != null && !title.isEmpty() ? title : "التحقق من الهوية")
+                    .setNegativeButtonText(negativeText != null && !negativeText.isEmpty() ? negativeText : "إلغاء")
+                    .setAllowedAuthenticators(authenticators);
+
+                if (subtitle != null && !subtitle.isEmpty()) {
+                    promptBuilder.setSubtitle(subtitle);
+                }
+                if (description != null && !description.isEmpty()) {
+                    promptBuilder.setDescription(description);
+                }
+                if (allowNoConfirmation) {
+                    promptBuilder.setConfirmationRequired(false);
+                }
+
+                biometricPrompt.authenticate(promptBuilder.build());
+            } catch (Exception e) {
+                if (settled.compareAndSet(false, true)) {
+                    call.resolve(new JSObject()
+                        .put("success", false)
+                        .put("modeUsed", mode)
+                        .put("error", e.getMessage() != null ? e.getMessage() : "تعذر تشغيل مستشعر البصمة أو الوجه."));
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openSecuritySettings(PluginCall call) {
+        Activity activity = getActivity();
+        Context context = getContext();
+        if (context == null) {
+            call.resolve(new JSObject().put("opened", false));
+            return;
+        }
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                intent = new Intent(Settings.ACTION_BIOMETRIC_ENROLL);
+                intent.putExtra(
+                    Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK
+                );
+            } else {
+                intent = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (activity != null) {
+                activity.startActivity(intent);
+            } else {
+                context.startActivity(intent);
+            }
+            call.resolve(new JSObject().put("opened", true));
+        } catch (Exception firstErr) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (activity != null) {
+                    activity.startActivity(fallback);
+                } else {
+                    context.startActivity(fallback);
+                }
+                call.resolve(new JSObject().put("opened", true));
+            } catch (Exception secondErr) {
+                call.resolve(new JSObject()
+                    .put("opened", false)
+                    .put("error", secondErr.getMessage() != null ? secondErr.getMessage() : "تعذر فتح إعدادات الأمان."));
+            }
+        }
     }
 }

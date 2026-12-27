@@ -245,6 +245,14 @@ jobs:
             echo "::error::App.xcworkspace/contents.xcworkspacedata not found after CocoaPods install"
             exit 1
           fi
+          if [ ! -f "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig" ]; then
+            echo "::error::Pods-App.release.xcconfig not found after CocoaPods install"
+            exit 1
+          fi
+          if [ ! -f "App/public/index.html" ]; then
+            echo "::error::ios/App/App/public/index.html missing after cap copy ios"
+            exit 1
+          fi
       - name: Build Unsigned iOS App Bundle
         run: |
           set -euo pipefail
@@ -266,6 +274,8 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO \
             ENABLE_BITCODE=NO \
             ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            CLANG_ENABLE_EXPLICIT_MODULES=NO \
+            SWIFT_ENABLE_EXPLICIT_MODULES=NO \
             CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES \
             CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO \
             GCC_WARN_INHIBIT_ALL_WARNINGS=YES \
@@ -283,14 +293,15 @@ jobs:
           set -e
           if [ "$XC_STATUS" -ne 0 ]; then
             echo "::error::xcodebuild failed with status $XC_STATUS"
-            grep -E "(error:|fatal error:|BUILD FAILED)" /tmp/xcodebuild-ios.log | tail -n 60 || true
-            tail -n 100 /tmp/xcodebuild-ios.log || true
+            grep -E "(error:|fatal error:|BUILD FAILED)" /tmp/xcodebuild-ios.log | tail -n 80 || true
+            tail -n 120 /tmp/xcodebuild-ios.log || true
             exit "$XC_STATUS"
           fi
       - name: Package IPA Payload
         run: |
           set -euo pipefail
           APP_VER=$(node -e "console.log(require('./package.json').version || '1.0.0')")
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
           APP_BUNDLE=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1 || true)
           if [ -z "$APP_BUNDLE" ]; then
             APP_BUNDLE=$(find build/DerivedData -name "*.app" -type d | head -n 1 || true)
@@ -300,22 +311,49 @@ jobs:
             find build/DerivedData -maxdepth 4 2>/dev/null || true
             exit 1
           fi
+          if [ ! -f "$APP_BUNDLE/Info.plist" ] || [ ! -f "$APP_BUNDLE/public/index.html" ]; then
+            echo "::error::Compiled .app bundle is missing Info.plist or public/index.html"
+            ls -la "$APP_BUNDLE" || true
+            exit 1
+          fi
+          if [ ! -f "$APP_BUNDLE/Assets.car" ]; then
+            echo "::warning::Assets.car not found inside $APP_BUNDLE"
+          fi
           rm -rf build/Payload
           mkdir -p build/Payload
           cp -R "$APP_BUNDLE" build/Payload/
-          cd build && zip -qry "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa" Payload
-          ls -lh "Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa"
+          IPA_NAME="Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa"
+          cd build
+          zip -qryy "$IPA_NAME" Payload
+          unzip -tq "$IPA_NAME"
+          ls -lh "$IPA_NAME"
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Andrew-Tailor-iOS-IPA
           path: build/*.ipa
           if-no-files-found: error
+      - name: Publish Direct IPA to GitHub Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${APP_VER}"
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" build/*.ipa --clobber && exit 0
+            else
+              gh release create "$TAG" build/*.ipa --title "Andrew Tailor $TAG" --notes "ملف آيفون IPA" --latest && exit 0
+              gh release upload "$TAG" build/*.ipa --clobber && exit 0
+            fi
+            sleep 3
+          done
+          exit 1
 
   publish_release:
     name: Publish Direct Installers (Release)
-    needs: [android, windows, ios]
-    if: always() && (needs.android.result == 'success' || needs.windows.result == 'success' || needs.ios.result == 'success')
+    needs: [android, windows]
+    if: always() && (needs.android.result == 'success' || needs.windows.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
@@ -334,14 +372,18 @@ jobs:
           TAG="v${APP_VER}"
           rm -rf release_flat
           mkdir -p release_flat
-          find release_assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.ipa" -o -name "Andrew_App_Update_Package.zip" -o -name "Andrew_App_Update_Meta.json" \) -print0 | while IFS= read -r -d '' file; do
+          find release_assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "Andrew_App_Update_Package.zip" -o -name "Andrew_App_Update_Meta.json" \) -print0 | while IFS= read -r -d '' file; do
             cp "$file" release_flat/
           done
           if [ -n "$(ls -A release_flat)" ]; then
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" release_flat/* --clobber
-            else
-              gh release create "$TAG" release_flat/* --title "Andrew Tailor $TAG" --notes "إصدار موحّد لجميع المنصات (APK / EXE / IPA)" --latest \
-                || gh release upload "$TAG" release_flat/* --clobber
-            fi
+            for attempt in 1 2 3; do
+              if gh release view "$TAG" >/dev/null 2>&1; then
+                gh release upload "$TAG" release_flat/* --clobber && exit 0
+              else
+                gh release create "$TAG" release_flat/* --title "Andrew Tailor $TAG" --notes "إصدار موحّد لجميع المنصات (APK / EXE / IPA)" --latest && exit 0
+                gh release upload "$TAG" release_flat/* --clobber && exit 0
+              fi
+              sleep 3
+            done
           fi
+

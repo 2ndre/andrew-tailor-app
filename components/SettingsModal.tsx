@@ -137,6 +137,7 @@ import {
   openExternalUrl,
   getNativeBackgroundNotificationsPlugin,
 } from "../services/platformService";
+import { openWhatsAppChat } from "../services/whatsappService";
 import {
   connectWebBluetooth,
   connectWebSerial,
@@ -173,8 +174,9 @@ import {
   unenrollBiometric,
   isBiometricSupported,
   getBiometricInfo,
-  authenticateWithFace,
-  authenticateWithFingerprint,
+  authenticateBiometricDetailed,
+  getLastBiometricResult,
+  openBiometricSettings,
   BiometricInfo,
 } from "../services/biometricService";
 import {
@@ -2666,10 +2668,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                   formData.appName || "أندرو"
                                 )
                             : "";
-                          const url = `https://wa.me/?text=${encodeURIComponent(
-                            text
-                          )}`;
-                          void openExternalUrl(url);
+                          void openWhatsAppChat({ text });
                         }}
                         className="w-full py-3 bg-slate-100 dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-900/20 text-slate-600 hover:text-amber-600 dark:text-slate-300 dark:hover:text-amber-400 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition border border-dashed border-slate-300 dark:border-slate-700 hover:border-amber-400"
                       >
@@ -3076,11 +3075,15 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                         variant: "success",
                                       });
                                     } else {
-                                      playError();
-                                      hapticNotificationError();
+                                      const lastRes = getLastBiometricResult();
+                                      if (!lastRes?.cancelled) {
+                                        playError();
+                                        hapticNotificationError();
+                                      }
                                       showDialog({
-                                        title: "لم تكتمل العملية",
+                                        title: lastRes?.cancelled ? "تم إلغاء التحقق" : "لم تكتمل العملية",
                                         message:
+                                          lastRes?.message ||
                                           "تم إلغاء التحقق من البصمة أو لم يتمكن النظام من إنشاء مفتاح مصادقة لهذا الجهاز.",
                                         variant: "info",
                                       });
@@ -3179,8 +3182,12 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                   type="button"
                                   onClick={async () => {
                                     playClick();
-                                    const ok = await authenticateWithFace(formData.appName, "اختبار بصمة الوجه (Face ID)");
-                                    if (ok) {
+                                    const res = await authenticateBiometricDetailed(
+                                      "face",
+                                      formData.appName,
+                                      "اختبار بصمة الوجه (Face ID / Face Unlock)"
+                                    );
+                                    if (res.success) {
                                       playSuccess();
                                       hapticNotificationSuccess();
                                       showDialog({
@@ -3189,11 +3196,15 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                         variant: "success",
                                       });
                                     } else {
-                                      playError();
-                                      hapticNotificationError();
+                                      if (!res.cancelled) {
+                                        playError();
+                                        hapticNotificationError();
+                                      }
                                       showDialog({
-                                        title: "تعذر التحقق",
-                                        message: "لم تكتمل مصادقة بصمة الوجه أو تم إلغاؤها من النظام.",
+                                        title: res.cancelled ? "تم إلغاء التحقق" : "تعذر التحقق",
+                                        message:
+                                          res.message ||
+                                          "لم تكتمل مصادقة بصمة الوجه أو تم إلغاؤها من النظام.",
                                         variant: "info",
                                       });
                                     }
@@ -3208,8 +3219,12 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                   type="button"
                                   onClick={async () => {
                                     playClick();
-                                    const ok = await authenticateWithFingerprint(formData.appName, "اختبار بصمة الإصبع");
-                                    if (ok) {
+                                    const res = await authenticateBiometricDetailed(
+                                      "fingerprint",
+                                      formData.appName,
+                                      "اختبار بصمة الإصبع"
+                                    );
+                                    if (res.success) {
                                       playSuccess();
                                       hapticNotificationSuccess();
                                       showDialog({
@@ -3218,11 +3233,15 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                         variant: "success",
                                       });
                                     } else {
-                                      playError();
-                                      hapticNotificationError();
+                                      if (!res.cancelled) {
+                                        playError();
+                                        hapticNotificationError();
+                                      }
                                       showDialog({
-                                        title: "تعذر التحقق",
-                                        message: "لم تكتمل مصادقة بصمة الإصبع أو تم إلغاؤها من النظام.",
+                                        title: res.cancelled ? "تم إلغاء التحقق" : "تعذر التحقق",
+                                        message:
+                                          res.message ||
+                                          "لم تكتمل مصادقة بصمة الإصبع أو تم إلغاؤها من النظام.",
                                         variant: "info",
                                       });
                                     }
@@ -3233,6 +3252,41 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                                   <span>اختبار بصمة الإصبع</span>
                                 </button>
                               </div>
+
+                              {Capacitor.isNativePlatform() && (
+                                <div className="flex items-center justify-between gap-2 pt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                                  <span>
+                                    {Capacitor.getPlatform() === "android"
+                                      ? "يدعم أندرويد الآن بصمة الوجه المرنة (BIOMETRIC_WEAK) بدون تأكيد إضافي."
+                                      : "يدعم آيفون Face ID و Touch ID مباشرة عبر LocalAuthentication."}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      playClick();
+                                      await openBiometricSettings();
+                                    }}
+                                    className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold shrink-0 cursor-pointer"
+                                  >
+                                    إعدادات الأمان
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {!formData.enableBiometric && deviceBioInfo?.notEnrolled && Capacitor.isNativePlatform() && (
+                            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[10.5px] text-amber-700 dark:text-amber-300">
+                              <span>أضف بصمة وجه أو إصبع في إعدادات الجهاز لتفعيلها هنا.</span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  playClick();
+                                  await openBiometricSettings();
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-amber-500 text-white hover:bg-amber-600 font-bold shrink-0 cursor-pointer"
+                              >
+                                فتح الإعدادات
+                              </button>
                             </div>
                           )}
                         </div>

@@ -33,9 +33,15 @@ import {
   shareGalleryImagesBatchNativeOrWeb,
 } from "../../services/galleryStudioService";
 
+import {
+  getWhatsAppEnvironment,
+  getWhatsAppEnvironmentLabel,
+} from "../../services/whatsappService";
+
 interface GalleryWhatsAppModalProps {
   target: GalleryItem | null;
   targets?: GalleryItem[];
+  initialOnlySlideId?: string | null;
   settings: AppSettings;
   databaseRecipients: WhatsAppRecipientEntry[];
   onClose: () => void;
@@ -46,6 +52,7 @@ interface GalleryWhatsAppModalProps {
 export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
   target,
   targets,
+  initialOnlySlideId,
   settings,
   databaseRecipients,
   onClose,
@@ -145,22 +152,42 @@ export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
   }, []);
 
   const targetsKey = useMemo(
-    () => effectiveTargets.map((t) => `${t.id}:${t.extraImages?.length || 0}`).join(","),
-    [effectiveTargets]
+    () =>
+      `${effectiveTargets.map((t) => `${t.id}:${t.extraImages?.length || 0}`).join(",")}|${initialOnlySlideId || ""}`,
+    [effectiveTargets, initialOnlySlideId]
   );
+
+  const waEnv = useMemo(() => getWhatsAppEnvironment(), []);
+  const waEnvLabel = useMemo(() => getWhatsAppEnvironmentLabel(waEnv), [waEnv]);
 
   useEffect(() => {
     if (!isOpen || !primaryItem) return;
-    setExcludedSlideIds(new Set());
-    const shopLabel = settings?.appName?.trim() || "أندرو";
-    const totalCount = allSlides.length;
-    if (effectiveTargets.length > 1) {
-      setWaCaption(
-        `مرحباً {name}، نشاركك مجموعة صور (${totalCount} صور من ${effectiveTargets.length} موديلات) من ${shopLabel}.`
+    if (
+      initialOnlySlideId &&
+      allSlides.some((s) => s.id === initialOnlySlideId)
+    ) {
+      setExcludedSlideIds(
+        new Set(
+          allSlides
+            .filter((s) => s.id !== initialOnlySlideId)
+            .map((s) => s.id)
+        )
       );
-    } else if (totalCount > 1) {
+    } else {
+      setExcludedSlideIds(new Set());
+    }
+    const shopLabel = settings?.appName?.trim() || "أندرو";
+    const initialCount =
+      initialOnlySlideId && allSlides.some((s) => s.id === initialOnlySlideId)
+        ? 1
+        : allSlides.length;
+    if (effectiveTargets.length > 1 && initialCount > 1) {
       setWaCaption(
-        `مرحباً {name}، نشاركك مجموعة صور (${totalCount} صور) لموديل (${primaryItem.title || "عمل تفصيل"}) من ${shopLabel}.`
+        `مرحباً {name}، نشاركك مجموعة صور (${initialCount} صور من ${effectiveTargets.length} موديلات) من ${shopLabel}.`
+      );
+    } else if (initialCount > 1) {
+      setWaCaption(
+        `مرحباً {name}، نشاركك مجموعة صور (${initialCount} صور) لموديل (${primaryItem.title || "عمل تفصيل"}) من ${shopLabel}.`
       );
     } else {
       setWaCaption(
@@ -171,7 +198,14 @@ export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
     setWaSourceTab("database");
     void refreshCallLogs();
     void refreshPhoneContacts();
-  }, [isOpen, targetsKey, settings?.appName, refreshCallLogs, refreshPhoneContacts]);
+  }, [
+    isOpen,
+    targetsKey,
+    initialOnlySlideId,
+    settings?.appName,
+    refreshCallLogs,
+    refreshPhoneContacts,
+  ]);
 
   const linkedCustomer = useMemo(() => {
     const withPhone = effectiveTargets.find((it) => Boolean(it.customerPhone?.trim()));
@@ -298,13 +332,47 @@ export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
         cleanName,
         personalized
       );
-      if (res.success) {
+      if (res.cancelled) {
+        onToast(res.infoMessage || "تم إلغاء المشاركة.", "info");
+      } else if (res.success) {
         const unlinkedIds = effectiveTargets
           .filter((it) => !it.customerPhone && !it.customerName)
           .map((it) => it.id);
-        if (unlinkedIds.length > 0) {
+        if (unlinkedIds.length > 0 && phone.trim()) {
           onAttachCustomer(unlinkedIds, cleanName, phone);
         }
+        playSuccess();
+        hapticNotificationSuccess();
+        onToast(res.infoMessage, "success");
+        onClose();
+      } else {
+        playError();
+        onToast(res.infoMessage, "error");
+      }
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleDirectWhatsAppNoPhone = async () => {
+    if (activeSlides.length === 0 || isSending) return;
+    playClick();
+    setIsSending(true);
+    try {
+      const personalized = waCaption
+        .replace(/{name}/g, "عميلنا العزيز")
+        .replace(/\s+/g, " ")
+        .trim();
+      const res = await sendGalleryImagesToWhatsApp(
+        activeSlides,
+        "",
+        "",
+        personalized,
+        { allowWithoutPhone: true }
+      );
+      if (res.cancelled) {
+        onToast(res.infoMessage || "تم إلغاء المشاركة.", "info");
+      } else if (res.success) {
         playSuccess();
         hapticNotificationSuccess();
         onToast(res.infoMessage, "success");
@@ -332,7 +400,12 @@ export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
       );
       if (ok) {
         playSuccess();
-        onToast(`تم تجهيز ${activeSlides.length} صور للمشاركة دفعة واحدة.`, "success");
+        onToast(
+          activeSlides.length > 1
+            ? `تم تجهيز ${activeSlides.length} صور للمشاركة دفعة واحدة.`
+            : "تم تجهيز الصورة للمشاركة.",
+          "success"
+        );
       } else {
         playError();
         onToast("تعذر مشاركة الصور حالياً.", "error");
@@ -354,15 +427,22 @@ export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
     }
   };
 
+  const sendModeLabel =
+    effectiveTargets.length > 1
+      ? `تحديد متعدد (${effectiveTargets.length} موديلات)`
+      : allSlides.length > 1 && activeSlides.length > 1
+      ? "إرسال صور المجموعة دفعة واحدة"
+      : "صورة منفردة";
+
   const headerTitle =
     activeSlides.length > 1
       ? `إرسال ${activeSlides.length} صور دفعة واحدة عبر واتساب`
-      : "إرسال الصورة عبر واتساب";
+      : "إرسال صورة عبر واتساب";
 
   const headerSubtitle =
     effectiveTargets.length > 1
-      ? `${effectiveTargets.length} موديلات مختارة · ${activeSlides.length} / ${allSlides.length} صورة محددة`
-      : `${primaryItem.title}${allSlides.length > 1 ? ` · ${activeSlides.length} / ${allSlides.length} صورة` : ""}`;
+      ? `${effectiveTargets.length} موديلات مختارة · ${activeSlides.length} / ${allSlides.length} صورة · ${waEnvLabel}`
+      : `${primaryItem.title}${allSlides.length > 1 ? ` · ${activeSlides.length} / ${allSlides.length} صورة` : ""} · ${waEnvLabel}`;
 
   return (
     <div
@@ -407,27 +487,39 @@ export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={isSending || activeSlides.length === 0}
+              onClick={() => void handleDirectWhatsAppNoPhone()}
+              title="فتح واتساب لاختيار المحادثة مباشرة بدون رقم محفوظ"
+              className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 text-emerald-700 dark:text-emerald-300 text-[11px] font-black flex items-center gap-1.5 whitespace-nowrap transition"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">اختيار من واتساب</span>
+            </button>
+            <button
+              type="button"
+              disabled={isSending || activeSlides.length === 0}
+              onClick={() => void handleShareBatch()}
+              title={
+                activeSlides.length > 1
+                  ? "مشاركة الصور دفعة واحدة"
+                  : "مشاركة الصورة"
+              }
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
             {allSlides.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  disabled={isSending || activeSlides.length === 0}
-                  onClick={() => void handleShareBatch()}
-                  title="مشاركة الصور دفعة واحدة"
-                  className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition"
-                >
-                  <Share2 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  disabled={isSending || activeSlides.length === 0}
-                  onClick={() => void handleDownloadBatch()}
-                  title="تنزيل كل الصور"
-                  className="hidden sm:flex min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 items-center justify-center transition"
-                >
-                  <Download className="w-4 h-4" />
-                </button>
-              </>
+              <button
+                type="button"
+                disabled={isSending || activeSlides.length === 0}
+                onClick={() => void handleDownloadBatch()}
+                title="تنزيل كل الصور"
+                className="hidden sm:flex min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 items-center justify-center transition"
+              >
+                <Download className="w-4 h-4" />
+              </button>
             )}
             <button
               type="button"
@@ -445,7 +537,7 @@ export const GalleryWhatsAppModal: React.FC<GalleryWhatsAppModalProps> = ({
           <div className="px-5 py-2.5 bg-slate-50/80 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 shrink-0">
             <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-2">
               <span className="tabular-nums">
-                الصور المرفقة ({activeSlides.length} من {allSlides.length}) — اضغط لاستبعاد أو تضمين أي صورة
+                {sendModeLabel} · ({activeSlides.length} من {allSlides.length}) — اضغط لاستبعاد أو تضمين أي صورة
               </span>
               {excludedSlideIds.size > 0 && (
                 <button

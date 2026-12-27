@@ -6,6 +6,7 @@ import BackgroundTasks
 import AVFoundation
 import Photos
 import Contacts
+import LocalAuthentication
 
 @objc(AndrewBridgeViewController)
 class AndrewBridgeViewController: CAPBridgeViewController {
@@ -23,7 +24,19 @@ class AndrewBridgeViewController: CAPBridgeViewController {
             wv.backgroundColor = bgColor
             wv.scrollView.backgroundColor = bgColor
             self.view.backgroundColor = bgColor
+            self.setNeedsStatusBarAppearanceUpdate()
         }
+    }
+
+    override open var preferredStatusBarStyle: UIStatusBarStyle {
+        let savedHex = UserDefaults.standard.string(forKey: IosNativeBridgePlugin.splashBgDefaultsKey) ?? "#0f172a"
+        if IosNativeBridgePlugin.isLightHexColor(savedHex) {
+            if #available(iOS 13.0, *) {
+                return .darkContent
+            }
+            return .default
+        }
+        return .lightContent
     }
 }
 
@@ -42,15 +55,120 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setBadgeCount", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareImageToWhatsApp", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareImagesToWhatsApp", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openWhatsAppChat", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBrandingColors", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setMainLauncherIcon", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkBrandingPermissions", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveCloudCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStoredCloudCredentials", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "clearCloudCredentials", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "clearCloudCredentials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getBiometricCapabilities", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "verifyBiometric", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openSecuritySettings", returnType: CAPPluginReturnPromise)
     ]
 
     static let pendingShortcutDefaultsKey = "andrew_ios_pending_shortcut_v1"
     static let splashBgDefaultsKey = "andrew_ios_splash_bg_color_v1"
+    static let logoBgDefaultsKey = "andrew_ios_logo_bg_color_v1"
+    static let logoMaskDefaultsKey = "andrew_ios_logo_mask_color_v1"
     static let cloudCredentialsDefaultsKey = "andrew_ios_cloud_credentials_v1"
+
+    static func isLightHexColor(_ hex: String) -> Bool {
+        var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("#") { clean.removeFirst() }
+        guard clean.count == 6, let rgb = UInt64(clean, radix: 16) else { return false }
+        let r = Double((rgb & 0xFF0000) >> 16)
+        let g = Double((rgb & 0x00FF00) >> 8)
+        let b = Double(rgb & 0x0000FF)
+        return (0.299 * r + 0.587 * g + 0.114 * b) > 170.0
+    }
+
+    static func hexToRgbInt(_ hex: String) -> (Int, Int, Int)? {
+        var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("#") { clean.removeFirst() }
+        guard clean.count == 6, let rgb = UInt64(clean, radix: 16) else { return nil }
+        return (Int((rgb & 0xFF0000) >> 16), Int((rgb & 0x00FF00) >> 8), Int(rgb & 0x0000FF))
+    }
+
+    static func colorDistanceSq(_ c1: (Int, Int, Int), _ c2: (Int, Int, Int)) -> Double {
+        let dr = Double(c1.0 - c2.0)
+        let dg = Double(c1.1 - c2.1)
+        let db = Double(c1.2 - c2.2)
+        return dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114
+    }
+
+    static func resolveBestIosAlternateIconName(logoBgColor: String, splashBgColor: String, logoMaskColor: String) -> String? {
+        let cleanLogoBg = logoBgColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanSplashBg = splashBgColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawMask = logoMaskColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let maskPresets: [(String, String)] = [
+            ("gold", "#fbbf24"), ("silver", "#cbd5e1"), ("rose_gold", "#fb7185"),
+            ("emerald", "#10b981"), ("bronze", "#d97706"), ("royal_blue", "#3b82f6"),
+            ("white", "#ffffff"), ("black", "#000000")
+        ]
+        var maskId = "gold"
+        if maskPresets.contains(where: { $0.0 == rawMask }) {
+            maskId = rawMask
+        } else if let target = hexToRgbInt(rawMask) {
+            var bestDist = Double.greatestFiniteMagnitude
+            for (id, hex) in maskPresets {
+                if let rep = hexToRgbInt(hex) {
+                    let d = colorDistanceSq(target, rep)
+                    if d < bestDist { bestDist = d; maskId = id }
+                }
+            }
+        }
+
+        let logoBgIsDefault = cleanLogoBg.isEmpty || cleanLogoBg == "transparent"
+        let splashBgIsDefault = cleanSplashBg.isEmpty || cleanSplashBg == "#0f172a"
+        if logoBgIsDefault && splashBgIsDefault && maskId == "gold" {
+            return nil // Primary AppIcon
+        }
+
+        let tileBg = hexToRgbInt(cleanLogoBg) != nil
+            ? cleanLogoBg
+            : (hexToRgbInt(cleanSplashBg) != nil ? cleanSplashBg : "#0f172a")
+
+        let maskMap: [String: String] = [
+            "silver": "IconMaskSilver",
+            "rose_gold": "IconMaskRoseGold",
+            "emerald": "IconMaskEmerald",
+            "bronze": "IconMaskBronze",
+            "royal_blue": "IconMaskRoyalBlue",
+            "white": "IconMaskWhite",
+            "black": "IconMaskBlack"
+        ]
+        if maskId != "gold", let maskIcon = maskMap[maskId] {
+            if logoBgIsDefault ||
+               (maskId == "black" && tileBg == "#ffffff") ||
+               (maskId != "black" && (tileBg == "#0f172a" || tileBg == "#020617" || tileBg == "#000000" || tileBg == "#1e293b")) {
+                return maskIcon
+            }
+        }
+
+        let bgPresets: [(String, String)] = [
+            ("IconBgNavy", "#0f172a"), ("IconBgMidnight", "#020617"), ("IconBgBlack", "#000000"),
+            ("IconBgSlate", "#1e293b"), ("IconBgIndigo", "#1e1b4b"), ("IconBgEmerald", "#062c21"),
+            ("IconBgAmber", "#451a03"), ("IconBgStone", "#1c1917"), ("IconBgCream", "#fef3c7"),
+            ("IconBgWhite", "#ffffff")
+        ]
+        if let exact = bgPresets.first(where: { $0.1 == tileBg }) {
+            return exact.0
+        }
+        if let targetRgb = hexToRgbInt(tileBg) {
+            var bestDist = Double.greatestFiniteMagnitude
+            var bestName = "IconBgNavy"
+            for (name, hex) in bgPresets {
+                if let c = hexToRgbInt(hex) {
+                    let d = colorDistanceSq(targetRgb, c)
+                    if d < bestDist { bestDist = d; bestName = name }
+                }
+            }
+            return bestName
+        }
+        return "IconBgNavy"
+    }
 
     static func colorFromHex(_ hex: String) -> UIColor? {
         var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -68,6 +186,12 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func setBrandingColors(_ call: CAPPluginCall) {
         let splashHex = (call.getString("splashBgColor") ?? "#0f172a").trimmingCharacters(in: .whitespacesAndNewlines)
+        let logoBgHex = (call.getString("logoBgColor") ?? UserDefaults.standard.string(forKey: IosNativeBridgePlugin.logoBgDefaultsKey) ?? "transparent").trimmingCharacters(in: .whitespacesAndNewlines)
+        let logoMask = (call.getString("logoMaskColor") ?? UserDefaults.standard.string(forKey: IosNativeBridgePlugin.logoMaskDefaultsKey) ?? "gold").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        UserDefaults.standard.set(logoBgHex, forKey: IosNativeBridgePlugin.logoBgDefaultsKey)
+        UserDefaults.standard.set(logoMask, forKey: IosNativeBridgePlugin.logoMaskDefaultsKey)
+
         if let color = IosNativeBridgePlugin.colorFromHex(splashHex) {
             UserDefaults.standard.set(splashHex, forKey: IosNativeBridgePlugin.splashBgDefaultsKey)
             UserDefaults.standard.synchronize()
@@ -75,15 +199,118 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 if let vc = self.bridge?.viewController {
                     vc.view.backgroundColor = color
                     vc.view.window?.backgroundColor = color
+                    vc.setNeedsStatusBarAppearanceUpdate()
                 }
                 if let wv = self.bridge?.webView {
                     wv.backgroundColor = color
                     wv.scrollView.backgroundColor = color
                 }
-                call.resolve(["updated": true, "splashBgColor": splashHex])
+                call.resolve([
+                    "updated": true,
+                    "splashBgColor": splashHex,
+                    "logoBgColor": logoBgHex,
+                    "logoMaskColor": logoMask
+                ])
             }
         } else {
+            UserDefaults.standard.synchronize()
             call.resolve(["updated": false])
+        }
+    }
+
+    @objc func setMainLauncherIcon(_ call: CAPPluginCall) {
+        let logoBgColor = (call.getString("logoBgColor") ?? "transparent").trimmingCharacters(in: .whitespacesAndNewlines)
+        let splashBgColor = (call.getString("splashBgColor") ?? "#0f172a").trimmingCharacters(in: .whitespacesAndNewlines)
+        let logoMaskColor = (call.getString("logoMaskColor") ?? "gold").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        UserDefaults.standard.set(logoBgColor, forKey: IosNativeBridgePlugin.logoBgDefaultsKey)
+        UserDefaults.standard.set(logoMaskColor, forKey: IosNativeBridgePlugin.logoMaskDefaultsKey)
+        if let color = IosNativeBridgePlugin.colorFromHex(splashBgColor) {
+            UserDefaults.standard.set(splashBgColor, forKey: IosNativeBridgePlugin.splashBgDefaultsKey)
+            DispatchQueue.main.async {
+                if let vc = self.bridge?.viewController {
+                    vc.view.backgroundColor = color
+                    vc.view.window?.backgroundColor = color
+                    vc.setNeedsStatusBarAppearanceUpdate()
+                }
+                if let wv = self.bridge?.webView {
+                    wv.backgroundColor = color
+                    wv.scrollView.backgroundColor = color
+                }
+            }
+        }
+        UserDefaults.standard.synchronize()
+
+        DispatchQueue.main.async {
+            guard UIApplication.shared.supportsAlternateIcons else {
+                call.resolve([
+                    "supported": false,
+                    "updated": false,
+                    "splashBgColor": splashBgColor,
+                    "error": "الجهاز أو إصدار iOS لا يدعم تغيير أيقونة التطبيق برمجياً."
+                ])
+                return
+            }
+
+            let targetName = IosNativeBridgePlugin.resolveBestIosAlternateIconName(
+                logoBgColor: logoBgColor,
+                splashBgColor: splashBgColor,
+                logoMaskColor: logoMaskColor
+            )
+            let currentName = UIApplication.shared.alternateIconName
+
+            if currentName == targetName {
+                call.resolve([
+                    "supported": true,
+                    "updated": true,
+                    "changed": false,
+                    "alternateIconName": targetName ?? "AppIcon",
+                    "currentIconName": currentName ?? "AppIcon",
+                    "splashBgColor": splashBgColor
+                ])
+                return
+            }
+
+            UIApplication.shared.setAlternateIconName(targetName) { error in
+                DispatchQueue.main.async {
+                    if let error = error {
+                        call.resolve([
+                            "supported": true,
+                            "updated": false,
+                            "changed": false,
+                            "alternateIconName": targetName ?? "AppIcon",
+                            "currentIconName": UIApplication.shared.alternateIconName ?? "AppIcon",
+                            "splashBgColor": splashBgColor,
+                            "error": error.localizedDescription
+                        ])
+                    } else {
+                        call.resolve([
+                            "supported": true,
+                            "updated": true,
+                            "changed": true,
+                            "alternateIconName": targetName ?? "AppIcon",
+                            "currentIconName": UIApplication.shared.alternateIconName ?? "AppIcon",
+                            "splashBgColor": splashBgColor
+                        ])
+                    }
+                }
+            }
+        }
+    }
+
+    @objc func checkBrandingPermissions(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let splash = UserDefaults.standard.string(forKey: IosNativeBridgePlugin.splashBgDefaultsKey) ?? "#0f172a"
+            let logoBg = UserDefaults.standard.string(forKey: IosNativeBridgePlugin.logoBgDefaultsKey) ?? "transparent"
+            let logoMask = UserDefaults.standard.string(forKey: IosNativeBridgePlugin.logoMaskDefaultsKey) ?? "gold"
+            call.resolve([
+                "supportsAlternateIcons": UIApplication.shared.supportsAlternateIcons,
+                "currentIconName": UIApplication.shared.alternateIconName ?? "AppIcon",
+                "statusBarDynamic": true,
+                "splashBgColor": splash,
+                "logoBgColor": logoBg,
+                "logoMaskColor": logoMask
+            ])
         }
     }
 
@@ -254,6 +481,21 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             photoStatus = PHPhotoLibrary.authorizationStatus()
         }
 
+        let laContext = LAContext()
+        var bioError: NSError?
+        let bioAvailable = laContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &bioError)
+        var bioTypeStr = "none"
+        switch laContext.biometryType {
+        case .faceID:
+            bioTypeStr = "face"
+        case .touchID:
+            bioTypeStr = "fingerprint"
+        default:
+            if #available(iOS 17.0, *), laContext.biometryType == .opticID {
+                bioTypeStr = "face"
+            }
+        }
+
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let notifGranted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
             DispatchQueue.main.async {
@@ -262,7 +504,9 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                     "recordAudio": micStatus == .authorized,
                     "mediaPhotos": photoStatus == .authorized || photoStatus == .limited,
                     "contacts": contactsStatus == .authorized,
-                    "notificationsGranted": notifGranted
+                    "notificationsGranted": notifGranted,
+                    "biometricAvailable": bioAvailable,
+                    "biometricType": bioTypeStr
                 ])
             }
         }
@@ -398,13 +642,21 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         DispatchQueue.main.async {
+            var captionCopied = false
             var items: [Any] = [image]
             if !caption.isEmpty {
                 items.append(caption)
+                UIPasteboard.general.string = caption
+                captionCopied = true
             }
             let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
             activityVC.completionWithItemsHandler = { _, completed, _, _ in
-                call.resolve(["success": completed, "method": "ios_activity_sheet"])
+                call.resolve([
+                    "success": completed,
+                    "cancelled": !completed,
+                    "captionCopied": captionCopied,
+                    "method": "ios_activity_sheet"
+                ])
             }
             guard let vc = self.bridge?.viewController else {
                 call.resolve(["success": false])
@@ -447,13 +699,22 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         DispatchQueue.main.async {
+            var captionCopied = false
             var items: [Any] = images
             if !caption.isEmpty {
                 items.append(caption)
+                UIPasteboard.general.string = caption
+                captionCopied = true
             }
             let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
             activityVC.completionWithItemsHandler = { _, completed, _, _ in
-                call.resolve(["success": completed, "method": "ios_activity_sheet", "count": images.count])
+                call.resolve([
+                    "success": completed,
+                    "cancelled": !completed,
+                    "captionCopied": captionCopied,
+                    "method": "ios_activity_sheet",
+                    "count": images.count
+                ])
             }
             guard let vc = self.bridge?.viewController else {
                 call.resolve(["success": false])
@@ -469,6 +730,67 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 )
             }
             vc.present(activityVC, animated: true)
+        }
+    }
+
+    @objc func openWhatsAppChat(_ call: CAPPluginCall) {
+        let rawPhone = call.getString("phone") ?? ""
+        let text = call.getString("text") ?? ""
+
+        // Normalize Arabic-Indic/Persian digits and keep digits only
+        var digits = ""
+        for scalar in rawPhone.unicodeScalars {
+            let v = scalar.value
+            if v >= 0x0660 && v <= 0x0669 {
+                digits.append(String(v - 0x0660))
+            } else if v >= 0x06F0 && v <= 0x06F9 {
+                digits.append(String(v - 0x06F0))
+            } else if v >= 0x30 && v <= 0x39 {
+                digits.append(Character(scalar))
+            }
+        }
+        if digits.hasPrefix("00") {
+            digits = String(digits.dropFirst(2))
+        }
+        if digits.count == 11 && digits.hasPrefix("01") {
+            digits = "2" + digits
+        } else if digits.count == 10 && (
+            digits.hasPrefix("10") ||
+            digits.hasPrefix("11") ||
+            digits.hasPrefix("12") ||
+            digits.hasPrefix("15")
+        ) {
+            digits = "20" + digits
+        }
+
+        let allowedQuery = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        var queryParts: [String] = []
+        if !digits.isEmpty {
+            queryParts.append("phone=\(digits)")
+        }
+        if !text.isEmpty {
+            let encodedText = text.addingPercentEncoding(withAllowedCharacters: allowedQuery) ?? ""
+            queryParts.append("text=\(encodedText)")
+        }
+        let query = queryParts.joined(separator: "&")
+
+        let candidates: [(urlString: String, method: String)] = [
+            (query.isEmpty ? "whatsapp://send" : "whatsapp://send?\(query)", "ios_whatsapp"),
+            (query.isEmpty ? "whatsapp-smb://send" : "whatsapp-smb://send?\(query)", "ios_whatsapp_business"),
+            (query.isEmpty ? "https://api.whatsapp.com/send" : "https://api.whatsapp.com/send?\(query)", "ios_api_fallback")
+        ]
+
+        DispatchQueue.main.async {
+            for candidate in candidates {
+                guard let url = URL(string: candidate.urlString) else { continue }
+                if candidate.method == "ios_api_fallback" || UIApplication.shared.canOpenURL(url) {
+                    UIApplication.shared.open(url, options: [:]) { success in
+                        call.resolve(["opened": success, "method": candidate.method])
+                    }
+                    return
+                }
+            }
+            call.resolve(["opened": false, "error": "Unable to open WhatsApp on iOS"])
         }
     }
 
@@ -584,6 +906,143 @@ public class IosNativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         UserDefaults.standard.removeObject(forKey: IosNativeBridgePlugin.cloudCredentialsDefaultsKey)
         UserDefaults.standard.synchronize()
         call.resolve(["cleared": true])
+    }
+
+    @objc func getBiometricCapabilities(_ call: CAPPluginCall) {
+        let context = LAContext()
+        var bioError: NSError?
+        let isAvailable = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &bioError)
+
+        var deviceError: NSError?
+        let deviceSecure = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &deviceError)
+
+        var hasFace = false
+        var hasFingerprint = false
+        var biometryName = "none"
+
+        switch context.biometryType {
+        case .faceID:
+            hasFace = true
+            biometryName = "faceID"
+        case .touchID:
+            hasFingerprint = true
+            biometryName = "touchID"
+        case .none:
+            biometryName = "none"
+        @unknown default:
+            if #available(iOS 17.0, *), context.biometryType == .opticID {
+                hasFace = true
+                biometryName = "opticID"
+            }
+        }
+
+        let errCode = bioError?.code ?? 0
+        let notEnrolled = !isAvailable && errCode == LAError.biometryNotEnrolled.rawValue
+        let lockout = !isAvailable && errCode == LAError.biometryLockout.rawValue
+        let hardwareUnavailable = !isAvailable && !notEnrolled && !lockout
+
+        call.resolve([
+            "isAvailable": isAvailable,
+            "hasFace": hasFace,
+            "hasFingerprint": hasFingerprint,
+            "biometryType": biometryName,
+            "deviceSecure": deviceSecure,
+            "notEnrolled": notEnrolled,
+            "lockout": lockout,
+            "hardwareUnavailable": hardwareUnavailable,
+            "strongAvailable": isAvailable,
+            "weakAvailable": isAvailable
+        ])
+    }
+
+    @objc func verifyBiometric(_ call: CAPPluginCall) {
+        let context = LAContext()
+        let mode = call.getString("mode") ?? "both"
+        let reason = call.getString("reason") ?? call.getString("description") ?? "يرجى تأكيد هويتك للمتابعة"
+        let cancelTitle = call.getString("negativeButtonText") ?? "إلغاء"
+        context.localizedCancelTitle = cancelTitle
+        context.localizedFallbackTitle = ""
+
+        var authError: NSError?
+        let canEvaluate = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError)
+
+        if !canEvaluate {
+            let code = authError?.code ?? 0
+            let notEnrolled = code == LAError.biometryNotEnrolled.rawValue
+            let lockout = code == LAError.biometryLockout.rawValue
+            let message: String
+            if notEnrolled {
+                message = "لم يتم تفعيل بصمة الوجه (Face ID) أو Touch ID في إعدادات الجهاز بعد."
+            } else if lockout {
+                message = "تم إيقاف البصمة مؤقتاً لكثرة المحاولات. استخدم رمز القفل (PIN)."
+            } else {
+                message = "المصادقة الحيوية غير متاحة حالياً على هذا الجهاز."
+            }
+            call.resolve([
+                "success": false,
+                "notEnrolled": notEnrolled,
+                "lockout": lockout,
+                "hardwareUnavailable": !notEnrolled && !lockout,
+                "modeUsed": mode,
+                "error": message
+            ])
+            return
+        }
+
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, evalError in
+            DispatchQueue.main.async {
+                if success {
+                    call.resolve([
+                        "success": true,
+                        "modeUsed": mode,
+                        "biometryType": context.biometryType == .faceID ? "faceID" : (context.biometryType == .touchID ? "touchID" : "biometric")
+                    ])
+                    return
+                }
+
+                let nsErr = evalError as NSError?
+                let code = nsErr?.code ?? 0
+                let cancelled =
+                    code == LAError.userCancel.rawValue ||
+                    code == LAError.systemCancel.rawValue ||
+                    code == LAError.appCancel.rawValue ||
+                    code == LAError.userFallback.rawValue
+                let lockout = code == LAError.biometryLockout.rawValue
+                let notEnrolled = code == LAError.biometryNotEnrolled.rawValue
+                let message: String
+                if cancelled {
+                    message = "تم إلغاء التحقق الحيوي."
+                } else if lockout {
+                    message = "تم إيقاف البصمة مؤقتاً لكثرة المحاولات. استخدم رمز القفل (PIN)."
+                } else if notEnrolled {
+                    message = "لم يتم تسجيل بصمة الوجه (Face ID) أو Touch ID على الجهاز."
+                } else {
+                    message = "تعذر التحقق الحيوي. يرجى المحاولة مرة أخرى."
+                }
+
+                call.resolve([
+                    "success": false,
+                    "cancelled": cancelled,
+                    "lockout": lockout,
+                    "notEnrolled": notEnrolled,
+                    "errorCode": code,
+                    "modeUsed": mode,
+                    "error": message
+                ])
+            }
+        }
+    }
+
+    @objc func openSecuritySettings(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            if let url = URL(string: UIApplication.openSettingsURLString), UIApplication.shared.canOpenURL(url) {
+                UIApplication.shared.open(url, options: [:]) { ok in
+                    call.resolve(["opened": ok])
+                }
+            } else {
+                call.resolve(["opened": false])
+            }
+        }
     }
 }
 

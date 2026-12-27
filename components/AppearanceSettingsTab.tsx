@@ -30,9 +30,12 @@ import {
 } from "../services/appearanceService";
 import { applyGlobalDigitStyle } from "../services/digitShapingService";
 import {
+  BrandingEnvironmentStatus,
+  getBrandingEnvironmentStatus,
   installOrUpdateScreenAppIcon,
   syncBrandLogoAcrossPlatforms,
 } from "../services/dynamicIconService";
+import { requestPermission } from "../services/permissionService";
 import {
   invalidateLogoMaskCache,
   saveBootMaskedLogoCache,
@@ -107,6 +110,20 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const formDataRef = useRef<AppSettings>(formData);
   const [isApplyingScreenIcon, setIsApplyingScreenIcon] = useState(false);
+  const [brandingStatus, setBrandingStatus] =
+    useState<BrandingEnvironmentStatus | null>(null);
+  const [isGrantingBrandingPerm, setIsGrantingBrandingPerm] = useState(false);
+
+  const refreshBrandingStatus = async () => {
+    try {
+      const status = await getBrandingEnvironmentStatus();
+      setBrandingStatus(status);
+    } catch {}
+  };
+
+  useEffect(() => {
+    refreshBrandingStatus();
+  }, []);
 
   useEffect(() => {
     formDataRef.current = formData;
@@ -248,6 +265,7 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
         message: res.message,
         variant: res.success ? "success" : "info",
       });
+      await refreshBrandingStatus();
     } catch (err: any) {
       playError(latest);
       hapticNotificationError();
@@ -258,6 +276,42 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
       });
     } finally {
       setIsApplyingScreenIcon(false);
+    }
+  };
+
+  const handleGrantBrandingPermission = async () => {
+    if (!brandingStatus || isGrantingBrandingPerm || isApplyingScreenIcon) return;
+    const latest = formDataRef.current;
+    playClick(latest);
+    hapticImpactLight();
+    setIsGrantingBrandingPerm(true);
+    try {
+      const granted = await requestPermission(brandingStatus.permissionId);
+      await refreshBrandingStatus();
+      if (granted) {
+        playSuccess(latest);
+        hapticNotificationSuccess();
+      } else {
+        playError(latest);
+        hapticNotificationError();
+      }
+      showDialog({
+        title: granted ? "تم تفعيل صلاحية الأيقونة" : "تحتاج إجراء إضافي",
+        message: granted
+          ? `تم منح صلاحيات الأيقونة الرئيسية وألوان الشاشة الافتتاحية على بيئة ${brandingStatus.label} بنجاح.`
+          : `تعذر التفعيل التلقائي على بيئة ${brandingStatus.label}. يمكنك فتح صفحة الصلاحيات للمراجعة اليدوية.`,
+        variant: granted ? "success" : "info",
+      });
+    } catch (err: any) {
+      playError(latest);
+      hapticNotificationError();
+      showDialog({
+        title: "تنبيه الصلاحيات",
+        message: err?.message || "تعذر منح صلاحيات الأيقونة والشاشة الافتتاحية.",
+        variant: "danger",
+      });
+    } finally {
+      setIsGrantingBrandingPerm(false);
     }
   };
 
@@ -598,6 +652,63 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
             )}
           </div>
 
+          {brandingStatus && (
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  <span className="text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                    <Globe size={13} className="text-amber-500 shrink-0" />
+                    البيئة النشطة: {brandingStatus.label}
+                  </span>
+                  <span className="text-slate-400">•</span>
+                  <span
+                    className={
+                      brandingStatus.permissionsGranted
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-amber-600 dark:text-amber-400"
+                    }
+                  >
+                    {brandingStatus.permissionsGranted
+                      ? "الصلاحية ممنوحة"
+                      : "بانتظار التفعيل"}
+                  </span>
+                </div>
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  الأيقونة: {brandingStatus.activeIcon}
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                {brandingStatus.details}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                <span className="flex items-center gap-1">
+                  <CheckCircle2
+                    size={12}
+                    className={
+                      brandingStatus.supportsDynamicIcon
+                        ? "text-emerald-500"
+                        : "text-slate-400"
+                    }
+                  />
+                  تبديل الأيقونة الرئيسية:{" "}
+                  {brandingStatus.supportsDynamicIcon ? "مفعّل" : "غير مدعوم"}
+                </span>
+                <span className="flex items-center gap-1">
+                  <CheckCircle2
+                    size={12}
+                    className={
+                      brandingStatus.supportsSplashColor
+                        ? "text-emerald-500"
+                        : "text-slate-400"
+                    }
+                  />
+                  التحكم بلون الشاشة الافتتاحية:{" "}
+                  {brandingStatus.supportsSplashColor ? "مفعّل" : "غير مدعوم"}
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -605,9 +716,29 @@ const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
               disabled={isApplyingScreenIcon || isProcessing}
               className="px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 transition active:scale-95"
             >
-              <Smartphone size={14} />
+              {isApplyingScreenIcon ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Smartphone size={14} />
+              )}
               تطبيق الشعار والألوان على الأيقونة الرئيسية
             </button>
+
+            {brandingStatus && !brandingStatus.permissionsGranted && (
+              <button
+                type="button"
+                onClick={handleGrantBrandingPermission}
+                disabled={isGrantingBrandingPerm || isApplyingScreenIcon}
+                className="px-3 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-bold flex items-center gap-1.5 transition active:scale-95"
+              >
+                {isGrantingBrandingPerm ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Shield size={14} />
+                )}
+                منح وتفعيل صلاحية الأيقونة والشاشة
+              </button>
+            )}
 
             {onOpenPermissions && (
               <button

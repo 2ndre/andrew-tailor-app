@@ -39,7 +39,7 @@ interface GalleryLightboxProps {
   onAddPhotosToModel?: (item: GalleryItem) => void;
   onDeleteSubImage?: (item: GalleryItem, subImageId: string) => void;
   onSetPrimarySubImage?: (item: GalleryItem, subImageId: string) => void;
-  onWhatsApp: (item: GalleryItem) => void;
+  onWhatsApp: (item: GalleryItem, onlySlideId?: string) => void;
   onToggleFavorite: (item: GalleryItem) => void;
   onToast: (text: string, tone?: "success" | "info" | "error") => void;
 }
@@ -621,10 +621,26 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             </button>
           )}
 
-          {/* WhatsApp */}
+          {/* WhatsApp (single photo or entire group) */}
+          {currentSlides.length > 1 && currentSlide && (
+            <button
+              type="button"
+              onClick={() => onWhatsApp(currentItem, currentSlide.id)}
+              title="إرسال هذه الصورة فقط عبر واتساب"
+              className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-400/30 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+            >
+              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">هذه الصورة</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onWhatsApp(currentItem)}
+            title={
+              currentSlides.length > 1
+                ? `إرسال كل صور المجموعة (${currentSlides.length}) دفعة واحدة عبر واتساب`
+                : "إرسال الصورة عبر واتساب"
+            }
             className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
           >
             <MessageCircle className="w-4 h-4 shrink-0" />
