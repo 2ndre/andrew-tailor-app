@@ -47,7 +47,6 @@ import {
   Eye,
   Calculator,
   Truck,
-  Percent,
   ToggleLeft,
   ToggleRight,
   ClipboardX,
@@ -511,6 +510,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
       | "item"
       | "sale"
       | "cartItem"
+      | "clearCart"
       | "returnInstance"
       | "checkoutPrint"
       | "commitStock";
@@ -739,9 +739,19 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
           e.preventDefault();
           if (cart.length > 0) prepareCheckout();
         }
+        if (e.key === "F6") {
+          e.preventDefault();
+          if (cart.length > 0) handleHoldOrder();
+        }
         if (e.key === "F7") {
           e.preventDefault();
           setShowHeldOrders(true);
+        }
+        if (e.key === "F8") {
+          e.preventDefault();
+          if (cart.length > 0) {
+            setConfirmModalState({ isOpen: true, type: "clearCart", id: null });
+          }
         }
 
         // If an input is focused and enter is pressed, it might be a search or quantity change
@@ -1283,6 +1293,17 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
   };
 
   // Current Cart Totals Engine (consistent across UI, PaymentModal, Checkout & Receipt)
+  const cartTotalPieces = useMemo(
+    () => cart.reduce((s, i) => s + (Number(i.qty) || 0), 0),
+    [cart],
+  );
+  const cartQtyByItemId = useMemo(() => {
+    const map = new Map<string, number>();
+    cart.forEach((c) => {
+      map.set(c.item.id, (map.get(c.item.id) || 0) + (Number(c.qty) || 0));
+    });
+    return map;
+  }, [cart]);
   const currentCartSubtotal = useMemo(
     () => cart.reduce((s, i) => s + i.price * i.qty, 0),
     [cart],
@@ -2778,6 +2799,12 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
         setCart(cart.filter((_, i) => i !== parseInt(confirmModalState.id!)));
         setConfirmModalState({ isOpen: false, type: "item", id: null });
         break;
+      case "clearCart":
+        setCart([]);
+        setCustomerName("");
+        setCustomerPhone("");
+        setConfirmModalState({ isOpen: false, type: "item", id: null });
+        break;
       case "checkoutPrint":
         handlePrintAfterCheckout();
         break;
@@ -3366,24 +3393,6 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                       onClick={() => {
                         playClick();
                         hapticImpactLight();
-                        updateSettings({
-                          ...settings,
-                          taxInclusive: !settings.taxInclusive,
-                        });
-                      }}
-                      className={`p-2.5 rounded-xl transition shadow-sm border active:scale-95 transition-transform ${settings.taxInclusive ? "bg-emerald-50 text-emerald-600 border-emerald-200" : "bg-slate-50 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700"}`}
-                      title={
-                        settings.taxInclusive
-                          ? "الأسعار شاملة الضريبة"
-                          : "الأسعار غير شاملة الضريبة"
-                      }
-                    >
-                      <Percent size={20} />
-                    </button>
-                    <button
-                      onClick={() => {
-                        playClick();
-                        hapticImpactLight();
                         setIsBulkPrintMode((prev) => {
                           if (prev) setSelectedBulkIds([]);
                           return !prev;
@@ -3962,9 +3971,22 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                 processBarcode(search);
                               }
                             }}
-                            className="w-full pr-12 pl-4 py-3 bg-slate-100 dark:bg-slate-800 rounded-2xl outline-none focus:ring-2 focus:ring-amber-500 font-bold text-slate-800 dark:text-white transition-all disabled:opacity-50"
+                            className="w-full pr-12 pl-10 py-3 bg-slate-100 dark:bg-slate-800 rounded-2xl outline-none focus:ring-2 focus:ring-amber-500 font-bold text-slate-800 dark:text-white transition-all disabled:opacity-50"
                             autoFocus
                           />
+                          {search.trim().length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSearch("");
+                                searchInputRef.current?.focus();
+                              }}
+                              className="absolute left-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition"
+                              title="مسح البحث"
+                            >
+                              <X size={16} />
+                            </button>
+                          )}
                         </div>
                         <button
                           onClick={() => {
@@ -3972,30 +3994,11 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                             hapticImpactLight();
                             setShowScanner(true);
                           }}
-                          className="p-3 bg-slate-800 text-white rounded-2xl hover:bg-slate-700 shadow-lg active:scale-95 transition-transform"
+                          className="px-3.5 py-3 bg-slate-800 text-white rounded-2xl hover:bg-slate-700 shadow-lg active:scale-95 transition-transform flex items-center gap-2 font-bold text-xs whitespace-nowrap"
+                          title="مسح باركود بالكاميرا"
                         >
-                          <Scan size={24} />
-                        </button>
-                        <button
-                          onClick={() => {
-                            playClick();
-                            hapticImpactLight();
-                            updateSettings({
-                              ...settings,
-                              taxInclusive: !settings.taxInclusive,
-                            });
-                          }}
-                          className={`min-h-[44px] px-3 py-2.5 rounded-2xl transition shadow-lg active:scale-95 flex items-center gap-1.5 text-xs font-black whitespace-nowrap ${settings.taxInclusive ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300"}`}
-                          title={
-                            settings.taxInclusive
-                              ? "الأسعار شاملة الضريبة"
-                              : "الأسعار غير شاملة الضريبة"
-                          }
-                        >
-                          <Percent size={17} />
-                          <span className="hidden sm:inline">
-                            {settings.taxInclusive ? "شامل ض" : "بدون ض"}
-                          </span>
+                          <Scan size={22} />
+                          <span className="hidden sm:inline">مسح</span>
                         </button>
                         {settings.posMode === "retail" && (
                           <button
@@ -4051,6 +4054,32 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                       </SwipeableFilterStrip>
                     </div>
                     <div className="flex-1 overflow-y-auto p-4 custom-scrollbar pb-24 md:pb-4">
+                      {posAvailableInventory.length === 0 ? (
+                        <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center p-6 bg-slate-50/70 dark:bg-slate-800/30 rounded-3xl border border-dashed border-slate-200 dark:border-slate-700">
+                          <div className="w-14 h-14 rounded-2xl bg-white dark:bg-slate-800 shadow-sm border border-slate-100 dark:border-slate-700 flex items-center justify-center text-slate-400 mb-3">
+                            <Search size={26} />
+                          </div>
+                          <p className="font-black text-slate-700 dark:text-slate-200 text-sm mb-1">
+                            لا توجد أصناف مطابقة
+                          </p>
+                          <p className="text-xs text-slate-400 mb-4">
+                            جرّب تعديل كلمة البحث أو اختيار تصنيف آخر.
+                          </p>
+                          {(search.trim() || categoryFilter !== "ALL") && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSearch("");
+                                setCategoryFilter("ALL");
+                                searchInputRef.current?.focus();
+                              }}
+                              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black transition shadow-sm active:scale-95"
+                            >
+                              مسح البحث وإظهار الكل
+                            </button>
+                          )}
+                        </div>
+                      ) : (
                       <div
                         className={`grid gap-3 transition-all duration-300 ${settings.posMode === "boutique" ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4" : "grid-cols-3 sm:grid-cols-4 lg:grid-cols-6"}`}
                       >
@@ -4060,7 +4089,11 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                             : item.instances.filter(
                                 (i) => i.status === "available",
                               ).length;
-                          const stockCount = item.isService ? "∞" : numericStock;
+                          const inCartQty = cartQtyByItemId.get(item.id) || 0;
+                          const remainingStock = item.isService
+                            ? 9999
+                            : Math.max(0, numericStock - inCartQty);
+                          const stockCount = item.isService ? "∞" : remainingStock;
                           const isBoutique = settings.posMode === "boutique";
                           const isOut =
                             !item.isService && numericStock <= 0;
@@ -4073,9 +4106,20 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                 hapticImpactLight();
                                 addToCart(item);
                               }}
-                              className={`bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-sm hover:shadow-lg hover:border-amber-500 transition text-right group flex flex-col relative overflow-hidden active:scale-95 ${isBoutique ? "p-0 pb-3" : "p-3 items-center justify-center text-center"}`}
+                              className={`bg-white dark:bg-slate-800 rounded-2xl border shadow-sm hover:shadow-lg transition text-right group flex flex-col relative overflow-hidden active:scale-95 ${
+                                inCartQty > 0
+                                  ? "border-amber-500 ring-2 ring-amber-500/20"
+                                  : isOut
+                                    ? "border-red-200/70 dark:border-red-900/40 opacity-75"
+                                    : "border-slate-100 dark:border-slate-800 hover:border-amber-500"
+                              } ${isBoutique ? "p-0 pb-3" : "p-3 items-center justify-center text-center"}`}
                             >
-                              {item.isFavorite && (
+                              {inCartQty > 0 && (
+                                <div className="absolute top-1.5 right-1.5 z-20 min-w-[24px] h-6 px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-black flex items-center justify-center shadow-md ring-2 ring-white dark:ring-slate-900">
+                                  ×{inCartQty}
+                                </div>
+                              )}
+                              {item.isFavorite && inCartQty === 0 && (
                                 <div className="absolute top-1.5 right-1.5 z-10 text-amber-500">
                                   <Star size={12} className="fill-amber-400" />
                                 </div>
@@ -4093,14 +4137,14 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                       <Package size={40} />
                                     </div>
                                   )}
-                                  <div className={`absolute top-2 left-2 backdrop-blur-md text-white text-[10px] font-bold px-2 py-1 rounded-full ${isOut ? "bg-red-600/80" : "bg-black/50"}`}>
-                                    {stockCount}
+                                  <div className={`absolute top-2 left-2 backdrop-blur-md text-white text-[10px] font-bold px-2 py-1 rounded-full ${isOut ? "bg-red-600/85" : !item.isService && remainingStock === 0 ? "bg-amber-600/85" : "bg-black/50"}`}>
+                                    {isOut ? "نفذ" : stockCount}
                                   </div>
                                 </div>
                               )}
 
                               {!isBoutique && (
-                                <div className={`absolute top-0 left-0 w-1 h-full transition-colors ${isOut ? "bg-red-400" : "bg-slate-200 dark:bg-slate-700 group-hover:bg-amber-500"}`}></div>
+                                <div className={`absolute top-0 left-0 w-1 h-full transition-colors ${inCartQty > 0 ? "bg-amber-500" : isOut ? "bg-red-400" : "bg-slate-200 dark:bg-slate-700 group-hover:bg-amber-500"}`}></div>
                               )}
 
                               <div className={isBoutique ? "px-3" : ""}>
@@ -4121,7 +4165,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                               <div
                                 className={`flex justify-between items-end mt-2 w-full ${isBoutique ? "px-3" : "justify-center gap-1"}`}
                               >
-                                <div className="font-black text-amber-600 text-sm">
+                                <div className="font-black text-amber-600 text-sm tabular-nums">
                                   {item.sellingPrice}{" "}
                                   <span className="text-[9px] text-slate-400 font-normal">
                                     ج.م
@@ -4129,9 +4173,9 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                 </div>
                                 {!isBoutique && (
                                   <div
-                                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${isOut ? "bg-red-50 dark:bg-red-950/30 text-red-600" : "bg-slate-100 dark:bg-slate-900 text-slate-500"}`}
+                                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${isOut ? "bg-red-50 dark:bg-red-950/30 text-red-600" : !item.isService && remainingStock === 0 ? "bg-amber-50 dark:bg-amber-950/30 text-amber-700" : "bg-slate-100 dark:bg-slate-900 text-slate-500"}`}
                                   >
-                                    {stockCount} متاح
+                                    {isOut ? "نفذ" : `${stockCount} متاح`}
                                   </div>
                                 )}
                               </div>
@@ -4139,13 +4183,14 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                           );
                         })}
                       </div>
+                      )}
                     </div>
                     <div className="md:hidden absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(0,0,0,0.1)] flex items-center justify-between z-20">
                       <div>
                         <div className="text-xs text-slate-500 font-bold mb-1">
-                          {cart.length} عناصر في السلة
+                          {cart.length} أصناف{cartTotalPieces > cart.length ? ` • ${cartTotalPieces} قطعة` : ""}
                         </div>
-                        <div className="text-xl font-black text-slate-800 dark:text-white">
+                        <div className="text-xl font-black text-slate-800 dark:text-white tabular-nums">
                           {posTotals.finalNet.toFixed(2)}{" "}
                           <span className="text-sm text-slate-400">ج.م</span>
                         </div>
@@ -4156,7 +4201,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                           hapticImpactLight();
                           setMobilePosTab("cart");
                         }}
-                        className="bg-amber-500 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-amber-500/20 hover:bg-amber-600 transition"
+                        className="bg-amber-500 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-amber-500/20 hover:bg-amber-600 transition active:scale-95"
                       >
                         معاينة السلة <ArrowLeft size={18} />
                       </button>
@@ -4180,7 +4225,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                         <h3 className="font-black text-lg md:text-xl text-slate-800 dark:text-white flex items-center gap-2">
                           سلة المشتريات{" "}
                           <span className="bg-amber-500 text-white px-2 py-0.5 rounded-full text-xs">
-                            {cart.length}
+                            {cartTotalPieces}
                           </span>
                         </h3>
                       </div>
@@ -4191,8 +4236,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                             hapticImpactLight();
                             setShowHeldOrders(true);
                           }}
-                          className="text-xs text-blue-600 font-bold hover:bg-blue-50 px-2 py-1 rounded transition flex items-center gap-1"
-                          title="استرجاع فاتورة"
+                          className="text-xs text-blue-600 font-bold hover:bg-blue-50 dark:hover:bg-blue-900/20 px-2 py-1 rounded-lg transition flex items-center gap-1"
+                          title="استرجاع فاتورة معلقة (F7)"
                         >
                           <List size={14} /> {heldOrders.filter((h) => !h.isDeleted).length}
                         </button>
@@ -4203,8 +4248,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                             handleHoldOrder();
                           }}
                           disabled={cart.length === 0}
-                          className="text-xs text-slate-500 font-bold hover:bg-slate-200 px-2 py-1 rounded transition disabled:opacity-50"
-                          title="تعليق الفاتورة"
+                          className="text-xs text-slate-500 font-bold hover:bg-slate-200 dark:hover:bg-slate-700 px-2 py-1 rounded-lg transition disabled:opacity-50"
+                          title="تعليق الفاتورة (F6)"
                         >
                           <PauseCircle size={16} />
                         </button>
@@ -4212,16 +4257,34 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                           onClick={() => {
                             playClick();
                             hapticImpactLight();
-                            setCart([]);
+                            setConfirmModalState({
+                              isOpen: true,
+                              type: "clearCart",
+                              id: null,
+                            });
                           }}
                           disabled={cart.length === 0}
-                          className="text-xs text-red-500 font-bold hover:bg-red-100 px-2 py-1 rounded transition disabled:opacity-50"
+                          className="text-xs text-red-500 font-bold hover:bg-red-100 dark:hover:bg-red-900/20 px-2 py-1 rounded-lg transition disabled:opacity-50"
+                          title="تفريغ السلة (F8)"
                         >
                           <Trash2 size={16} />
                         </button>
                       </div>
                     </div>
                     <div className="flex-1 overflow-y-auto p-3 md:p-4 space-y-3 custom-scrollbar bg-slate-50/50 dark:bg-slate-900">
+                      {cart.length === 0 && (
+                        <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-4 py-8 text-slate-400">
+                          <div className="w-16 h-16 rounded-2xl bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 shadow-sm flex items-center justify-center mb-3 text-slate-300 dark:text-slate-600">
+                            <ShoppingCart size={30} />
+                          </div>
+                          <p className="font-black text-sm text-slate-600 dark:text-slate-300 mb-1">
+                            السلة فارغة حالياً
+                          </p>
+                          <p className="text-xs text-slate-400 max-w-[220px] leading-relaxed">
+                            امسح الباركود أو اضغط على أي صنف من القائمة لإضافته فوراً.
+                          </p>
+                        </div>
+                      )}
                       {cart.map((c, idx) => (
                         <div
                           key={idx}
@@ -4386,8 +4449,21 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                               setCustomerPhone(e.target.value);
                               setShowCustomerSuggestions(true);
                             }}
-                            className="w-full p-2.5 pl-8 text-right bg-white border border-slate-200 dark:bg-slate-900 dark:border-slate-700 rounded-xl text-sm font-black focus:ring-2 focus:ring-amber-500 outline-none text-slate-900 dark:text-white placeholder-slate-400"
+                            className="w-full p-2.5 pl-14 text-right bg-white border border-slate-200 dark:bg-slate-900 dark:border-slate-700 rounded-xl text-sm font-black focus:ring-2 focus:ring-amber-500 outline-none text-slate-900 dark:text-white placeholder-slate-400"
                           />
+                          {(customerName || customerPhone) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomerName("");
+                                setCustomerPhone("");
+                              }}
+                              className="absolute left-8 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-red-500 transition"
+                              title="مسح بيانات العميل"
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
                           <Phone
                             size={14}
                             className={`absolute left-3 top-1/2 -translate-y-1/2 ${settings.posRequireCustomer && !customerPhone ? "text-red-400" : "text-slate-400"}`}
@@ -4424,10 +4500,12 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                         {posTotals.discountAmount > 0 && (
                           <div>
                             <div className="flex justify-between items-center text-slate-500">
-                              <span className="flex items-center gap-1.5">
+                              <span className="flex items-center gap-1.5 flex-wrap">
                                 الخصم التلقائي
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300">
-                                  من إعدادات الكاشير
+                                  {configuredDiscountType === "percent"
+                                    ? `${Math.min(100, configuredDiscountInput)}% • من إعدادات الكاشير`
+                                    : `${configuredDiscountInput} ج.م • من إعدادات الكاشير`}
                                 </span>
                               </span>
                               <span className="font-black text-red-600 dark:text-red-400">
@@ -4497,6 +4575,13 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                           ? "بيانات العميل مطلوبة"
                           : "دفع وإصدار فاتورة"}
                       </button>
+                      <div className="hidden md:flex items-center justify-center gap-2 text-[10px] font-bold text-slate-400 pt-0.5">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-900 text-slate-500">F2 بحث</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-900 text-slate-500">F4 دفع</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-900 text-slate-500">F6 تعليق</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-900 text-slate-500">F7 المعلّقة</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-900 text-slate-500">F8 تفريغ</span>
+                      </div>
                     </div>
                   </div>
                 </>
@@ -5782,9 +5867,11 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                 ? "مرتجع فاتورة"
                 : confirmModalState.type === "cartItem"
                   ? "حذف من السلة"
-                  : confirmModalState.type === "commitStock"
-                    ? "تسوية المخزون"
-                    : "استرجاع منتج مباع"
+                  : confirmModalState.type === "clearCart"
+                    ? "تفريغ السلة"
+                    : confirmModalState.type === "commitStock"
+                      ? "تسوية المخزون"
+                      : "استرجاع منتج مباع"
         }
         message={
           confirmModalState.type === "checkoutPrint"
@@ -5795,12 +5882,18 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                 ? "استرجاع الفاتورة؟"
                 : confirmModalState.type === "cartItem"
                   ? "هل أنت متأكد من حذف هذا المنتج من السلة؟"
-                  : confirmModalState.type === "commitStock"
-                    ? "سيتم تعديل كميات المخزون في النظام لتطابق الجرد الحالي. هل أنت متأكد؟"
-                    : "استرجاع للمخزون؟"
+                  : confirmModalState.type === "clearCart"
+                    ? `هل أنت متأكد من تفريغ جميع الأصناف (${cartTotalPieces} قطعة) من السلة؟`
+                    : confirmModalState.type === "commitStock"
+                      ? "سيتم تعديل كميات المخزون في النظام لتطابق الجرد الحالي. هل أنت متأكد؟"
+                      : "استرجاع للمخزون؟"
         }
         confirmText={
-          confirmModalState.type === "checkoutPrint" ? "نعم، طباعة" : "تأكيد"
+          confirmModalState.type === "checkoutPrint"
+            ? "نعم، طباعة"
+            : confirmModalState.type === "clearCart"
+              ? "نعم، تفريغ"
+              : "تأكيد"
         }
         variant={
           confirmModalState.type === "checkoutPrint" ||
