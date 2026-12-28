@@ -39,7 +39,41 @@ export interface AndroidKeystorePublicStatus {
   syncedRepoSlugs: string[];
 }
 
+function readEnvKeystoreRecord(): StoredAndroidKeystoreRecord | null {
+  try {
+    const b64 = String(process.env.ANDROID_KEYSTORE_BASE64 || "")
+      .replace(/^data:[^;]+;base64,/, "")
+      .replace(/\s+/g, "")
+      .trim();
+    const storePassword = String(process.env.ANDROID_KEYSTORE_PASSWORD || "").trim();
+    const alias = String(process.env.ANDROID_KEY_ALIAS || "andrew_release").trim();
+    const keyPassword = String(process.env.ANDROID_KEY_PASSWORD || storePassword).trim();
+    if (!b64 || !storePassword || !alias) return null;
+    return {
+      version: 1,
+      alias,
+      storePassword,
+      keyPassword: keyPassword || storePassword,
+      commonName: "Andrew Tailor Manager",
+      orgName: "Andrew Tailor",
+      sha1: "",
+      sha256: "",
+      keystoreBase64: b64,
+      createdAt: "env",
+      syncedRepos: {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hasEnvKeystore(): boolean {
+  return readEnvKeystoreRecord() !== null;
+}
+
 function readStoredRecord(): StoredAndroidKeystoreRecord | null {
+  const envRec = readEnvKeystoreRecord();
+  if (envRec) return envRec;
   try {
     if (!fs.existsSync(KEYSTORE_RECORD_PATH)) return null;
     const raw = fs.readFileSync(KEYSTORE_RECORD_PATH, "utf8");
@@ -127,6 +161,24 @@ export function getAndroidKeystoreStatus(repoSlug?: string): AndroidKeystorePubl
 
 export function hasConfiguredAndroidKeystore(): boolean {
   return readStoredRecord() !== null;
+}
+
+export async function ensurePermanentAndroidKeystore(options: {
+  commonName?: string;
+  orgName?: string;
+  alias?: string;
+  repoSlug?: string;
+} = {}): Promise<AndroidKeystorePublicStatus> {
+  const existing = readStoredRecord();
+  if (existing) {
+    return toPublicStatus(existing, options.repoSlug);
+  }
+  return await generateAndroidKeystore({
+    commonName: options.commonName || "Andrew Tailor Manager",
+    orgName: options.orgName || "Andrew Tailor",
+    alias: options.alias || "andrew_release",
+    repoSlug: options.repoSlug,
+  });
 }
 
 export async function generateAndroidKeystore(options: {
@@ -488,13 +540,136 @@ export async function syncAndroidKeystoreToGithub(options: {
     }
   }
 
-  record.syncedRepos[cleanSlug] = new Date().toISOString();
-  writeStoredRecord(record);
+  if (!hasEnvKeystore()) {
+    record.syncedRepos[cleanSlug] = new Date().toISOString();
+    writeStoredRecord(record);
+  }
 
   return {
     ok: true,
     repoSlug: cleanSlug,
     status: toPublicStatus(record, cleanSlug),
     message: `تم تشفير ومزامنة مفتاح التوقيع الرسمي مع المستودع (${cleanSlug}) بنجاح! كل بناء APK قادم سيكون موقّعاً رسمياً.`,
+  };
+}
+
+const REQUIRED_ANDROID_SECRET_NAMES = [
+  "ANDROID_KEYSTORE_BASE64",
+  "ANDROID_KEYSTORE_PASSWORD",
+  "ANDROID_KEY_ALIAS",
+  "ANDROID_KEY_PASSWORD",
+] as const;
+
+/**
+ * Dynamically guarantees a single permanent Release Keystore on GitHub Secrets before Android builds.
+ * - Never overwrites already-uploaded permanent secrets on GitHub when a server container resets
+ *   without local `.data/android-keystore.json` (protecting installed phones from signature conflicts).
+ * - If any of the 4 secrets is missing on GitHub, auto-generates once (or reuses env/local record)
+ *   and encrypt-uploads all 4 secrets automatically.
+ */
+export async function ensureAndSyncAndroidKeystoreToGithub(options: {
+  token: string;
+  repoSlug: string;
+  commonName?: string;
+  orgName?: string;
+}): Promise<{
+  ok: boolean;
+  alreadySynced: boolean;
+  repoSlug: string;
+  status: AndroidKeystorePublicStatus;
+  message: string;
+}> {
+  const token = String(
+    options.token ||
+      process.env.GITHUB_CLOUD_BUILD_TOKEN ||
+      process.env.CLOUD_BUILD_GITHUB_TOKEN ||
+      ""
+  ).trim();
+  if (!token) {
+    throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
+  }
+
+  const cleanSlug = String(options.repoSlug || "")
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+  if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(cleanSlug)) {
+    throw new Error("اسم المستودع غير صالح.");
+  }
+
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${token}`,
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "Andrew-Tailor-Cloud-Builder",
+  };
+
+  let existingSecretNames = new Set<string>();
+  let checkedRemoteSecrets = false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const listRes = await fetch(
+      `https://api.github.com/repos/${cleanSlug}/actions/secrets?per_page=100`,
+      { headers, signal: controller.signal }
+    ).finally(() => clearTimeout(timer));
+    if (listRes.ok) {
+      const listJson = (await listRes.json().catch(() => null)) as {
+        secrets?: Array<{ name?: string }>;
+      } | null;
+      if (Array.isArray(listJson?.secrets)) {
+        checkedRemoteSecrets = true;
+        existingSecretNames = new Set(
+          listJson.secrets.map((s) => String(s?.name || "").trim()).filter(Boolean)
+        );
+      }
+    }
+  } catch {
+    // Proceed cautiously below
+  }
+
+  const remoteHasAllFour =
+    checkedRemoteSecrets &&
+    REQUIRED_ANDROID_SECRET_NAMES.every((name) => existingSecretNames.has(name));
+
+  // If GitHub already holds all 4 permanent secrets and no explicit env override is provided,
+  // lock them permanently instead of replacing them with a freshly generated key!
+  if (remoteHasAllFour && !hasEnvKeystore()) {
+    return {
+      ok: true,
+      alreadySynced: true,
+      repoSlug: cleanSlug,
+      status: getAndroidKeystoreStatus(cleanSlug),
+      message: `مفتاح التوقيع الدائم مفعّل ومثبّت مسبقاً على (${cleanSlug}).`,
+    };
+  }
+
+  // If server explicitly provides env vars and GitHub already has them synced, still skip redundant uploads unless missing
+  const localBefore = readStoredRecord();
+  if (remoteHasAllFour && hasEnvKeystore() && localBefore?.syncedRepos?.[cleanSlug]) {
+    return {
+      ok: true,
+      alreadySynced: true,
+      repoSlug: cleanSlug,
+      status: toPublicStatus(localBefore, cleanSlug),
+      message: `مفتاح التوقيع الدائم مزامن ومثبّت على (${cleanSlug}).`,
+    };
+  }
+
+  await ensurePermanentAndroidKeystore({
+    commonName: options.commonName,
+    orgName: options.orgName,
+    alias: "andrew_release",
+    repoSlug: cleanSlug,
+  });
+
+  const synced = await syncAndroidKeystoreToGithub({ token, repoSlug: cleanSlug });
+  return {
+    ok: synced.ok,
+    alreadySynced: false,
+    repoSlug: synced.repoSlug,
+    status: synced.status,
+    message: synced.message,
   };
 }

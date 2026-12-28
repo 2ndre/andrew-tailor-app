@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: build-all-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   android:
@@ -194,7 +194,7 @@ jobs:
   ios:
     name: iOS IPA
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 35
     env:
       COCOAPODS_DISABLE_STATS: "1"
       LANG: en_US.UTF-8

@@ -27,11 +27,9 @@ import {
   Eye,
   EyeOff,
   X,
-  ShieldCheck,
   FileText,
   Copy,
   Check,
-  Upload,
   Trash2,
   Archive,
   Activity,
@@ -40,7 +38,6 @@ import { AppSettings, formatDigits } from "../types";
 import { useAppStore } from "../store/useAppStore";
 import {
   APP_BUNDLE_VERSION,
-  AndroidKeystoreStatus,
   BuildEnvironmentInfo,
   BuildRunResult,
   BuildTargetId,
@@ -67,9 +64,7 @@ import {
   clearAutoNativeUpgradeAttemptedKey,
   clearPendingNativeAutoUpgradeKey,
   compareSemver,
-  deleteAndroidKeystoreApi,
   downloadAndInstallGithubUpdate,
-  downloadAndroidKeystoreBackup,
   downloadCloudBuildArtifact,
   downloadCloudReleaseAsset,
   AutoUpdateRuntimeState,
@@ -78,18 +73,15 @@ import {
   emitOtaAvailabilityChange,
   enableCloudRepoActionsApi,
   extractSemverFromTag,
-  fetchAndroidKeystoreStatus,
   fetchBuildEnvironment,
   fetchCloudBuildRunDiagnostics,
   fetchCloudBuildStatus,
   fetchMultiPlatformVersions,
-  generateAndroidKeystoreApi,
   getActiveOtaStatus,
   getAutoNativeUpgradeAttemptedKey,
   getAutoUpdateState,
   getEffectiveAppVersion,
   getPendingNativeAutoUpgradeKey,
-  importAndroidKeystoreApi,
   reloadAppIntoNewVersion,
   revertToFactoryBuild,
   runBackendBuild,
@@ -100,7 +92,6 @@ import {
   subscribeToAppVersionChange,
   syncAllPlatformVersionsApi,
   syncAndTriggerCloudBuild,
-  syncAndroidKeystoreApi,
   triggerArtifactDownload,
   verifyCloudBuildCredentials,
 } from "../services/otaUpdateService";
@@ -290,21 +281,6 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [isFixingActions, setIsFixingActions] = useState<boolean>(false);
   const [isTogglingVisibility, setIsTogglingVisibility] = useState<boolean>(false);
 
-  // Feature 2: Android Release Keystore Manager State
-  const [keystoreStatus, setKeystoreStatus] = useState<AndroidKeystoreStatus | null>(null);
-  const [ksGenerating, setKsGenerating] = useState(false);
-  const [ksSyncing, setKsSyncing] = useState(false);
-  const [ksDownloading, setKsDownloading] = useState(false);
-  const [ksImporting, setKsImporting] = useState(false);
-  const [showKsImportForm, setShowKsImportForm] = useState(false);
-  const [ksImportFileName, setKsImportFileName] = useState("");
-  const [ksImportB64, setKsImportB64] = useState("");
-  const [ksImportAlias, setKsImportAlias] = useState("andrew_release");
-  const [ksImportPass, setKsImportPass] = useState("");
-  const [ksBanner, setKsBanner] = useState<{ ok: boolean; text: string } | null>(null);
-  const [copiedSha1, setCopiedSha1] = useState(false);
-  const [copiedSha, setCopiedSha] = useState(false);
-
   // Feature 3: In-App Cloud Build Failure Log Reader State
   const [openDiagRunId, setOpenDiagRunId] = useState<number | null>(null);
   const [diagLoadingRunId, setDiagLoadingRunId] = useState<number | null>(null);
@@ -323,7 +299,6 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
   const tokenInputRef = useRef<HTMLInputElement | null>(null);
   const advancedRef = useRef<HTMLDivElement | null>(null);
-  const keystoreRef = useRef<HTMLDivElement | null>(null);
   const buildBannerRef = useRef<HTMLDivElement | null>(null);
   const historyRef = useRef<HTMLDivElement | null>(null);
   const githubAutoVerifiedRef = useRef<boolean>(false);
@@ -454,9 +429,6 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       setNativeBuildCode(status.nativeBuildCode || "");
       setEnvInfo(env);
       setVersionSnapshot(verSnap || env?.versionSnapshot || null);
-      if (env?.androidKeystore) {
-        setKeystoreStatus(env.androidKeystore);
-      }
     } finally {
       setEnvLoading(false);
     }
@@ -517,13 +489,6 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       document.removeEventListener("visibilitychange", refreshVersionLive);
     };
   }, []);
-
-  useEffect(() => {
-    if (!effectiveRepoSlug) return;
-    void fetchAndroidKeystoreStatus(effectiveRepoSlug).then((st) => {
-      if (st) setKeystoreStatus(st);
-    });
-  }, [effectiveRepoSlug]);
 
   const updatePreference = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -853,7 +818,15 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           : `${activeMultiLabelPrefix}جاري تهيئة بيئة البناء وتثبيت الحزم...`;
 
     const elapsedLabel = formatElapsedShort(startedIso, nowMs, digitStyle);
-    return { percent, completedSteps: displayStepsCompleted, totalSteps: displayStepsTotal, stepLabel, elapsedLabel };
+    return {
+      percent,
+      completedSteps: displayStepsCompleted,
+      totalSteps: displayStepsTotal,
+      stepLabel,
+      elapsedLabel,
+      isQueued: isQueuedState || Boolean(activeMultiJob && (activeMultiJob.status === "queued" || activeMultiJob.status === "waiting")),
+      elapsedSec,
+    };
   };
 
   const scrollElementIntoView = (el: HTMLElement | null) => {
@@ -1829,141 +1802,6 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     }
   };
 
-  // Feature 2 Handlers: Android Release Keystore Manager
-  const handleGenerateAndSyncKeystore = async () => {
-    const token = formData.githubWorkflowToken?.trim() || "";
-    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
-    setKsGenerating(true);
-    setKsBanner(null);
-    try {
-      const res = await generateAndroidKeystoreApi({
-        commonName: formData.appName?.trim() || "Andrew Tailor Manager",
-        orgName: formData.appName?.trim() || "Andrew Tailor",
-        token,
-        repoSlug,
-      });
-      setKeystoreStatus(res.status);
-      setKsBanner({ ok: true, text: res.message });
-    } catch (err: any) {
-      setKsBanner({ ok: false, text: err?.message || "تعذر إنشاء مفتاح التوقيع الرسمي." });
-    } finally {
-      setKsGenerating(false);
-    }
-  };
-
-  const handleSyncKeystoreNow = async () => {
-    const token = formData.githubWorkflowToken?.trim() || "";
-    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
-    if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) {
-      setKsBanner({ ok: false, text: "يرجى ربط رمز GitHub واسم المستودع أولاً." });
-      return;
-    }
-    setKsSyncing(true);
-    setKsBanner(null);
-    try {
-      const res = await syncAndroidKeystoreApi({ token, repoSlug });
-      setKeystoreStatus(res.status);
-      setKsBanner({ ok: true, text: res.message });
-    } catch (err: any) {
-      setKsBanner({ ok: false, text: err?.message || "تعذر مزامنة المفتاح مع GitHub." });
-    } finally {
-      setKsSyncing(false);
-    }
-  };
-
-  const handleDownloadKeystoreBackup = async () => {
-    setKsDownloading(true);
-    setKsBanner(null);
-    try {
-      const res = await downloadAndroidKeystoreBackup();
-      setKsBanner({
-        ok: true,
-        text: `تم تنزيل النسخة الاحتياطية (${res.filename}) — احتفظ بها في مكان آمن.`,
-      });
-    } catch (err: any) {
-      setKsBanner({ ok: false, text: err?.message || "تعذر تنزيل النسخة الاحتياطية." });
-    } finally {
-      setKsDownloading(false);
-    }
-  };
-
-  const handleSelectKeystoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 512 * 1024) {
-      setKsBanner({
-        ok: false,
-        text: "حجم ملف التوقيع كبير جداً (الحد الأقصى 512 KB).",
-      });
-      e.target.value = "";
-      return;
-    }
-    setKsBanner(null);
-    setKsImportFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const resStr = typeof reader.result === "string" ? reader.result : "";
-      const b64 = resStr.includes(",") ? resStr.split(",")[1] || "" : resStr;
-      setKsImportB64(b64);
-    };
-    reader.onerror = () => {
-      setKsImportB64("");
-      setKsImportFileName("");
-      setKsBanner({ ok: false, text: "تعذر قراءة ملف التوقيع المختار." });
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleImportKeystoreSubmit = async () => {
-    if (!ksImportB64 || !ksImportAlias.trim() || !ksImportPass) {
-      setKsBanner({ ok: false, text: "يرجى اختيار ملف Keystore وإدخال الـ Alias وكلمة المرور." });
-      return;
-    }
-    setKsImporting(true);
-    setKsBanner(null);
-    try {
-      const token = formData.githubWorkflowToken?.trim() || "";
-      const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
-      const res = await importAndroidKeystoreApi({
-        keystoreBase64: ksImportB64,
-        alias: ksImportAlias.trim(),
-        storePassword: ksImportPass,
-        token,
-        repoSlug,
-      });
-      setKeystoreStatus(res.status);
-      setShowKsImportForm(false);
-      setKsImportPass("");
-      setKsImportB64("");
-      setKsImportFileName("");
-      setKsBanner({ ok: true, text: res.message });
-    } catch (err: any) {
-      setKsBanner({ ok: false, text: err?.message || "تعذر استيراد ملف التوقيع." });
-    } finally {
-      setKsImporting(false);
-    }
-  };
-
-  const handleDeleteKeystore = () => {
-    showDialog({
-      title: "حذف مفتاح التوقيع المحلي",
-      message: "هل تريد مسح مفتاح التوقيع المحفوظ؟ لن يتأثر التطبيق المثبت حالياً، لكن ستحتاج لمفتاح للتحديثات المستقبلية الموقّعة.",
-      variant: "danger",
-      confirmText: "حذف المفتاح",
-      cancelText: "إلغاء",
-      onConfirm: async () => {
-        hideDialog();
-        try {
-          const res = await deleteAndroidKeystoreApi();
-          setKeystoreStatus(res.status);
-          setKsBanner({ ok: true, text: res.message });
-        } catch (err: any) {
-          setKsBanner({ ok: false, text: err?.message || "تعذر حذف المفتاح." });
-        }
-      },
-    });
-  };
-
   const canInstallGithubOta = Boolean(githubUpdateResult?.otaReleaseAsset || githubUpdateResult?.otaArtifact);
 
   const cloudPlatformCards: Array<{
@@ -2062,8 +1900,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   return (
     <div className="space-y-5 animate-fade-in max-w-4xl mx-auto pb-8">
       {/* Quick Status Overview Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-4 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200 dark:divide-slate-700 overflow-hidden">
-        <div className="p-3.5 space-y-0.5 border-l md:border-l-0 border-slate-200 dark:border-slate-700">
+      <div className="grid grid-cols-1 sm:grid-cols-3 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse divide-slate-200 dark:divide-slate-700 overflow-hidden">
+        <div className="p-3.5 space-y-0.5">
           <div className="text-[10px] font-bold text-slate-400">الإصدار والبيئة</div>
           <div className="text-xs md:text-sm font-black text-slate-900 dark:text-white tabular-nums" dir="ltr">
             v{formatDigits(effectiveCurrentVersion, digitStyle)}
@@ -2103,33 +1941,6 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </div>
           <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
             {effectiveRepoSlug || "اضغط للإعداد"}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setShowAdvanced(true);
-            setTimeout(() => scrollElementIntoView(keystoreRef.current), 120);
-          }}
-          className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition border-l md:border-l-0 border-slate-200 dark:border-slate-700"
-        >
-          <div className="text-[10px] font-bold text-slate-400">توقيع أندرويد (Keystore)</div>
-          <div
-            className={`text-xs font-black truncate ${
-              keystoreStatus?.configured && keystoreStatus?.syncedToRepo
-                ? "text-emerald-600 dark:text-emerald-400"
-                : "text-amber-600 dark:text-amber-400"
-            }`}
-          >
-            {keystoreStatus?.configured
-              ? keystoreStatus.syncedToRepo
-                ? "رسمي دائم ✓"
-                : "بانتظار المزامنة"
-              : "وضع تجريبي"}
-          </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-            {keystoreStatus?.configured ? keystoreStatus.alias : "اضغط للإعداد"}
           </div>
         </button>
 
@@ -2769,13 +2580,27 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
             const latestOutcome = getPlatformOutcomeFromRun(latestRun, card.id);
             const showFailedHint = !activeRun && latestOutcome.isFailed;
             const showSuccessHint = !activeRun && latestOutcome.isSuccess;
-            const readyText = releaseAsset
-              ? `ملف مباشر جاهز · ${formatBytes(releaseAsset.sizeInBytes, digitStyle)} · ${formatDateShort(releaseAsset.createdAt)}`
-              : artifact
-                ? `حزمة سحابية جاهزة · ${formatBytes(artifact.sizeInBytes, digitStyle)} · ${formatDateShort(artifact.createdAt)}`
-                : card.localFileLabel
-                  ? card.localFileLabel
-                  : card.idleHint;
+            const readyNode = releaseAsset ? (
+              <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>ملف مباشر جاهز</span>
+                <span aria-hidden="true">·</span>
+                <bdi dir="ltr">{formatBytes(releaseAsset.sizeInBytes, digitStyle)}</bdi>
+                <span aria-hidden="true">·</span>
+                <bdi>{formatDateShort(releaseAsset.createdAt)}</bdi>
+              </span>
+            ) : artifact ? (
+              <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>حزمة سحابية جاهزة</span>
+                <span aria-hidden="true">·</span>
+                <bdi dir="ltr">{formatBytes(artifact.sizeInBytes, digitStyle)}</bdi>
+                <span aria-hidden="true">·</span>
+                <bdi>{formatDateShort(artifact.createdAt)}</bdi>
+              </span>
+            ) : card.localFileLabel ? (
+              card.localFileLabel
+            ) : (
+              card.idleHint
+            );
 
             return (
               <div
@@ -2788,31 +2613,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       {card.icon}
                       <span>{card.title}</span>
                     </div>
-                    {card.id === "android" && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowAdvanced(true);
-                          setTimeout(() => scrollElementIntoView(keystoreRef.current), 120);
-                        }}
-                        className={`text-[10px] font-bold flex items-center gap-1 hover:underline ${
-                          keystoreStatus?.configured && keystoreStatus?.syncedToRepo
-                            ? "text-emerald-600 dark:text-emerald-400"
-                            : "text-amber-600 dark:text-amber-400"
-                        }`}
-                      >
-                        <ShieldCheck size={12} />
-                        <span>
-                          {keystoreStatus?.configured
-                            ? keystoreStatus.syncedToRepo
-                              ? "توقيع رسمي دائم ✓"
-                              : "مفتاح جاهز (بانتظار المزامنة)"
-                            : "وضع تجريبي · إعداد التوقيع"}
-                        </span>
-                      </button>
-                    )}
-                    {card.id !== "android" && showSuccessHint && (
-                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                    {showSuccessHint && (
+                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0">
                         <CheckCircle2 size={12} />
                         <span>آخر بناء ناجح</span>
                       </span>
@@ -2824,7 +2626,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                   </p>
 
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {readyText}
+                    {readyNode}
                   </div>
 
                   {showFailedHint && latestRun && (
@@ -2845,35 +2647,37 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       </button>
                     </div>
                   )}
-                  {card.id === "android" && showSuccessHint && latestRun && (
-                    <div className="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 size={12} className="shrink-0" />
-                      <span>آخر بناء ناجح ({formatDateShort(latestRun.updatedAt)})</span>
-                    </div>
-                  )}
 
                   {activeRun && (() => {
                     const p = computeCloudRunProgress(activeRun, card.id);
+                    const showQueueTip = p.isQueued && p.elapsedSec >= 60;
                     return (
                       <div className={`mt-2 space-y-1.5 p-2.5 rounded-lg ${card.progressBoxClass}`}>
                         <div className={`flex items-center justify-between gap-2 text-[11px] font-bold tabular-nums ${card.progressTextClass}`}>
                           <span className="truncate">{p.stepLabel}</span>
                           <div className="flex items-center gap-1.5 shrink-0">
                             {p.elapsedLabel && (
-                              <span className="text-[10px] opacity-80 flex items-center gap-0.5">
+                              <span className="text-[10px] opacity-80 inline-flex items-center gap-0.5">
                                 <Clock size={10} />
-                                {p.elapsedLabel}
+                                <bdi dir="ltr">{p.elapsedLabel}</bdi>
                               </span>
                             )}
-                            <span>{formatDigits(p.percent, digitStyle)}%</span>
+                            <bdi dir="ltr">{formatDigits(p.percent, digitStyle)}%</bdi>
                           </div>
                         </div>
                         <div className={`w-full h-1.5 rounded-full overflow-hidden ${card.progressTrackClass}`}>
                           <div
-                            className={`h-full transition-all duration-500 ${card.progressBarClass}`}
+                            className={`h-full transition-all duration-500 ${card.progressBarClass} ${p.isQueued ? "animate-pulse" : ""}`}
                             style={{ width: `${Math.max(4, p.percent)}%` }}
                           />
                         </div>
+                        {showQueueTip && (
+                          <p className="text-[10px] leading-relaxed text-slate-600 dark:text-slate-300">
+                            {card.id === "ios"
+                              ? "خوادم macOS على GitHub تضع الطلبات في طابور مؤقت عند الضغط. إذا تأخر البدء أكثر من المعتاد اضغط «إيقاف» ثم أعد المحاولة لإلغاء الطابور القديم وبدء بناء جديد."
+                              : "بانتظار توفر خادم بناء على GitHub. إذا تأخر البدء اضغط «إيقاف» ثم أعد المحاولة."}
+                          </p>
+                        )}
                       </div>
                     );
                   })()}
@@ -2884,14 +2688,20 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                     type="button"
                     disabled={Boolean(runningTarget) || cloudTriggeringTarget === card.id}
                     onClick={() => void handlePlatformSmartBuild(card.id)}
-                    className={`min-h-[44px] flex-1 px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap ${card.primaryBtnClass}`}
+                    className={`min-h-[44px] flex-1 px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap ${card.primaryBtnClass} ${activeRun ? "opacity-90" : ""}`}
                   >
-                    {card.isTriggering ? (
+                    {card.isTriggering || activeRun ? (
                       <Loader2 size={15} className="animate-spin" />
                     ) : (
                       <RefreshCw size={15} />
                     )}
-                    <span>{card.buildLabel}</span>
+                    <span>
+                      {activeRun
+                        ? computeCloudRunProgress(activeRun, card.id).isQueued
+                          ? "في الطابور..."
+                          : "قيد البناء..."
+                        : card.buildLabel}
+                    </span>
                   </button>
 
                   {activeRun && (
@@ -3768,234 +3578,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
               </div>
             </div>
 
-            {/* Sub-section B: Official Android Release Keystore Manager */}
-            <div ref={keystoreRef} className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <h4 className="text-xs md:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <ShieldCheck size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>توقيع أندرويد الرسمي الدائم (Release Keystore)</span>
-                  </h4>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    يجعل ملفات APK القادمة موقّعة بمفتاح دائم ثابت لتثبيت التحديثات فوق النسخة السابقة مباشرة دون حذف البيانات.
-                  </p>
-                </div>
-
-                <span
-                  className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${
-                    keystoreStatus?.configured
-                      ? keystoreStatus.syncedToRepo
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : "text-amber-600 dark:text-amber-400"
-                      : "text-slate-500 dark:text-slate-400"
-                  }`}
-                >
-                  {keystoreStatus?.configured
-                    ? keystoreStatus.syncedToRepo
-                      ? "مفعّل ومزامن مع GitHub ✓"
-                      : "محفوظ محلياً · بانتظار المزامنة"
-                    : "غير مُعد (وضع Debug التجريبي)"}
-                </span>
-              </div>
-
-              {ksBanner && (
-                <div
-                  className={`p-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-2 ${
-                    ksBanner.ok
-                      ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
-                      : "bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200"
-                  }`}
-                >
-                  {ksBanner.ok ? <CheckCircle2 size={14} className="shrink-0" /> : <AlertTriangle size={14} className="shrink-0" />}
-                  <span>{ksBanner.text}</span>
-                </div>
-              )}
-
-              {keystoreStatus?.configured && (
-                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-1.5 text-[11px]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
-                    <span>
-                      المعرف (Alias): <strong className="font-mono">{keystoreStatus.alias}</strong>
-                    </span>
-                    <span className="tabular-nums text-slate-500 dark:text-slate-400">
-                      {formatBytes(keystoreStatus.sizeBytes, digitStyle)}
-                      {keystoreStatus.lastSyncedAt ? ` · مزامن ${formatDateShort(keystoreStatus.lastSyncedAt)}` : ""}
-                    </span>
-                  </div>
-                  {keystoreStatus.sha1 && (
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
-                      <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400 font-bold truncate" dir="ltr">
-                        SHA-1 (لـ Google Cloud): {keystoreStatus.sha1}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void copyTextSafely(keystoreStatus.sha1).then((ok) => {
-                            if (ok) {
-                              setCopiedSha1(true);
-                              setTimeout(() => setCopiedSha1(false), 2000);
-                            }
-                          });
-                        }}
-                        className="text-[10px] font-bold text-amber-700 dark:text-amber-400 hover:text-amber-600 flex items-center gap-1 shrink-0"
-                      >
-                        {copiedSha1 ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
-                        <span>{copiedSha1 ? "نُسخ" : "نسخ"}</span>
-                      </button>
-                    </div>
-                  )}
-                  {keystoreStatus.sha256 && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
-                        SHA-256: {keystoreStatus.sha256}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void copyTextSafely(keystoreStatus.sha256).then((ok) => {
-                            if (ok) {
-                              setCopiedSha(true);
-                              setTimeout(() => setCopiedSha(false), 2000);
-                            }
-                          });
-                        }}
-                        className="text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-600 flex items-center gap-1 shrink-0"
-                      >
-                        {copiedSha ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
-                        <span>{copiedSha ? "نُسخ" : "نسخ"}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                {!keystoreStatus?.configured ? (
-                  <button
-                    type="button"
-                    disabled={ksGenerating}
-                    onClick={() => void handleGenerateAndSyncKeystore()}
-                    className="min-h-[40px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {ksGenerating ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
-                    <span>إنشاء ومزامنة مفتاح توقيع رسمي الآن</span>
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      disabled={ksSyncing}
-                      onClick={() => void handleSyncKeystoreNow()}
-                      className="min-h-[40px] px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {ksSyncing ? <Loader2 size={14} className="animate-spin" /> : <UploadCloud size={14} />}
-                      <span>{keystoreStatus.syncedToRepo ? "إعادة مزامنة المفتاح مع GitHub" : "مزامنة المفتاح مع GitHub الآن"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={ksDownloading}
-                      onClick={() => void handleDownloadKeystoreBackup()}
-                      className="min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {ksDownloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                      <span>تنزيل نسخة احتياطية</span>
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setShowKsImportForm((v) => {
-                      const next = !v;
-                      if (!next) {
-                        setKsImportPass("");
-                        setKsImportB64("");
-                        setKsImportFileName("");
-                      }
-                      return next;
-                    })
-                  }
-                  className="min-h-[40px] px-3.5 py-2 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <Upload size={13} />
-                  <span>{showKsImportForm ? "إغلاق الاستيراد" : "استيراد ملف Keystore"}</span>
-                </button>
-
-                {keystoreStatus?.configured && (
-                  <button
-                    type="button"
-                    onClick={handleDeleteKeystore}
-                    className="min-h-[40px] px-3 py-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl text-xs font-bold flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <Trash2 size={13} />
-                    <span>مسح</span>
-                  </button>
-                )}
-              </div>
-
-              {showKsImportForm && (
-                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        ملف (.keystore / .jks / .p12)
-                      </span>
-                      <input
-                        type="file"
-                        accept=".keystore,.jks,.p12,.pfx"
-                        onChange={handleSelectKeystoreFile}
-                        className="block w-full text-[11px] text-slate-600 dark:text-slate-300 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-amber-600 file:text-white hover:file:bg-amber-700 cursor-pointer"
-                      />
-                      {ksImportFileName && (
-                        <span className="block text-[10px] text-emerald-600 truncate">{ksImportFileName}</span>
-                      )}
-                    </label>
-
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        اسم المفتاح (Key Alias)
-                      </span>
-                      <input
-                        type="text"
-                        dir="ltr"
-                        value={ksImportAlias}
-                        onChange={(e) => setKsImportAlias(e.target.value)}
-                        placeholder="andrew_release"
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
-                      />
-                    </label>
-
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        كلمة مرور المفتاح
-                      </span>
-                      <input
-                        type="password"
-                        dir="ltr"
-                        value={ksImportPass}
-                        onChange={(e) => setKsImportPass(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
-                      />
-                    </label>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={ksImporting}
-                    onClick={() => void handleImportKeystoreSubmit()}
-                    className="min-h-[38px] px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
-                  >
-                    {ksImporting ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-                    <span>حفظ ومزامنة المفتاح المستورد</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Sub-section C: Unified Multi-Platform Versioning & Manual Bump */}
+            {/* Sub-section B: Unified Multi-Platform Versioning & Manual Bump */}
             <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="space-y-0.5">

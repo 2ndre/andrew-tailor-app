@@ -16,9 +16,8 @@ import {
 } from "./versionManager.ts";
 import {
   type AndroidKeystorePublicStatus,
+  ensureAndSyncAndroidKeystoreToGithub,
   getAndroidKeystoreStatus,
-  hasConfiguredAndroidKeystore,
-  syncAndroidKeystoreToGithub,
 } from "./androidKeystore.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1237,11 +1236,11 @@ export async function createPlatformDownloadArtifact(
         "  contents: write",
         "concurrency:",
         "  group: ios-build-${{ github.ref }}",
-        "  cancel-in-progress: false",
+        "  cancel-in-progress: true",
         "jobs:",
         "  build:",
         "    runs-on: macos-15",
-        "    timeout-minutes: 60",
+        "    timeout-minutes: 35",
         "    env:",
         "      COCOAPODS_DISABLE_STATS: \"1\"",
         "      LANG: en_US.UTF-8",
@@ -2534,14 +2533,14 @@ export async function syncProjectAndTriggerCloudBuild(options: {
       );
     }
 
-    // Auto-sync Android Release Keystore secrets to the target repo if configured locally
-    if ((options.target === "android" || options.target === "all") && hasConfiguredAndroidKeystore()) {
+    // Dynamically ensure a single permanent Android Release Keystore is locked in GitHub Secrets
+    // (never overwrites existing permanent secrets on GitHub after a server restart)
+    if (options.target === "android" || options.target === "all") {
       try {
-        const ksStatus = getAndroidKeystoreStatus(cleanSlug);
-        if (!ksStatus.syncedToRepo) {
-          await syncAndroidKeystoreToGithub({ token, repoSlug: cleanSlug });
-        }
-      } catch {}
+        await ensureAndSyncAndroidKeystoreToGithub({ token, repoSlug: cleanSlug });
+      } catch (ksErr: any) {
+        console.warn("Android permanent keystore auto-sync warning:", ksErr?.message || ksErr);
+      }
     }
 
     dispatchedWorkflow = CLOUD_WORKFLOW_MAP[options.target];
