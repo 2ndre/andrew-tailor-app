@@ -2338,7 +2338,7 @@ export const computeSubjectPlacement = (
   const baseDrawW = cutoutW * fitScale;
   const baseDrawH = cutoutH * fitScale;
 
-  const userScale = clamp((options.subjectScale ?? 100) / 100, 0.4, 1.8);
+  const userScale = clamp((options.subjectScale ?? 100) / 100, 0.3, 2.2);
   const subDrawW = baseDrawW * userScale;
   const subDrawH = baseDrawH * userScale;
 

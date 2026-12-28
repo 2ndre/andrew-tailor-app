@@ -1,4 +1,4 @@
-const CACHE_NAME = "andrew-app-v42-offline";
+const CACHE_NAME = "andrew-app-v40-offline";
 const EXTERNAL_CACHE_NAME = "andrew-ext-assets-v3";
 const OTA_CACHE_NAME = "andrew-ota-live-v1";
 const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";
@@ -257,6 +257,16 @@ async function notifyClientsOfTokenRefresh(updatedAuth) {
   } catch {}
 }
 
+async function fetchWithTimeoutSW(url, options, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function refreshAccessTokenInSW(auth, forceRefresh = false) {
   if (!auth) return null;
   const now = Date.now();
@@ -267,26 +277,48 @@ async function refreshAccessTokenInSW(auth, forceRefresh = false) {
   if (!auth.refreshToken || !auth.clientId) {
     return !forceRefresh && isUnexpired ? auth.accessToken : null;
   }
-
-  const urls = Array.isArray(auth.serverUrls) ? auth.serverUrls.slice() : [];
-  if (self.location && self.location.origin && !self.location.origin.includes("localhost")) {
-    if (!urls.includes(self.location.origin)) urls.unshift(self.location.origin);
-    if (!urls.includes("")) urls.unshift("");
+  if (typeof self.navigator !== "undefined" && self.navigator.onLine === false) {
+    return !forceRefresh && isUnexpired ? auth.accessToken : null;
   }
+
+  const rawUrls = Array.isArray(auth.serverUrls) ? auth.serverUrls.slice() : [];
+  const seenUrls = new Set();
+  const urls = [];
+  const pushUniqueUrl = (u) => {
+    const normalized = String(u || "").trim().replace(/\/+$/, "");
+    if (seenUrls.has(normalized)) return;
+    seenUrls.add(normalized);
+    urls.push(normalized);
+  };
+  if (self.location && self.location.origin && !self.location.origin.includes("localhost")) {
+    pushUniqueUrl("");
+    pushUniqueUrl(self.location.origin);
+  }
+  for (const u of rawUrls) {
+    if (typeof u === "string" && u.startsWith("http")) {
+      pushUniqueUrl(u);
+    }
+  }
+
+  const sentRefreshToken = String(auth.refreshToken).trim();
 
   for (const baseUrl of urls) {
     try {
-      const endpoint = baseUrl ? `${baseUrl.replace(/\/$/, "")}/api/oauth/exchange` : "/api/oauth/exchange";
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_id: auth.clientId,
-          client_secret: auth.clientSecret || "",
-          refresh_token: auth.refreshToken,
-          grant_type: "refresh_token",
-        }),
-      });
+      const endpoint = baseUrl ? `${baseUrl}/api/oauth/exchange` : "/api/oauth/exchange";
+      const res = await fetchWithTimeoutSW(
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            client_id: auth.clientId,
+            client_secret: auth.clientSecret || "",
+            refresh_token: sentRefreshToken,
+            grant_type: "refresh_token",
+          }),
+        },
+        12000
+      );
       if (res.ok) {
         const data = await res.json();
         if (data && data.access_token) {
@@ -294,11 +326,12 @@ async function refreshAccessTokenInSW(auth, forceRefresh = false) {
           const rotatedRefresh =
             typeof data.refresh_token === "string" && data.refresh_token.trim()
               ? data.refresh_token.trim()
-              : auth.refreshToken;
+              : sentRefreshToken;
           const updatedAuth = {
             ...auth,
             accessToken: data.access_token,
             refreshToken: rotatedRefresh,
+            permanentlyConnected: true,
             expiresAt: Date.now() + Math.max(60, expiresIn - 480) * 1000,
             updatedAt: Date.now(),
           };
@@ -312,41 +345,57 @@ async function refreshAccessTokenInSW(auth, forceRefresh = false) {
 
   try {
     const params = new URLSearchParams({
-      refresh_token: auth.refreshToken,
+      refresh_token: sentRefreshToken,
       client_id: auth.clientId,
       grant_type: "refresh_token",
     });
     if (auth.clientSecret) {
       params.append("client_secret", auth.clientSecret);
     }
-    const res = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: params.toString(),
-    });
+    const res = await fetchWithTimeoutSW(
+      "https://oauth2.googleapis.com/token",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+      },
+      15000
+    );
     const data = await res.json().catch(() => null);
     if (data && data.access_token) {
       const expiresIn = Number(data.expires_in) || 3600;
       const rotatedRefresh =
         typeof data.refresh_token === "string" && data.refresh_token.trim()
           ? data.refresh_token.trim()
-          : auth.refreshToken;
+          : sentRefreshToken;
       const updatedAuth = {
         ...auth,
         accessToken: data.access_token,
         refreshToken: rotatedRefresh,
+        permanentlyConnected: true,
         expiresAt: Date.now() + Math.max(60, expiresIn - 480) * 1000,
         updatedAt: Date.now(),
       };
       await idbSet("auth", updatedAuth);
       await notifyClientsOfTokenRefresh(updatedAuth);
       return data.access_token;
-    } else if (data && data.error === "invalid_grant") {
+    } else if (
+      data &&
+      data.error === "invalid_grant" &&
+      (typeof self.navigator === "undefined" || self.navigator.onLine !== false)
+    ) {
+      // Re-read IDB so we never wipe a refresh token that another tab or native worker just rotated
+      const latestAuth = await idbGet("auth").catch(() => null);
+      const latestRefresh = String(latestAuth?.refreshToken || "").trim();
+      if (latestRefresh && latestRefresh !== sentRefreshToken) {
+        return latestAuth?.accessToken || null;
+      }
       await idbSet("auth", {
-        ...auth,
+        ...(latestAuth || auth),
         accessToken: null,
         refreshToken: null,
         expiresAt: 0,
+        permanentlyConnected: true,
         updatedAt: Date.now(),
       });
       return null;

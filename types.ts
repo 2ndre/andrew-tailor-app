@@ -132,7 +132,7 @@ export interface GalleryStudioOptions {
   backdropTheme: GalleryBackdropTheme;
   vignette?: number; // 0 to 60
   aspectRatio?: GalleryAspectRatio;
-  subjectScale?: number; // 60 to 140
+  subjectScale?: number; // 30 to 220
   subjectOffsetX?: number; // -50 to 50 (move left & right in background)
   subjectOffsetY?: number; // -50 to 50 (move up & down in background)
   brightness: number; // -40 to 40

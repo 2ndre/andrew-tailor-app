@@ -135,7 +135,117 @@ const restoreStrippedFields = <T extends Record<string, any>>(winner: T, fallbac
       copy[key] = fallback[key];
     }
   }
+  if (Array.isArray(copy.subImages) && Array.isArray(fallback.subImages)) {
+    const fallbackById = new Map<string, any>();
+    for (const sf of fallback.subImages) {
+      if (sf?.id !== undefined) fallbackById.set(String(sf.id), sf);
+    }
+    copy.subImages = copy.subImages.map((sub: any) => {
+      if (!sub || typeof sub !== "object") return sub;
+      const fb = fallbackById.get(String(sub.id));
+      if (!fb) return sub;
+      const nextSub = { ...sub };
+      for (const key of ["originalImage", "processedImage", "image"]) {
+        if (nextSub[key] === DATA_SAVER_TOKEN && fb[key] && fb[key] !== DATA_SAVER_TOKEN) {
+          nextSub[key] = fb[key];
+        }
+      }
+      return nextSub;
+    });
+  }
   return copy as T;
+};
+
+const isHeavyInlineImage = (val: unknown): boolean =>
+  typeof val === "string" && val.length > 4096 && val.startsWith("data:image/");
+
+/**
+ * Strips large inline base64 images for cloud upload when Data Saver mode is enabled,
+ * replacing them with DATA_SAVER_TOKEN so receiving devices keep their local images intact.
+ */
+export const stripHeavyImagesForDataSaver = <T extends Record<string, any>>(payload: T): T => {
+  const out: any = { ...payload };
+  if (Array.isArray(out.galleryItems)) {
+    out.galleryItems = out.galleryItems.map((item: any) => {
+      if (!item || typeof item !== "object") return item;
+      const next = { ...item };
+      for (const key of ["originalImage", "processedImage", "image", "photo"]) {
+        if (isHeavyInlineImage(next[key])) next[key] = DATA_SAVER_TOKEN;
+      }
+      if (Array.isArray(next.subImages)) {
+        next.subImages = next.subImages.map((sub: any) => {
+          if (!sub || typeof sub !== "object") return sub;
+          const nextSub = { ...sub };
+          for (const key of ["originalImage", "processedImage", "image"]) {
+            if (isHeavyInlineImage(nextSub[key])) nextSub[key] = DATA_SAVER_TOKEN;
+          }
+          return nextSub;
+        });
+      }
+      return next;
+    });
+  }
+  if (Array.isArray(out.orders)) {
+    out.orders = out.orders.map((ord: any) => {
+      if (!ord || typeof ord !== "object") return ord;
+      let changed = false;
+      const next = { ...ord };
+      if (Array.isArray(next.images) && next.images.some((img: unknown) => isHeavyInlineImage(img))) {
+        next.images = [DATA_SAVER_TOKEN];
+        changed = true;
+      }
+      if (isHeavyInlineImage(next.receiptImage)) {
+        next.receiptImage = DATA_SAVER_TOKEN;
+        changed = true;
+      }
+      return changed ? next : ord;
+    });
+  }
+  if (Array.isArray(out.expenses)) {
+    out.expenses = out.expenses.map((exp: any) => {
+      if (!exp || typeof exp !== "object") return exp;
+      if (isHeavyInlineImage(exp.receiptImage) || isHeavyInlineImage(exp.image)) {
+        return {
+          ...exp,
+          ...(isHeavyInlineImage(exp.receiptImage) ? { receiptImage: DATA_SAVER_TOKEN } : {}),
+          ...(isHeavyInlineImage(exp.image) ? { image: DATA_SAVER_TOKEN } : {}),
+        };
+      }
+      return exp;
+    });
+  }
+  return out as T;
+};
+
+/**
+ * Fast deterministic 64-bit dual-lane FNV-1a hash of a JSON-serializable payload,
+ * ignoring volatile sync envelope fields (`timestamp`, `lastUpdated`, `version`).
+ */
+export const computeSyncContentHash = (data: Record<string, any>): string => {
+  const canonical = JSON.stringify({
+    orders: data.orders || [],
+    notes: data.notes || [],
+    employees: data.employees || [],
+    inventory: data.inventory || [],
+    expenses: data.expenses || [],
+    sales: data.sales || [],
+    customers: data.customers || [],
+    notifications: data.notifications || [],
+    heldOrders: data.heldOrders || [],
+    galleryItems: data.galleryItems || [],
+    settings: data.settings || null,
+  });
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const len = canonical.length;
+  for (let i = 0; i < len; i++) {
+    const ch = canonical.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${len.toString(36)}:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 };
 
 const mergeDistinctSubArray = (a: any[] | undefined, b: any[] | undefined, keyFn: (x: any) => string): any[] => {

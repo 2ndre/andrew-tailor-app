@@ -4492,6 +4492,37 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
 
+                    <div className="border-t border-slate-200/70 dark:border-slate-800" />
+
+                    {/* Toggle 3: Data Saver (skip heavy inline images during cloud sync) */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="text-right">
+                        <div className="text-xs font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <Zap size={15} className="text-amber-500" />
+                          <span>وضع توفير البيانات وتسريع المزامنة</span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          مزامنة سريعة وخفيفة بدون رفع الصور الثقيلة (الطلبات، العملاء، الحسابات والمخزن تُحفظ بالكامل مع بقاء الصور على جهازك)
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = { ...formData, enableDataSaver: !formData.enableDataSaver };
+                          setFormData(updated);
+                          if (onInstantSave) onInstantSave(updated);
+                          playClick(formData);
+                          hapticImpactLight();
+                        }}
+                        className={`p-1 rounded-full transition-colors ${
+                          formData.enableDataSaver ? "text-emerald-500" : "text-slate-400"
+                        }`}
+                        title="تبديل وضع توفير البيانات"
+                      >
+                        {formData.enableDataSaver ? <ToggleRight size={30} /> : <ToggleLeft size={30} />}
+                      </button>
+                    </div>
+
                     {/* Test Closed-App Silent Background Sync & Progress Notification Button */}
                     <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                       <button

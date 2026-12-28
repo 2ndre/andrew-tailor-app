@@ -1950,7 +1950,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                 return (
                   <article
                     key={item.id}
-                    className={`group bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden shadow-sm hover:shadow-md transition flex flex-col ${
+                    className={`group min-w-0 bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden shadow-sm hover:shadow-md transition flex flex-col ${
                       isSelected
                         ? "border-amber-500 ring-2 ring-amber-500/40"
                         : "border-slate-200 dark:border-slate-800"
@@ -2018,7 +2018,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                     </button>
 
                     {/* Clean Unboxed Metadata + Actions */}
-                    <div className="p-3 sm:p-3.5 flex flex-col gap-2">
+                    <div className="p-3 sm:p-3.5 flex flex-col gap-2 min-w-0">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
@@ -2057,7 +2057,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                       </div>
 
                       {!selectionMode && (
-                        <div className="flex items-center justify-between gap-1 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex items-center flex-nowrap gap-1.5 pt-2 pb-1.5 border-t border-slate-100 dark:border-slate-800 overflow-x-auto touch-pan-x overscroll-x-contain gallery-scrollbar-subtle">
                           <button
                             type="button"
                             onClick={() => {
@@ -2070,10 +2070,10 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                                 ? `إرسال ${photoCount} صور دفعة واحدة عبر واتساب`
                                 : "إرسال عبر واتساب"
                             }
-                            className="flex-1 min-h-[40px] px-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition whitespace-nowrap tabular-nums"
+                            className="shrink-0 min-h-[38px] px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition whitespace-nowrap tabular-nums"
                           >
                             <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                            <span className={compactGrid ? "hidden sm:inline" : ""}>
+                            <span>
                               {photoCount > 1 ? `واتساب (${photoCount})` : "واتساب"}
                             </span>
                           </button>
@@ -2082,7 +2082,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                             type="button"
                             onClick={() => triggerAddPhotosToModel(item)}
                             title="إضافة صور أخرى لنفس الموديل"
-                            className="min-w-[38px] min-h-[40px] rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 flex items-center justify-center transition"
+                            className="shrink-0 min-w-[38px] min-h-[38px] rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 flex items-center justify-center transition"
                           >
                             <ImagePlus className="w-3.5 h-3.5" />
                           </button>
@@ -2091,7 +2091,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                             type="button"
                             onClick={() => handleOpenEditInComposer(item)}
                             title="تعديل الاستوديو والفلتر"
-                            className="min-w-[38px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition"
+                            className="shrink-0 min-w-[38px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition"
                           >
                             <SlidersHorizontal className="w-3.5 h-3.5" />
                           </button>
@@ -2109,7 +2109,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                               }
                             }}
                             title="تنزيل الصورة"
-                            className="hidden sm:flex min-w-[38px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center transition"
+                            className="shrink-0 flex min-w-[38px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center transition"
                           >
                             <Download className="w-3.5 h-3.5" />
                           </button>
@@ -2139,7 +2139,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                                 ? `مشاركة كل صور الموديل (${photoCount})`
                                 : "مشاركة"
                             }
-                            className="min-w-[38px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition"
+                            className="shrink-0 min-w-[38px] min-h-[38px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition"
                           >
                             <Share2 className="w-3.5 h-3.5" />
                           </button>
@@ -2152,7 +2152,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                               setDeleteTarget(item);
                             }}
                             title="حذف الموديل"
-                            className="min-w-[38px] min-h-[40px] rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center transition"
+                            className="shrink-0 min-w-[38px] min-h-[38px] rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center transition"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

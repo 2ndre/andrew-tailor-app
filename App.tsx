@@ -131,6 +131,10 @@ import * as googleDrive from "./services/googleDriveService";
 import * as liveBackup from "./services/liveBackupService";
 import * as backgroundSync from "./services/backgroundSyncService";
 import {
+  computeSyncContentHash,
+  stripHeavyImagesForDataSaver,
+} from "./services/cloudMergeService";
+import {
   checkGithubForAppUpdate,
   clearAutoNativeUpgradeAttemptedKey,
   clearPendingNativeAutoUpgradeKey,
@@ -3412,28 +3416,6 @@ const App: React.FC = () => {
       syncingRef.current = true;
       if (!showOsNotif) {
         void backgroundSync.dismissSyncProgressNotifications();
-      } else {
-        const preflightSnapshotJson = JSON.stringify({
-          orders: currentOrders,
-          notes: currentNotes,
-          employees: currentEmployees,
-          inventory: currentInventory,
-          expenses: currentExpenses,
-          sales: currentSales,
-          customers: currentCustomers,
-          notifications: currentNotifications,
-          heldOrders: currentHeldOrders,
-          galleryItems: currentGalleryItems,
-          settings: currentSettings,
-          version: 4,
-          timestamp: new Date().toISOString(),
-        });
-        void backgroundSync.savePendingPayloadToIDB(
-          preflightSnapshotJson,
-          true,
-          currentSettings.syncFrequency,
-          false
-        );
       }
       const pushProgress = (
         progress: number,
@@ -3515,52 +3497,172 @@ const App: React.FC = () => {
 
       let didSucceed = false;
       try {
+        const SYNC_META_KEY = "andrew_cloud_sync_meta_v1";
+        interface CachedCloudSyncMeta {
+          fileId?: string;
+          modifiedTime?: string;
+          size?: string;
+          md5Checksum?: string;
+          localHash?: string;
+          encrypted?: boolean;
+          dataSaver?: boolean;
+          syncedAt?: number;
+        }
+        const readSyncMeta = (): CachedCloudSyncMeta | null => {
+          try {
+            const raw = window.localStorage.getItem(SYNC_META_KEY);
+            return raw ? (JSON.parse(raw) as CachedCloudSyncMeta) : null;
+          } catch {
+            return null;
+          }
+        };
+        const writeSyncMeta = (meta: CachedCloudSyncMeta) => {
+          try {
+            window.localStorage.setItem(SYNC_META_KEY, JSON.stringify(meta));
+          } catch {}
+        };
+
+        const latestBeforeCheck = useAppStore.getState();
+        const preOrders = latestBeforeCheck.orders.length > 0 || currentOrders.length === 0 ? latestBeforeCheck.orders : currentOrders;
+        const preNotes = latestBeforeCheck.notes.length > 0 || currentNotes.length === 0 ? latestBeforeCheck.notes : currentNotes;
+        const preEmployees = latestBeforeCheck.employees.length > 0 || currentEmployees.length === 0 ? latestBeforeCheck.employees : currentEmployees;
+        const preInventory = latestBeforeCheck.inventory.length > 0 || currentInventory.length === 0 ? latestBeforeCheck.inventory : currentInventory;
+        const preExpenses = latestBeforeCheck.expenses.length > 0 || currentExpenses.length === 0 ? latestBeforeCheck.expenses : currentExpenses;
+        const preSales = latestBeforeCheck.sales.length > 0 || currentSales.length === 0 ? latestBeforeCheck.sales : currentSales;
+        const preCustomers = latestBeforeCheck.customers.length > 0 || currentCustomers.length === 0 ? latestBeforeCheck.customers : currentCustomers;
+        const preNotifications = latestBeforeCheck.notifications.length > 0 || currentNotifications.length === 0 ? latestBeforeCheck.notifications : currentNotifications;
+        const preHeldOrders = latestBeforeCheck.heldOrders.length > 0 || currentHeldOrders.length === 0 ? latestBeforeCheck.heldOrders : currentHeldOrders;
+        const preGalleryItems = latestBeforeCheck.galleryItems.length > 0 || currentGalleryItems.length === 0 ? latestBeforeCheck.galleryItems : currentGalleryItems;
+        const preSettings = latestBeforeCheck.settings || currentSettings;
+
+        const isEncryptedNow = Boolean(
+          preSettings.enableBackupEncryption && preSettings.backupEncryptionKey?.trim()
+        );
+        const isDataSaverNow = Boolean(preSettings.enableDataSaver);
+
+        const liveSnapshotBase = {
+          orders: preOrders,
+          notes: preNotes,
+          employees: preEmployees,
+          inventory: preInventory,
+          expenses: preExpenses,
+          sales: preSales,
+          customers: preCustomers,
+          notifications: preNotifications,
+          heldOrders: preHeldOrders,
+          galleryItems: preGalleryItems,
+          settings: preSettings,
+        };
+        const liveUploadBase = isDataSaverNow
+          ? stripHeavyImagesForDataSaver(liveSnapshotBase)
+          : liveSnapshotBase;
+        const liveHash = computeSyncContentHash(liveUploadBase);
+        const lastMeta = readSyncMeta();
+
         if (!silent) setTransientDriveStatus("syncing");
-        pushProgress(14, "جاري فحص الاتصال وسحب بيانات السحابة بأمان...");
-        const cloudDataStr = await googleDrive.getFileFromDrive((pct, stageMsg) => {
-          const mapped = Math.max(16, Math.min(46, Math.round(16 + pct * 0.3)));
-          pushProgress(mapped, stageMsg || "جاري تحميل النسخة السحابية (مقاوم لبطء الشبكة)...");
+        pushProgress(12, "جاري التحقق السريع من وجود تحديثات على السحابة...");
+        const remoteMeta = await googleDrive.getBackupFileMeta().catch((err) => {
+          if (err?.message === "Token expired") throw err;
+          return null;
         });
-        pushProgress(50, "جاري مقارنة ودمج البيانات ثنائياً لحفظ جميع التعديلات...");
-        let cloudData = {};
-        if (cloudDataStr) {
-          const trimmedCloudStr = cloudDataStr.trim();
-          if (trimmedCloudStr.startsWith("ENC:")) {
-            const key = currentSettings.backupEncryptionKey?.trim();
-            if (!key) {
-              pushProgress(
-                0,
-                "النسخة السحابية مشفرة ولم يتم إدخال مفتاح التشفير في الإعدادات.",
-                false,
-                true
-              );
-              if (!silent) setDriveSaveStatus("error");
-              syncingRef.current = false;
-              return false;
-            }
-            try {
-              const decrypted = await decryptData(trimmedCloudStr, key);
-              cloudData = JSON.parse(decrypted);
-            } catch (e) {
-              console.error("Failed to decrypt encrypted cloud backup", e);
-              pushProgress(
-                0,
-                "تعذر فك تشفير النسخة السحابية بمفتاح التشفير الحالي.",
-                false,
-                true
-              );
-              if (!silent) setDriveSaveStatus("error");
-              syncingRef.current = false;
-              return false;
-            }
-          } else {
-            try {
-              cloudData = JSON.parse(cloudDataStr);
-            } catch (e) {
-              console.error("Error parsing cloud data", e);
+
+        const cloudUnchanged = Boolean(
+          remoteMeta &&
+            lastMeta &&
+            remoteMeta.id === lastMeta.fileId &&
+            ((remoteMeta.md5Checksum &&
+              lastMeta.md5Checksum &&
+              remoteMeta.md5Checksum === lastMeta.md5Checksum) ||
+              (remoteMeta.modifiedTime &&
+                lastMeta.modifiedTime &&
+                remoteMeta.modifiedTime === lastMeta.modifiedTime &&
+                remoteMeta.size === lastMeta.size))
+        );
+        const modeFlagsUnchanged = Boolean(
+          lastMeta &&
+            Boolean(lastMeta.encrypted) === isEncryptedNow &&
+            Boolean(lastMeta.dataSaver) === isDataSaverNow
+        );
+        const localUnchanged = Boolean(lastMeta && liveHash === lastMeta.localHash);
+
+        // Fast path 1: Neither cloud nor local changed -> finish in < 300ms using ~150 bytes!
+        if (
+          !forceRun &&
+          syncMode !== "push" &&
+          cloudUnchanged &&
+          localUnchanged &&
+          modeFlagsUnchanged
+        ) {
+          const syncNow = Date.now();
+          await backgroundSync.markSyncCompletedInIDB(syncNow);
+          await backgroundSync.clearSyncDeferredInIDB();
+          try {
+            const syncNowStr = String(syncNow);
+            window.localStorage.setItem("last_auto_sync", syncNowStr);
+            setLastCloudSyncAt(syncNowStr);
+          } catch {}
+          pushProgress(100, "بياناتك محدّثة بالكامل — لا توجد تغييرات لنقلها.", false, false);
+          didSucceed = true;
+          if (!silent) setTransientDriveStatus("saved", 2200);
+          return true;
+        }
+
+        let cloudData: any = {};
+        let cloudCanonicalHash: string | null = null;
+        const canSkipDownload =
+          (syncMode === "push" && forceRun) ||
+          (cloudUnchanged && modeFlagsUnchanged && syncMode === "merge");
+
+        if (!canSkipDownload) {
+          pushProgress(18, "جاري تحميل التحديثات من Google Drive...");
+          const cloudDataStr = await googleDrive.getFileFromDrive((pct, stageMsg) => {
+            const mapped = Math.max(18, Math.min(48, Math.round(18 + pct * 0.3)));
+            pushProgress(mapped, stageMsg || "جاري تحميل النسخة السحابية...");
+          }, remoteMeta?.id || null);
+          pushProgress(52, "جاري مقارنة ودمج البيانات ثنائياً لحفظ جميع التعديلات...");
+          if (cloudDataStr) {
+            const trimmedCloudStr = cloudDataStr.trim();
+            if (trimmedCloudStr.startsWith("ENC:")) {
+              const key = currentSettings.backupEncryptionKey?.trim();
+              if (!key) {
+                pushProgress(
+                  0,
+                  "النسخة السحابية مشفرة ولم يتم إدخال مفتاح التشفير في الإعدادات.",
+                  false,
+                  true
+                );
+                if (!silent) setDriveSaveStatus("error");
+                syncingRef.current = false;
+                return false;
+              }
+              try {
+                const decrypted = await decryptData(trimmedCloudStr, key);
+                cloudData = JSON.parse(decrypted);
+              } catch (e) {
+                console.error("Failed to decrypt encrypted cloud backup", e);
+                pushProgress(
+                  0,
+                  "تعذر فك تشفير النسخة السحابية بمفتاح التشفير الحالي.",
+                  false,
+                  true
+                );
+                if (!silent) setDriveSaveStatus("error");
+                syncingRef.current = false;
+                return false;
+              }
+            } else {
+              try {
+                cloudData = JSON.parse(trimmedCloudStr);
+                cloudCanonicalHash = computeSyncContentHash(cloudData);
+              } catch (e) {
+                console.error("Error parsing cloud data", e);
+              }
             }
           }
+        } else {
+          pushProgress(52, "السحابة مطابقة لآخر نسخة — جاري رفع تعديلاتك الجديدة فقط...");
         }
+
         const latestStore = useAppStore.getState();
         const liveOrders = latestStore.orders.length > 0 || currentOrders.length === 0 ? latestStore.orders : currentOrders;
         const liveNotes = latestStore.notes.length > 0 || currentNotes.length === 0 ? latestStore.notes : currentNotes;
@@ -3574,40 +3676,8 @@ const App: React.FC = () => {
         const liveGalleryItems = latestStore.galleryItems.length > 0 || currentGalleryItems.length === 0 ? latestStore.galleryItems : currentGalleryItems;
         const liveSettings = latestStore.settings || currentSettings;
 
-        const merged =
-          syncMode === "push" && forceRun
-            ? {
-                orders: liveOrders,
-                notes: liveNotes,
-                employees: liveEmployees,
-                inventory: liveInventory,
-                expenses: liveExpenses,
-                sales: liveSales,
-                customers: liveCustomers,
-                notifications: liveNotifications,
-                heldOrders: liveHeldOrders,
-                galleryItems: liveGalleryItems,
-                settings: liveSettings,
-              }
-            : storage.mergeDatasets(
-                liveOrders,
-                liveNotes,
-                liveEmployees,
-                cloudData,
-                liveInventory,
-                liveExpenses,
-                liveSales,
-                liveCustomers,
-                liveNotifications,
-                liveHeldOrders,
-                liveSettings,
-                liveGalleryItems
-              );
-
-        const isDifferent =
-          forceRun ||
-          JSON.stringify(merged) !==
-            JSON.stringify({
+        const merged = canSkipDownload
+          ? {
               orders: liveOrders,
               notes: liveNotes,
               employees: liveEmployees,
@@ -3619,7 +3689,37 @@ const App: React.FC = () => {
               heldOrders: liveHeldOrders,
               galleryItems: liveGalleryItems,
               settings: liveSettings,
-            });
+            }
+          : storage.mergeDatasets(
+              liveOrders,
+              liveNotes,
+              liveEmployees,
+              cloudData,
+              liveInventory,
+              liveExpenses,
+              liveSales,
+              liveCustomers,
+              liveNotifications,
+              liveHeldOrders,
+              liveSettings,
+              liveGalleryItems
+            );
+
+        const rawMergedHash = computeSyncContentHash(merged);
+        const rawLiveHash = computeSyncContentHash({
+          orders: liveOrders,
+          notes: liveNotes,
+          employees: liveEmployees,
+          inventory: liveInventory,
+          expenses: liveExpenses,
+          sales: liveSales,
+          customers: liveCustomers,
+          notifications: liveNotifications,
+          heldOrders: liveHeldOrders,
+          galleryItems: liveGalleryItems,
+          settings: liveSettings,
+        });
+        const isDifferent = !canSkipDownload && rawMergedHash !== rawLiveHash;
 
         if (isDifferent) {
           const stateUpdate: any = { ...merged };
@@ -3645,36 +3745,96 @@ const App: React.FC = () => {
           generateInAppAlerts(merged.orders, merged.inventory, merged.notes);
         }
 
-        let dataToUpload: any = { ...merged };
+        const effectiveUploadObj = isDataSaverNow
+          ? stripHeavyImagesForDataSaver(merged)
+          : merged;
+        const uploadCanonicalHash = isDataSaverNow
+          ? computeSyncContentHash(effectiveUploadObj)
+          : rawMergedHash;
 
-        const fullData = JSON.stringify({
-          ...dataToUpload,
-          version: 4,
-          timestamp: new Date(),
-        });
-        const uploadPayload =
-          currentSettings.enableBackupEncryption &&
-          currentSettings.backupEncryptionKey?.trim()
-            ? await encryptData(fullData, currentSettings.backupEncryptionKey)
-            : fullData;
-
-        if (navigator.onLine) {
-          pushProgress(64, "جاري تجهيز ورفع التحديثات على دفعات آمنة إلى Google Drive...");
-          await googleDrive.uploadFileToDrive(uploadPayload, undefined, (pct, stageMsg) => {
-            const mapped = Math.max(64, Math.min(98, Math.round(64 + pct * 0.34)));
-            pushProgress(mapped, stageMsg || "جاري رفع النسخة السحابية (استئناف تلقائي على الشبكات البطيئة)...");
+        // Fast path 2: Cloud was already identical to the merged result (pull-only update) -> skip re-upload!
+        if (
+          !forceRun &&
+          syncMode !== "push" &&
+          !canSkipDownload &&
+          cloudCanonicalHash !== null &&
+          cloudCanonicalHash === uploadCanonicalHash &&
+          remoteMeta &&
+          modeFlagsUnchanged
+        ) {
+          const syncNow = Date.now();
+          writeSyncMeta({
+            fileId: remoteMeta.id,
+            modifiedTime: remoteMeta.modifiedTime,
+            size: remoteMeta.size,
+            md5Checksum: remoteMeta.md5Checksum,
+            localHash: uploadCanonicalHash,
+            encrypted: isEncryptedNow,
+            dataSaver: isDataSaverNow,
+            syncedAt: syncNow,
           });
-          await backgroundSync.markSyncCompletedInIDB(Date.now(), uploadPayload);
+          await backgroundSync.markSyncCompletedInIDB(syncNow);
           await backgroundSync.clearSyncDeferredInIDB();
           try {
-            const syncNowStr = String(Date.now());
+            const syncNowStr = String(syncNow);
             window.localStorage.setItem("last_auto_sync", syncNowStr);
             setLastCloudSyncAt(syncNowStr);
           } catch {}
-          googleDrive
-            .listBackups()
-            .then((files) => setCloudFiles(files || []))
-            .catch(() => {});
+          pushProgress(100, "تم استلام أحدث البيانات بنجاح بدون إعادة رفع.", false, false);
+          didSucceed = true;
+          if (!silent) setTransientDriveStatus("saved", 2500);
+          return true;
+        }
+
+        const fullData = JSON.stringify({
+          ...effectiveUploadObj,
+          version: 4,
+          timestamp: new Date(),
+        });
+        const uploadPayload = isEncryptedNow
+          ? await encryptData(fullData, currentSettings.backupEncryptionKey!)
+          : fullData;
+
+        if (navigator.onLine) {
+          const kbSize = Math.max(1, Math.round(uploadPayload.length / 1024));
+          pushProgress(
+            64,
+            `جاري رفع التحديثات إلى Google Drive (${kbSize >= 1024 ? (kbSize / 1024).toFixed(1) + " MB" : kbSize + " KB"})...`
+          );
+          const uploadedFileId = await googleDrive.uploadFileToDrive(
+            uploadPayload,
+            undefined,
+            (pct, stageMsg) => {
+              const mapped = Math.max(64, Math.min(98, Math.round(64 + pct * 0.34)));
+              pushProgress(mapped, stageMsg || "جاري رفع النسخة السحابية...");
+            },
+            remoteMeta?.id || lastMeta?.fileId || null
+          );
+          const syncNow = Date.now();
+          const freshMeta = await googleDrive.getBackupFileMeta().catch(() => null);
+          writeSyncMeta({
+            fileId: freshMeta?.id || uploadedFileId || remoteMeta?.id || lastMeta?.fileId,
+            modifiedTime: freshMeta?.modifiedTime,
+            size: freshMeta?.size,
+            md5Checksum: freshMeta?.md5Checksum,
+            localHash: uploadCanonicalHash,
+            encrypted: isEncryptedNow,
+            dataSaver: isDataSaverNow,
+            syncedAt: syncNow,
+          });
+          await backgroundSync.markSyncCompletedInIDB(syncNow, uploadPayload);
+          await backgroundSync.clearSyncDeferredInIDB();
+          try {
+            const syncNowStr = String(syncNow);
+            window.localStorage.setItem("last_auto_sync", syncNowStr);
+            setLastCloudSyncAt(syncNowStr);
+          } catch {}
+          if (!silent) {
+            googleDrive
+              .listBackups()
+              .then((files) => setCloudFiles(files || []))
+              .catch(() => {});
+          }
           pushProgress(100, "تمت مزامنة وحفظ جميع بياناتك بنجاح.", false, false);
           didSucceed = true;
           if (!silent) {
@@ -3882,30 +4042,39 @@ const App: React.FC = () => {
       if (isDriveConnected && !skipCloud) {
         const freq = newSettings.syncFrequency || 'realtime';
         const showProgressNotif = newSettings.showSyncProgressNotification !== false;
-        const snapshotJson = JSON.stringify({
-          orders: newOrders,
-          notes: newNotes,
-          employees: newEmployees,
-          inventory: newInventory,
-          expenses: newExpenses,
-          sales: newSales,
-          customers: newCustomers,
-          notifications: finalNotifications,
-          heldOrders: newHeldOrders,
-          galleryItems: finalGalleryItems,
-          settings: newSettings,
-          version: 4,
-          timestamp: new Date().toISOString(),
-        });
-        const shouldMarkPending = freq === 'realtime';
-        void backgroundSync.savePendingPayloadToIDB(snapshotJson, shouldMarkPending, freq);
-        void backgroundSync.registerBackgroundSync(freq, Boolean(newSettings.wifiOnlySync), showProgressNotif);
+        const persistSnapshot = () => {
+          const basePayload = {
+            orders: newOrders,
+            notes: newNotes,
+            employees: newEmployees,
+            inventory: newInventory,
+            expenses: newExpenses,
+            sales: newSales,
+            customers: newCustomers,
+            notifications: finalNotifications,
+            heldOrders: newHeldOrders,
+            galleryItems: finalGalleryItems,
+            settings: newSettings,
+          };
+          const compactPayload = newSettings.enableDataSaver
+            ? stripHeavyImagesForDataSaver(basePayload)
+            : basePayload;
+          const snapshotJson = JSON.stringify({
+            ...compactPayload,
+            version: 4,
+            timestamp: new Date().toISOString(),
+          });
+          const shouldMarkPending = freq === 'realtime';
+          void backgroundSync.savePendingPayloadToIDB(snapshotJson, shouldMarkPending, freq);
+        };
 
         if (isOnline && freq === 'realtime' && backgroundSync.isWifiConnectionSatisfied(newSettings.wifiOnlySync)) {
           if (syncTimeoutRef.current) {
             clearTimeout(syncTimeoutRef.current);
           }
           syncTimeoutRef.current = setTimeout(() => {
+            persistSnapshot();
+            void backgroundSync.registerBackgroundSync(freq, Boolean(newSettings.wifiOnlySync), showProgressNotif);
             performCloudSync(
               newOrders,
               newNotes,
@@ -3921,7 +4090,10 @@ const App: React.FC = () => {
               false,
               true
             );
-          }, 10000);
+          }, 12000);
+        } else if (freq !== 'manual') {
+          persistSnapshot();
+          void backgroundSync.registerBackgroundSync(freq, Boolean(newSettings.wifiOnlySync), showProgressNotif);
         }
       }
 

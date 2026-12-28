@@ -1013,15 +1013,14 @@ public class BackgroundCloudSyncService extends JobService {
                         break;
                     }
                     if (isExplicitRevokeError(res.code, res.body)) {
-                        explicitlyRevoked = true;
-                        Log.w(TAG, "Proxy reported explicit invalid_grant for refresh token");
+                        Log.w(TAG, "Proxy reported invalid_grant; will verify directly with Google before revoking");
                     }
                 } catch (Exception e) {
                     Log.d(TAG, "Proxy refresh transient error: " + e.getMessage());
                 }
             }
 
-            if (freshJson == null && !explicitlyRevoked) {
+            if (freshJson == null) {
                 try {
                     StringBuilder form = new StringBuilder();
                     form.append("client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
@@ -1034,9 +1033,9 @@ public class BackgroundCloudSyncService extends JobService {
                     if (res.code >= 200 && res.code < 300 && !res.body.isEmpty()) {
                         freshJson = res.body;
                         explicitlyRevoked = false;
-                    } else if (isExplicitRevokeError(res.code, res.body)) {
+                    } else if (isNetworkAvailable(context) && isExplicitRevokeError(res.code, res.body)) {
                         explicitlyRevoked = true;
-                        Log.w(TAG, "Direct Google token endpoint reported invalid_grant");
+                        Log.w(TAG, "Direct Google token endpoint confirmed invalid_grant");
                     }
                 } catch (Exception e) {
                     Log.d(TAG, "Direct Google token refresh transient error: " + e.getMessage());
@@ -1054,6 +1053,7 @@ public class BackgroundCloudSyncService extends JobService {
                         if (!rotatedRefresh.isEmpty()) {
                             creds.put("refreshToken", rotatedRefresh);
                         }
+                        creds.put("permanentlyConnected", true);
                         creds.put("expiresAt", System.currentTimeMillis() + Math.max(60L, expiresIn - 480L) * 1000L);
                         prefs.edit().putString("credentials_json", creds.toString()).apply();
                         return new TokenRefreshResult(newAccess, false);
@@ -1067,13 +1067,19 @@ public class BackgroundCloudSyncService extends JobService {
             TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh || playAttempt > 0);
             if (playRes.token != null && !playRes.token.isEmpty()) {
                 try {
-                    creds.put("accessToken", playRes.token);
-                    if (explicitlyRevoked) {
-                        creds.remove("refreshToken");
+                    String latestRaw = prefs.getString("credentials_json", null);
+                    JSONObject latestCreds = (latestRaw != null && !latestRaw.trim().isEmpty())
+                        ? new JSONObject(latestRaw)
+                        : creds;
+                    String latestRefresh = latestCreds.optString("refreshToken", "");
+                    latestCreds.put("accessToken", playRes.token);
+                    latestCreds.put("permanentlyConnected", true);
+                    if (explicitlyRevoked && !refreshToken.isEmpty() && refreshToken.equals(latestRefresh)) {
+                        latestCreds.remove("refreshToken");
                     }
-                    creds.put("expiresAt", System.currentTimeMillis() + 50L * 60L * 1000L);
+                    latestCreds.put("expiresAt", System.currentTimeMillis() + 50L * 60L * 1000L);
                     prefs.edit()
-                            .putString("credentials_json", creds.toString())
+                            .putString("credentials_json", latestCreds.toString())
                             .putInt("session_retry_count", 0)
                             .apply();
                 } catch (Exception ignored) {}

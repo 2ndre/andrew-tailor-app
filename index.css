@@ -161,6 +161,42 @@ body.scanner-active .scanner-portal {
   scrollbar-color: #475569 transparent;
 }
 
+.gallery-scrollbar-subtle {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+.dark .gallery-scrollbar-subtle {
+  scrollbar-color: rgba(100, 116, 139, 0.65) transparent;
+}
+.gallery-scrollbar-subtle::-webkit-scrollbar {
+  height: 4px;
+}
+.gallery-scrollbar-subtle::-webkit-scrollbar-track {
+  background: transparent;
+}
+.gallery-scrollbar-subtle::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.55);
+  border-radius: 9999px;
+}
+.dark .gallery-scrollbar-subtle::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.65);
+}
+
+.gallery-scrollbar-dark {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+.gallery-scrollbar-dark::-webkit-scrollbar {
+  height: 4px;
+}
+.gallery-scrollbar-dark::-webkit-scrollbar-track {
+  background: transparent;
+}
+.gallery-scrollbar-dark::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 9999px;
+}
+
 @layer utilities {
   /* Fix for Phones in Landscape Mode */
   /* If height is small (phone landscape), force mobile UI layout */

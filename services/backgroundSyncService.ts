@@ -342,6 +342,11 @@ export const clearSyncAuthStateInIDB = async (): Promise<void> => {
   await idbDelete("payload");
   await idbDelete("latest_payload");
   await idbDelete("synced_cloud_payload");
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      window.localStorage.removeItem("andrew_cloud_sync_meta_v1");
+    } catch {}
+  }
   const nativeBg = getNativeBackgroundNotificationsPlugin();
   if (nativeBg) {
     await nativeBg.clearBackgroundSync().catch(() => {});

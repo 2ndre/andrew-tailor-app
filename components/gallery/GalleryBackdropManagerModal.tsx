@@ -27,6 +27,7 @@ import {
   GALLERY_LOGO_COLOR_PRESETS,
   getBackdropPreviewBgHex,
 } from "./galleryConstants";
+import { ScrollSafeRange } from "./ScrollSafeRange";
 
 interface GalleryBackdropManagerModalProps {
   isOpen: boolean;
@@ -443,18 +444,17 @@ export const GalleryBackdropManagerModal: React.FC<
                       {Math.round((draft.backdropOpacity ?? 0.68) * 100)}%
                     </span>
                   </div>
-                  <input
-                    type="range"
+                  <ScrollSafeRange
                     min={10}
                     max={100}
                     value={Math.round((draft.backdropOpacity ?? 0.68) * 100)}
-                    onChange={(e) =>
+                    ariaLabel="وضوح الخلفية"
+                    onChange={(val) =>
                       onChangeDraft((p) => ({
                         ...p,
-                        backdropOpacity: Number(e.target.value) / 100,
+                        backdropOpacity: val / 100,
                       }))
                     }
-                    className="w-full accent-amber-500"
                   />
                 </div>
                 <div>
@@ -462,18 +462,17 @@ export const GalleryBackdropManagerModal: React.FC<
                     <span>إطار التعتيم (Vignette)</span>
                     <span className="tabular-nums">{draft.vignette ?? 12}%</span>
                   </div>
-                  <input
-                    type="range"
+                  <ScrollSafeRange
                     min={0}
                     max={55}
                     value={draft.vignette ?? 12}
-                    onChange={(e) =>
+                    ariaLabel="إطار التعتيم"
+                    onChange={(val) =>
                       onChangeDraft((p) => ({
                         ...p,
-                        vignette: Number(e.target.value),
+                        vignette: val,
                       }))
                     }
-                    className="w-full accent-amber-500"
                   />
                 </div>
               </div>

@@ -24,6 +24,8 @@ import {
   Undo2,
   Users,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   AppSettings,
@@ -64,6 +66,7 @@ import {
   RIM_COLOR_OPTIONS,
   getBackdropPreviewBgHex,
 } from "./galleryConstants";
+import { ScrollSafeRange } from "./ScrollSafeRange";
 
 export interface ComposerState {
   isOpen: boolean;
@@ -109,6 +112,8 @@ interface GalleryStudioComposerProps {
 }
 
 const DARK_THEMES = new Set(["emerald_velvet", "royal_navy", "charcoal"]);
+const SUBJECT_SCALE_MIN = 30;
+const SUBJECT_SCALE_MAX = 220;
 
 const isHexDark = (hex?: string): boolean => {
   if (!hex) return false;
@@ -196,6 +201,30 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
     rectEnd: null,
   });
 
+  const pinchGestureRef = useRef<{
+    active: boolean;
+    initialDist: number;
+    initialMidX: number;
+    initialMidY: number;
+    startScale: number;
+    startOffsetX: number;
+    startOffsetY: number;
+    stageW: number;
+    stageH: number;
+  }>({
+    active: false,
+    initialDist: 1,
+    initialMidX: 0,
+    initialMidY: 0,
+    startScale: 100,
+    startOffsetX: 0,
+    startOffsetY: 0,
+    stageW: 1,
+    stageH: 1,
+  });
+  const pinchCooldownUntilRef = useRef<number>(0);
+  const [isPinchZooming, setIsPinchZooming] = useState(false);
+
   // Reset transient editor UI when Composer opens
   useEffect(() => {
     if (state.isOpen) {
@@ -205,6 +234,8 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
       setActiveRectBox(null);
       setSubjectState(null);
       setBackdropPreview(null);
+      pinchGestureRef.current.active = false;
+      setIsPinchZooming(false);
     }
   }, [state.isOpen, state.editingId, state.originalImage]);
 
@@ -230,6 +261,77 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, [state.isOpen]);
+
+  // Prevent browser/WebView page zoom during two-finger pinch inside the studio stage
+  useEffect(() => {
+    if (!state.isOpen) return;
+    const host = previewHostRef.current;
+    if (!host) return;
+
+    const handleNativeTouchMove = (ev: TouchEvent) => {
+      if (ev.touches.length >= 2 && ev.cancelable) {
+        ev.preventDefault();
+      }
+    };
+    const handleNativeGesture = (ev: Event) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+
+    host.addEventListener("touchmove", handleNativeTouchMove, { passive: false });
+    host.addEventListener("gesturestart", handleNativeGesture as EventListener, { passive: false });
+    host.addEventListener("gesturechange", handleNativeGesture as EventListener, { passive: false });
+    return () => {
+      host.removeEventListener("touchmove", handleNativeTouchMove);
+      host.removeEventListener("gesturestart", handleNativeGesture as EventListener);
+      host.removeEventListener("gesturechange", handleNativeGesture as EventListener);
+    };
+  }, [state.isOpen]);
+
+  // Desktop keyboard zoom shortcuts (+ / - / 0) when not typing inside inputs
+  useEffect(() => {
+    if (!state.isOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (state.showOriginalCompare || editorTool === "eyedropper") return;
+
+      if (ev.key === "+" || ev.key === "=" || ev.code === "NumpadAdd") {
+        ev.preventDefault();
+        setState((prev) => ({
+          ...prev,
+          options: {
+            ...prev.options,
+            subjectScale: Math.min(SUBJECT_SCALE_MAX, (prev.options.subjectScale ?? 100) + 10),
+          },
+        }));
+      } else if (ev.key === "-" || ev.key === "_" || ev.code === "NumpadSubtract") {
+        ev.preventDefault();
+        setState((prev) => ({
+          ...prev,
+          options: {
+            ...prev.options,
+            subjectScale: Math.max(SUBJECT_SCALE_MIN, (prev.options.subjectScale ?? 100) - 10),
+          },
+        }));
+      } else if (ev.key === "0" && (ev.ctrlKey || ev.metaKey)) {
+        ev.preventDefault();
+        setState((prev) => ({
+          ...prev,
+          options: { ...prev.options, subjectScale: 100 },
+        }));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [state.isOpen, state.showOriginalCompare, editorTool, setState]);
 
   // Layer 2: Prepare cutout subject whenever segmentation/color/erase/restore options change
   const cutoutTokenRef = useRef(0);
@@ -463,6 +565,8 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (state.showOriginalCompare || editorTool === "eyedropper") return;
+    if (pinchGestureRef.current.active || Date.now() < pinchCooldownUntilRef.current) return;
+    if (e.pointerType === "touch" && !e.isPrimary) return;
     const stageEl = stageRef.current;
     if (!stageEl || !subjectState || !livePlacement) return;
 
@@ -504,6 +608,7 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pinchGestureRef.current.active) return;
     const g = stageGestureRef.current;
     if (!g.active) return;
 
@@ -656,6 +761,88 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
     }
   };
 
+  const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (state.showOriginalCompare || editorTool === "eyedropper") return;
+    if (e.touches.length < 2) return;
+    const stageEl = stageRef.current;
+    if (!stageEl || !subjectState || !livePlacement) return;
+
+    // Cancel any single-finger drag or stray brush stroke immediately when two fingers touch down
+    const g = stageGestureRef.current;
+    if (g.active) {
+      g.active = false;
+      if (g.pointerId !== null) {
+        try {
+          if (stageEl.hasPointerCapture(g.pointerId)) {
+            stageEl.releasePointerCapture(g.pointerId);
+          }
+        } catch {}
+      }
+    }
+    setActiveBrushPoints([]);
+    setActiveRectBox(null);
+
+    const t0 = e.touches[0];
+    const t1 = e.touches[1];
+    const rect = stageEl.getBoundingClientRect();
+    const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+    const midX = (t0.clientX + t1.clientX) / 2;
+    const midY = (t0.clientY + t1.clientY) / 2;
+
+    pinchGestureRef.current = {
+      active: true,
+      initialDist: Math.max(12, dist),
+      initialMidX: midX,
+      initialMidY: midY,
+      startScale: state.options.subjectScale ?? 100,
+      startOffsetX: state.options.subjectOffsetX ?? 0,
+      startOffsetY: state.options.subjectOffsetY ?? 0,
+      stageW: Math.max(1, rect.width),
+      stageH: Math.max(1, rect.height),
+    };
+    setIsPinchZooming(true);
+    hapticSelectionChanged();
+  };
+
+  const handleStageTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const p = pinchGestureRef.current;
+    if (!p.active || e.touches.length < 2) return;
+    const t0 = e.touches[0];
+    const t1 = e.touches[1];
+    const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+    const midX = (t0.clientX + t1.clientX) / 2;
+    const midY = (t0.clientY + t1.clientY) / 2;
+
+    const ratio = dist / Math.max(12, p.initialDist);
+    const nextScale = Math.max(
+      SUBJECT_SCALE_MIN,
+      Math.min(SUBJECT_SCALE_MAX, Math.round(p.startScale * ratio))
+    );
+    const dxPct = ((midX - p.initialMidX) / Math.max(1, p.stageW)) * 100;
+    const dyPct = ((midY - p.initialMidY) / Math.max(1, p.stageH)) * 100;
+    const nextX = Math.max(-50, Math.min(50, +(p.startOffsetX + dxPct).toFixed(2)));
+    const nextY = Math.max(-50, Math.min(50, +(p.startOffsetY + dyPct).toFixed(2)));
+
+    setState((prev) => ({
+      ...prev,
+      options: {
+        ...prev.options,
+        subjectScale: nextScale,
+        subjectOffsetX: nextX,
+        subjectOffsetY: nextY,
+      },
+    }));
+  };
+
+  const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!pinchGestureRef.current.active) return;
+    if (e.touches.length >= 2) return;
+    pinchGestureRef.current.active = false;
+    pinchCooldownUntilRef.current = Date.now() + 180;
+    stageGestureRef.current.active = false;
+    setIsPinchZooming(false);
+  };
+
   const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (editorTool !== "move" || state.showOriginalCompare) return;
     const step = e.deltaY < 0 ? 5 : -5;
@@ -664,9 +851,36 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
       options: {
         ...prev.options,
         subjectScale: Math.max(
-          45,
-          Math.min(175, (prev.options.subjectScale ?? 100) + step)
+          SUBJECT_SCALE_MIN,
+          Math.min(SUBJECT_SCALE_MAX, (prev.options.subjectScale ?? 100) + step)
         ),
+      },
+    }));
+  };
+
+  const adjustSubjectScale = (deltaPct: number) => {
+    playClick();
+    hapticSelectionChanged();
+    setState((prev) => ({
+      ...prev,
+      options: {
+        ...prev.options,
+        subjectScale: Math.max(
+          SUBJECT_SCALE_MIN,
+          Math.min(SUBJECT_SCALE_MAX, Math.round((prev.options.subjectScale ?? 100) + deltaPct))
+        ),
+      },
+    }));
+  };
+
+  const resetSubjectScale = () => {
+    playClick();
+    hapticSelectionChanged();
+    setState((prev) => ({
+      ...prev,
+      options: {
+        ...prev.options,
+        subjectScale: 100,
       },
     }));
   };
@@ -779,6 +993,10 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                   onPointerMove={handleStagePointerMove}
                   onPointerUp={commitOrCancelStageGesture}
                   onPointerCancel={commitOrCancelStageGesture}
+                  onTouchStart={handleStageTouchStart}
+                  onTouchMove={handleStageTouchMove}
+                  onTouchEnd={handleStageTouchEnd}
+                  onTouchCancel={handleStageTouchEnd}
                   onWheel={handleStageWheel}
                   style={{
                     width: stageBoxFit.width,
@@ -946,6 +1164,50 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                 </div>
               )}
 
+              {!state.showOriginalCompare &&
+                editorTool !== "eyedropper" &&
+                subjectState &&
+                livePlacement && (
+                  <div
+                    dir="ltr"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className={`absolute top-2 left-2 z-10 flex items-center gap-1 rounded-xl px-1.5 py-1 shadow-lg border backdrop-blur-md transition ${
+                      isPinchZooming
+                        ? "bg-amber-500 text-slate-950 border-amber-300"
+                        : "bg-slate-900/80 text-white border-white/15"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => adjustSubjectScale(-10)}
+                      disabled={(state.options.subjectScale ?? 100) <= SUBJECT_SCALE_MIN}
+                      title="تصغير الصورة (-)"
+                      aria-label="تصغير الصورة"
+                      className="w-8 h-8 rounded-lg hover:bg-white/15 disabled:opacity-35 flex items-center justify-center transition"
+                    >
+                      <ZoomOut className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetSubjectScale}
+                      title="إعادة الحجم إلى 100%"
+                      className="px-1.5 h-8 rounded-lg hover:bg-white/15 text-[11px] font-black tabular-nums min-w-[44px] flex items-center justify-center transition"
+                    >
+                      {state.options.subjectScale ?? 100}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => adjustSubjectScale(10)}
+                      disabled={(state.options.subjectScale ?? 100) >= SUBJECT_SCALE_MAX}
+                      title="تكبير الصورة (+)"
+                      aria-label="تكبير الصورة"
+                      className="w-8 h-8 rounded-lg hover:bg-white/15 disabled:opacity-35 flex items-center justify-center transition"
+                    >
+                      <ZoomIn className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
               {state.isProcessing && (
                 <div className="pointer-events-none absolute top-2 right-2 left-2 sm:left-auto max-w-[92%] sm:max-w-[300px] rounded-xl bg-slate-900/90 text-white px-3 py-2 text-[11px] font-bold shadow-lg space-y-1.5 backdrop-blur-sm border border-white/10">
                   <div className="flex items-center gap-1.5">
@@ -1099,81 +1361,111 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
 
               {/* Contextual Tool Controls */}
               {!state.showOriginalCompare && editorTool === "move" && (
-                <div className="p-2 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => nudgeSubjectPosition(0, -3)}
-                      title="تحريك لأعلى"
-                      className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => nudgeSubjectPosition(0, 3)}
-                      title="تحريك لأسفل"
-                      className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => nudgeSubjectPosition(3, 0)}
-                      title="تحريك لليمين"
-                      className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
-                    >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => nudgeSubjectPosition(-3, 0)}
-                      title="تحريك لليسار"
-                      className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        hapticSelectionChanged();
-                        setState((p) => ({
-                          ...p,
-                          options: {
-                            ...p.options,
-                            subjectOffsetX: 0,
-                            subjectOffsetY: 0,
-                            subjectScale: 100,
-                          },
-                        }));
-                      }}
-                      className="h-9 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold"
-                    >
-                      توسيط
-                    </button>
-                  </div>
+                <div className="p-2 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => nudgeSubjectPosition(0, -3)}
+                        title="تحريك لأعلى"
+                        className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => nudgeSubjectPosition(0, 3)}
+                        title="تحريك لأسفل"
+                        className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => nudgeSubjectPosition(3, 0)}
+                        title="تحريك لليمين"
+                        className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => nudgeSubjectPosition(-3, 0)}
+                        title="تحريك لليسار"
+                        className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 flex items-center justify-center text-slate-700 dark:text-slate-200"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hapticSelectionChanged();
+                          setState((p) => ({
+                            ...p,
+                            options: {
+                              ...p.options,
+                              subjectOffsetX: 0,
+                              subjectOffsetY: 0,
+                              subjectScale: 100,
+                            },
+                          }));
+                        }}
+                        className="h-9 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 text-slate-700 dark:text-slate-200 font-bold"
+                      >
+                        توسيط
+                      </button>
+                    </div>
 
-                  <div className="flex items-center gap-2 flex-1 min-w-[140px]">
-                    <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
-                      الحجم {state.options.subjectScale ?? 100}%
-                    </span>
-                    <input
-                      type="range"
-                      min={45}
-                      max={175}
-                      value={state.options.subjectScale ?? 100}
-                      onChange={(e) =>
-                        setState((p) => ({
-                          ...p,
-                          options: {
-                            ...p.options,
-                            subjectScale: Number(e.target.value),
-                          },
-                        }))
-                      }
-                      className="w-full accent-amber-500"
-                    />
+                    <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
+                      <button
+                        type="button"
+                        onClick={() => adjustSubjectScale(-10)}
+                        disabled={(state.options.subjectScale ?? 100) <= SUBJECT_SCALE_MIN}
+                        title="تصغير الصورة (-10%)"
+                        aria-label="تصغير الصورة"
+                        className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 disabled:opacity-40 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0 transition"
+                      >
+                        <ZoomOut className="w-3.5 h-3.5" />
+                      </button>
+                      <ScrollSafeRange
+                        min={SUBJECT_SCALE_MIN}
+                        max={SUBJECT_SCALE_MAX}
+                        value={state.options.subjectScale ?? 100}
+                        ariaLabel="حجم الصورة"
+                        onChange={(val) =>
+                          setState((p) => ({
+                            ...p,
+                            options: {
+                              ...p.options,
+                              subjectScale: val,
+                            },
+                          }))
+                        }
+                        className="flex-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => adjustSubjectScale(10)}
+                        disabled={(state.options.subjectScale ?? 100) >= SUBJECT_SCALE_MAX}
+                        title="تكبير الصورة (+10%)"
+                        aria-label="تكبير الصورة"
+                        className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 disabled:opacity-40 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0 transition"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={resetSubjectScale}
+                        title="إعادة الحجم إلى 100%"
+                        className="h-9 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 font-bold text-slate-700 dark:text-slate-200 shrink-0 tabular-nums"
+                      >
+                        {state.options.subjectScale ?? 100}%
+                      </button>
+                    </div>
                   </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 text-center">
+                    اسحب للتحريك في جميع الاتجاهات · كبّر وصغّر بالإصبعين على الهاتف أو بالأزرار وعجلة الماوس على الكمبيوتر
+                  </p>
                 </div>
               )}
 
@@ -1195,17 +1487,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                             ? "سمك الاستعادة"
                             : "سمك المسح"}
                         </span>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={2}
                           max={12}
                           value={brushSizePct}
-                          onChange={(e) => setBrushSizePct(Number(e.target.value))}
-                          className={`w-full ${
+                          ariaLabel={
                             editorTool === "restore_brush"
-                              ? "accent-emerald-500"
-                              : "accent-rose-500"
-                          }`}
+                              ? "سمك الاستعادة"
+                              : "سمك المسح"
+                          }
+                          accent={
+                            editorTool === "restore_brush" ? "emerald" : "rose"
+                          }
+                          onChange={(val) => setBrushSizePct(val)}
+                          className="flex-1"
                         />
                       </div>
                     ) : (
@@ -1711,21 +2006,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                                 {state.options.bgSensitivity}%
                               </span>
                             </div>
-                            <input
-                              type="range"
+                            <ScrollSafeRange
                               min={12}
                               max={82}
                               value={state.options.bgSensitivity}
-                              onChange={(e) =>
+                              ariaLabel="حساسية العزل"
+                              onChange={(val) =>
                                 setState((p) => ({
                                   ...p,
                                   options: {
                                     ...p.options,
-                                    bgSensitivity: Number(e.target.value),
+                                    bgSensitivity: val,
                                   },
                                 }))
                               }
-                              className="w-full accent-amber-500"
                             />
                           </div>
 
@@ -1736,21 +2030,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                                 {state.options.defringeStrength ?? 82}%
                               </span>
                             </div>
-                            <input
-                              type="range"
+                            <ScrollSafeRange
                               min={0}
                               max={100}
                               value={state.options.defringeStrength ?? 82}
-                              onChange={(e) =>
+                              ariaLabel="تنظيف الهالة اللونية"
+                              onChange={(val) =>
                                 setState((p) => ({
                                   ...p,
                                   options: {
                                     ...p.options,
-                                    defringeStrength: Number(e.target.value),
+                                    defringeStrength: val,
                                   },
                                 }))
                               }
-                              className="w-full accent-amber-500"
                             />
                           </div>
 
@@ -1761,21 +2054,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                                 {state.options.edgeTrim ?? 1}
                               </span>
                             </div>
-                            <input
-                              type="range"
+                            <ScrollSafeRange
                               min={-3}
                               max={8}
                               value={state.options.edgeTrim ?? 1}
-                              onChange={(e) =>
+                              ariaLabel="تهذيب الحافة"
+                              onChange={(val) =>
                                 setState((p) => ({
                                   ...p,
                                   options: {
                                     ...p.options,
-                                    edgeTrim: Number(e.target.value),
+                                    edgeTrim: val,
                                   },
                                 }))
                               }
-                              className="w-full accent-amber-500"
                             />
                           </div>
 
@@ -1786,21 +2078,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                                 {state.options.edgeFeather ?? 1}
                               </span>
                             </div>
-                            <input
-                              type="range"
+                            <ScrollSafeRange
                               min={0}
                               max={6}
                               value={state.options.edgeFeather ?? 1}
-                              onChange={(e) =>
+                              ariaLabel="نعومة الحافة"
+                              onChange={(val) =>
                                 setState((p) => ({
                                   ...p,
                                   options: {
                                     ...p.options,
-                                    edgeFeather: Number(e.target.value),
+                                    edgeFeather: val,
                                   },
                                 }))
                               }
-                              className="w-full accent-amber-500"
                             />
                           </div>
                         </div>
@@ -1888,18 +2179,17 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                           <span>السطوع</span>
                           <span className="tabular-nums">{state.options.brightness}</span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={-30}
                           max={35}
                           value={state.options.brightness}
-                          onChange={(e) =>
+                          ariaLabel="السطوع"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
-                              options: { ...p.options, brightness: Number(e.target.value) },
+                              options: { ...p.options, brightness: val },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                       </div>
                       <div>
@@ -1907,18 +2197,17 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                           <span>التباين</span>
                           <span className="tabular-nums">{state.options.contrast}</span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={-25}
                           max={40}
                           value={state.options.contrast}
-                          onChange={(e) =>
+                          ariaLabel="التباين"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
-                              options: { ...p.options, contrast: Number(e.target.value) },
+                              options: { ...p.options, contrast: val },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                       </div>
                       <div>
@@ -1926,18 +2215,17 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                           <span>تشبع الألوان</span>
                           <span className="tabular-nums">{state.options.saturation}</span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={-35}
                           max={45}
                           value={state.options.saturation}
-                          onChange={(e) =>
+                          ariaLabel="تشبع الألوان"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
-                              options: { ...p.options, saturation: Number(e.target.value) },
+                              options: { ...p.options, saturation: val },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                       </div>
                       <div>
@@ -1945,18 +2233,17 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                           <span>حدة القماش</span>
                           <span className="tabular-nums">{state.options.sharpness}</span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={0}
                           max={80}
                           value={state.options.sharpness}
-                          onChange={(e) =>
+                          ariaLabel="حدة القماش"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
-                              options: { ...p.options, sharpness: Number(e.target.value) },
+                              options: { ...p.options, sharpness: val },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                       </div>
                       <div>
@@ -1964,18 +2251,17 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                           <span>دفء الإضاءة</span>
                           <span className="tabular-nums">{state.options.warmth ?? 0}</span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={-25}
                           max={25}
                           value={state.options.warmth ?? 0}
-                          onChange={(e) =>
+                          ariaLabel="دفء الإضاءة"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
-                              options: { ...p.options, warmth: Number(e.target.value) },
+                              options: { ...p.options, warmth: val },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                       </div>
                       {state.options.removeBackground && (
@@ -1986,21 +2272,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                               {state.options.dropShadow ?? 44}%
                             </span>
                           </div>
-                          <input
-                            type="range"
+                          <ScrollSafeRange
                             min={0}
                             max={100}
                             value={state.options.dropShadow ?? 44}
-                            onChange={(e) =>
+                            ariaLabel="ظل الاستوديو"
+                            onChange={(val) =>
                               setState((p) => ({
                                 ...p,
                                 options: {
                                   ...p.options,
-                                  dropShadow: Number(e.target.value),
+                                  dropShadow: val,
                                 },
                               }))
                             }
-                            className="w-full accent-amber-500"
                           />
                         </div>
                       )}
@@ -2014,21 +2299,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                             {state.options.subjectRimLight ?? 0}%
                           </span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={0}
                           max={100}
                           value={state.options.subjectRimLight ?? 0}
-                          onChange={(e) =>
+                          ariaLabel="إضاءة تحديد الحواف"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
                               options: {
                                 ...p.options,
-                                subjectRimLight: Number(e.target.value),
+                                subjectRimLight: val,
                               },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                         {(state.options.subjectRimLight ?? 0) > 0 && (
                           <div className="flex flex-wrap gap-1.5">
@@ -2420,21 +2704,20 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                             {Math.round(state.options.backdropOpacity * 100)}%
                           </span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={10}
                           max={100}
                           value={Math.round(state.options.backdropOpacity * 100)}
-                          onChange={(e) =>
+                          ariaLabel="وضوح الخلفية"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
                               options: {
                                 ...p.options,
-                                backdropOpacity: Number(e.target.value) / 100,
+                                backdropOpacity: val / 100,
                               },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                       </div>
                       <div>
@@ -2442,18 +2725,17 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                           <span>تعتيم الإطار</span>
                           <span className="tabular-nums">{state.options.vignette ?? 12}%</span>
                         </div>
-                        <input
-                          type="range"
+                        <ScrollSafeRange
                           min={0}
                           max={55}
                           value={state.options.vignette ?? 12}
-                          onChange={(e) =>
+                          ariaLabel="تعتيم الإطار"
+                          onChange={(val) =>
                             setState((p) => ({
                               ...p,
-                              options: { ...p.options, vignette: Number(e.target.value) },
+                              options: { ...p.options, vignette: val },
                             }))
                           }
-                          className="w-full accent-amber-500"
                         />
                       </div>
                     </div>

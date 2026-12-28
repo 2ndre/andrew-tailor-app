@@ -307,48 +307,72 @@ export const hasClientSecretAvailable = async (
     return caps.hasWebSecret;
 };
 
+let persistentStorageRequested = false;
+const ensurePersistentStorage = async (): Promise<void> => {
+    if (persistentStorageRequested || typeof navigator === 'undefined') return;
+    if (Capacitor.isNativePlatform() || isElectron()) return;
+    const storageApi = navigator.storage;
+    if (!storageApi || typeof storageApi.persist !== 'function') return;
+    persistentStorageRequested = true;
+    try {
+        const alreadyPersisted =
+            typeof storageApi.persisted === 'function' ? await storageApi.persisted() : false;
+        if (!alreadyPersisted) {
+            await storageApi.persist();
+        }
+    } catch {}
+};
+
 const getServerUrlsToTry = async (): Promise<string[]> => {
     const serverUrlsToTry: string[] = [];
+    const seen = new Set<string>();
+    const addUnique = (raw?: string | null) => {
+        if (raw === undefined || raw === null) return;
+        const normalized = String(raw).trim().replace(/\/+$/, '');
+        if (seen.has(normalized)) return;
+        seen.add(normalized);
+        serverUrlsToTry.push(normalized);
+    };
+
     const currentOrigin = typeof window !== 'undefined' ? window.location.origin : null;
-
-    if (typeof window !== 'undefined' && currentOrigin && !currentOrigin.includes('localhost') && !Capacitor.isNativePlatform()) {
-        serverUrlsToTry.push('');
-    }
-
-    if (
+    const isHostedHttpOrigin = Boolean(
         currentOrigin &&
         !currentOrigin.includes('localhost') &&
         !currentOrigin.startsWith('file://') &&
         !currentOrigin.startsWith('capacitor://')
-    ) {
-        serverUrlsToTry.push(currentOrigin);
+    );
+
+    if (typeof window !== 'undefined' && isHostedHttpOrigin && !Capacitor.isNativePlatform()) {
+        // Same-origin relative endpoint first (avoids duplicating currentOrigin)
+        addUnique('');
+    } else if (isHostedHttpOrigin) {
+        addUnique(currentOrigin);
     }
 
-    if (currentProxyUrl && currentProxyUrl.startsWith('http') && !serverUrlsToTry.includes(currentProxyUrl)) {
-        serverUrlsToTry.push(currentProxyUrl);
+    if (currentProxyUrl && currentProxyUrl.startsWith('http')) {
+        const normalizedProxy = currentProxyUrl.trim().replace(/\/+$/, '');
+        if (!(isHostedHttpOrigin && !Capacitor.isNativePlatform() && normalizedProxy === currentOrigin?.replace(/\/+$/, ''))) {
+            addUnique(normalizedProxy);
+        }
     }
 
     try {
         const storedUrl = await getStoredValue('saved_cloud_run_url');
-        if (storedUrl && !serverUrlsToTry.includes(storedUrl)) {
-            serverUrlsToTry.push(storedUrl);
+        if (storedUrl && storedUrl.startsWith('http')) {
+            addUnique(storedUrl);
         }
     } catch {}
 
     const prodUrl = 'https://ais-pre-rasdtfi2qyoftmcxklyp4b-177952784165.europe-west3.run.app';
     const devUrl = 'https://ais-dev-rasdtfi2qyoftmcxklyp4b-177952784165.europe-west3.run.app';
-    if (!serverUrlsToTry.includes(prodUrl)) {
-        serverUrlsToTry.push(prodUrl);
-    }
-    if (!serverUrlsToTry.includes(devUrl)) {
-        serverUrlsToTry.push(devUrl);
-    }
+    addUnique(prodUrl);
+    addUnique(devUrl);
 
     if (currentRedirectUri && currentRedirectUri.startsWith('http')) {
         try {
             const parsed = new URL(currentRedirectUri);
-            if (parsed.origin && !parsed.origin.includes('localhost') && !serverUrlsToTry.includes(parsed.origin)) {
-                serverUrlsToTry.push(parsed.origin);
+            if (parsed.origin && !parsed.origin.includes('localhost')) {
+                addUnique(parsed.origin);
             }
         } catch {}
     }
@@ -429,6 +453,7 @@ const saveTokens = async (tokenData: { access_token?: string; refresh_token?: st
     const expiresAt = Date.now() + Math.max(60, expiresIn - 480) * 1000;
     await setStoredValue(TOKEN_EXPIRES_AT_KEY, expiresAt.toString());
     await syncAuthSnapshotToBackground(expiresAt);
+    void ensurePersistentStorage();
     startConnectionKeepAlive();
 };
 
@@ -790,8 +815,9 @@ const exchangeCodeForToken = async (
 
 const refreshManualToken = async (): Promise<string | null> => {
     try {
-        const refreshToken = await getStoredValue(REFRESH_TOKEN_KEY);
+        const refreshToken = (await getStoredValue(REFRESH_TOKEN_KEY))?.trim() || '';
         if (!refreshToken || !currentClientId) return null;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
         const serverUrlsToTry = await getServerUrlsToTry();
         let sawProxyInvalidGrant = false;
@@ -808,7 +834,7 @@ const refreshManualToken = async (): Promise<string | null> => {
                         refresh_token: refreshToken,
                         grant_type: 'refresh_token'
                     })
-                }, 25000);
+                }, 10000);
                 
                 if (proxyRes.ok) {
                     const data = await proxyRes.json();
@@ -848,7 +874,7 @@ const refreshManualToken = async (): Promise<string | null> => {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: new URLSearchParams(bodyParams).toString()
-            }, 25000);
+            }, 15000);
             sawDirectNetworkOk = true;
             const data = await response.json().catch(() => null);
             if (data && data.access_token) {
@@ -867,14 +893,27 @@ const refreshManualToken = async (): Promise<string | null> => {
             // Transient network error on direct Google call
         }
 
-        // Only clear refresh_token when online, config has been applied, AND Google directly confirmed invalid_grant.
-        // Never wipe a valid permanent refresh token due to an unconfigured startup call or proxy-only error.
+        // Only clear refresh_token when online, config has been applied, Google directly confirmed invalid_grant,
+        // AND no sibling tab/SW/native worker rotated a newer refresh_token while this request was in flight.
         if (
             typeof navigator !== 'undefined' &&
             navigator.onLine &&
             directInvalidGrant &&
             (settingsConfigApplied || nativeConfigHydrated)
         ) {
+            await hydrateFromNativeCredentials();
+            const latestRefresh = (await getStoredValue(REFRESH_TOKEN_KEY))?.trim() || '';
+            if (latestRefresh && latestRefresh !== refreshToken) {
+                const latestTok = (await getStoredValue(TOKEN_STORAGE_KEY))?.trim() || '';
+                const latestExpStr = await getStoredValue(TOKEN_EXPIRES_AT_KEY);
+                const latestExp = latestExpStr ? parseInt(latestExpStr, 10) : 0;
+                if (latestTok && latestExp > Date.now() + 30000) {
+                    accessToken = latestTok;
+                    emitConnectionState(true);
+                    return latestTok;
+                }
+                return null;
+            }
             console.warn("Refresh token was explicitly revoked by Google. Clearing refresh token while preserving account identity.");
             await removeStoredValue(TOKEN_STORAGE_KEY);
             await removeStoredValue(REFRESH_TOKEN_KEY);
@@ -966,6 +1005,21 @@ const refreshNativeToken = async (forceBypassCooldown = false): Promise<string |
     if (ongoingRefreshPromise) return ongoingRefreshPromise;
 
     ongoingRefreshPromise = (async () => {
+        // First adopt any fresh token already renewed by the Service Worker, Android worker, or another tab
+        if (!forceBypassCooldown) {
+            await hydrateFromNativeCredentials();
+            const [latestTok, latestExpStr] = await Promise.all([
+                getStoredValue(TOKEN_STORAGE_KEY),
+                getStoredValue(TOKEN_EXPIRES_AT_KEY),
+            ]);
+            const latestExp = latestExpStr ? parseInt(latestExpStr, 10) : 0;
+            if (latestTok && latestExp > Date.now() + 60000) {
+                accessToken = latestTok;
+                emitConnectionState(true);
+                return latestTok;
+            }
+        }
+
         const manualRefreshed = await refreshManualToken();
         if (manualRefreshed) return manualRefreshed;
 
@@ -1032,6 +1086,12 @@ export const startConnectionKeepAlive = () => {
                 void checkAndProactivelyRenewToken();
             }
         });
+        window.addEventListener('pageshow', () => {
+            void checkAndProactivelyRenewToken();
+        });
+        window.addEventListener('focus', () => {
+            void checkAndProactivelyRenewToken();
+        });
         // Adopt tokens silently refreshed by the Service Worker in the background
         if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
             navigator.serviceWorker.addEventListener('message', (event) => {
@@ -1039,15 +1099,19 @@ export const startConnectionKeepAlive = () => {
                 if (msg?.type === 'AUTH_TOKEN_REFRESHED' && typeof msg.accessToken === 'string' && msg.accessToken.trim()) {
                     const freshToken = msg.accessToken.trim();
                     accessToken = freshToken;
-                    void setStoredValue(TOKEN_STORAGE_KEY, freshToken);
-                    void setStoredValue(PERM_CONNECTED_KEY, 'true');
-                    if (msg.refreshToken && typeof msg.refreshToken === 'string' && msg.refreshToken.trim()) {
-                        void setStoredValue(REFRESH_TOKEN_KEY, msg.refreshToken.trim());
-                    }
-                    if (msg.expiresAt && Number(msg.expiresAt) > Date.now()) {
-                        void setStoredValue(TOKEN_EXPIRES_AT_KEY, String(msg.expiresAt));
-                    }
-                    emitConnectionState(true);
+                    void (async () => {
+                        await setStoredValue(TOKEN_STORAGE_KEY, freshToken);
+                        await setStoredValue(PERM_CONNECTED_KEY, 'true');
+                        if (msg.refreshToken && typeof msg.refreshToken === 'string' && msg.refreshToken.trim()) {
+                            await setStoredValue(REFRESH_TOKEN_KEY, msg.refreshToken.trim());
+                        }
+                        const parsedExp = msg.expiresAt ? Number(msg.expiresAt) : 0;
+                        if (parsedExp > Date.now()) {
+                            await setStoredValue(TOKEN_EXPIRES_AT_KEY, String(parsedExp));
+                        }
+                        await syncAuthSnapshotToBackground(parsedExp > Date.now() ? parsedExp : undefined);
+                        emitConnectionState(true);
+                    })();
                 }
             });
         }
@@ -1056,14 +1120,16 @@ export const startConnectionKeepAlive = () => {
 
 const checkAndProactivelyRenewToken = async (forceCheck = false) => {
     try {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        await hydrateFromNativeCredentials();
         const perm = await isPreviouslyConnected();
         if (!perm) return;
         const storedExpiresAt = await getStoredValue(TOKEN_EXPIRES_AT_KEY);
         const expiresAt = storedExpiresAt ? parseInt(storedExpiresAt, 10) : 0;
+        const refreshLeadMs = 5 * 60 * 1000;
         const needsRefresh = forceCheck
-            ? (!accessToken || !expiresAt || Date.now() >= expiresAt)
-            : (!expiresAt || Date.now() >= expiresAt);
+            ? (!accessToken || !expiresAt || Date.now() >= expiresAt - refreshLeadMs)
+            : (!expiresAt || Date.now() >= expiresAt - refreshLeadMs);
         if (needsRefresh) {
             const refreshed = await refreshNativeToken(forceCheck);
             if (refreshed) {
@@ -1182,7 +1248,21 @@ const fetchWithRetry = async (
     if (res.status === 401) {
         console.log("401 Unauthorized received. Silently renewing token...");
         // Always bypass silent-renewal cooldown on a real 401 response
-        const newToken = await refreshNativeToken(true);
+        const previousToken = accessToken;
+        let newToken = await refreshNativeToken(true);
+        if (!newToken) {
+            await hydrateFromNativeCredentials();
+            const [vaultTok, vaultExpStr] = await Promise.all([
+                getStoredValue(TOKEN_STORAGE_KEY),
+                getStoredValue(TOKEN_EXPIRES_AT_KEY),
+            ]);
+            const vaultExp = vaultExpStr ? parseInt(vaultExpStr, 10) : 0;
+            if (vaultTok && vaultTok !== previousToken && vaultExp > Date.now() + 30000) {
+                accessToken = vaultTok;
+                newToken = vaultTok;
+                emitConnectionState(true);
+            }
+        }
         
         if (newToken) {
             (options.headers as Headers).set('Authorization', 'Bearer ' + newToken);
@@ -1191,7 +1271,9 @@ const fetchWithRetry = async (
             // Preserve permanent session & refresh token — only clear transient memory accessToken
             console.warn("Refresh attempt deferred (offline or waiting for user interaction). Keeping permanent session intact.");
             accessToken = null;
-            await removeStoredValue(TOKEN_STORAGE_KEY);
+            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+                await removeStoredValue(TOKEN_STORAGE_KEY);
+            }
             throw new Error("Token expired");
         }
     }
@@ -1391,11 +1473,14 @@ const applyHydratedCredentials = async (creds: HydratableCloudCreds | null | und
  */
 const hydrateFromNativeCredentials = async (): Promise<void> => {
     try {
+        const snapshots: Array<HydratableCloudCreds | null> = [];
+
         if (Capacitor.isNativePlatform()) {
             const nativeBg = getNativeBackgroundNotificationsPlugin();
             if (nativeBg?.getStoredCloudCredentials) {
                 try {
                     const nativeCreds = await nativeBg.getStoredCloudCredentials();
+                    snapshots.push(nativeCreds || null);
                     await applyHydratedCredentials(nativeCreds);
                 } catch {}
             }
@@ -1404,6 +1489,7 @@ const hydrateFromNativeCredentials = async (): Promise<void> => {
             if (iosBridge?.getStoredCloudCredentials) {
                 try {
                     const iosCreds = await iosBridge.getStoredCloudCredentials();
+                    snapshots.push(iosCreds || null);
                     await applyHydratedCredentials(iosCreds);
                 } catch {}
             }
@@ -1414,6 +1500,7 @@ const hydrateFromNativeCredentials = async (): Promise<void> => {
             if (ipc) {
                 try {
                     const desktopCreds = await ipc.invoke('load-cloud-auth-state');
+                    snapshots.push(desktopCreds || null);
                     await applyHydratedCredentials(desktopCreds);
                 } catch {}
             }
@@ -1422,7 +1509,7 @@ const hydrateFromNativeCredentials = async (): Promise<void> => {
         // Web/PWA (and universal cross-platform fallback) via shared IndexedDB
         const idbCreds = await loadSyncAuthStateFromIDB();
         if (idbCreds) {
-            await applyHydratedCredentials({
+            const normalizedIdb: HydratableCloudCreds = {
                 ...idbCreds,
                 hasCredentials: Boolean(
                     idbCreds.accessToken ||
@@ -1437,7 +1524,31 @@ const hydrateFromNativeCredentials = async (): Promise<void> => {
                     idbCreds.permanentlyConnected
                 ),
                 proxyUrl: idbCreds.proxyUrl || idbCreds.serverUrls?.[0] || '',
+            };
+            snapshots.push(normalizedIdb);
+            await applyHydratedCredentials(normalizedIdb);
+        } else {
+            snapshots.push(null);
+        }
+
+        // Self-healing cross-vault backfill: if any durable vault lost refresh_token or identity while another kept it, sync it back
+        const [effectiveRefresh, effectiveEmail, effectivePerm] = await Promise.all([
+            getStoredValue(REFRESH_TOKEN_KEY),
+            getStoredValue(USER_EMAIL_KEY),
+            getStoredValue(PERM_CONNECTED_KEY),
+        ]);
+        const hasDurableIdentity = Boolean(effectiveRefresh || effectiveEmail || effectivePerm === 'true');
+        if (hasDurableIdentity && snapshots.length > 0) {
+            const needsBackfill = snapshots.some((snap) => {
+                if (!snap) return true;
+                if (effectiveRefresh && !(snap.refreshToken && snap.refreshToken.trim())) return true;
+                if (effectiveEmail && !(snap.email && snap.email.trim())) return true;
+                if (effectivePerm === 'true' && !snap.permanentlyConnected && !snap.isConnected) return true;
+                return false;
             });
+            if (needsBackfill) {
+                void syncAuthSnapshotToBackground();
+            }
         }
     } catch {}
 };
@@ -1478,6 +1589,7 @@ export const restoreSession = async (forceRefresh = false): Promise<boolean> => 
 
           if (storedToken && !isExpiredOrNearing && !forceRefresh) {
             accessToken = storedToken;
+            void ensurePersistentStorage();
             startConnectionKeepAlive();
             await syncAuthSnapshotToBackground(expiresAt);
             emitConnectionState(true);
@@ -1517,7 +1629,9 @@ export const restoreSession = async (forceRefresh = false): Promise<boolean> => 
           // Preserve connected status if durable credentials still exist (transient refresh failure)
           const stillHasRefresh = await hasRefreshToken();
           if (stillHasRefresh || nativeHasAccountCached) {
+              void ensurePersistentStorage();
               startConnectionKeepAlive();
+              emitConnectionState(true);
               return false;
           }
       } catch (e) {
@@ -2101,6 +2215,46 @@ export const handleAuthClick = async (
     }
 };
 
+export interface BackupFileMeta {
+    id: string;
+    name?: string;
+    modifiedTime?: string;
+    size?: string;
+    md5Checksum?: string;
+}
+
+export const getBackupFileMeta = async (filename: string = BACKUP_FILENAME): Promise<BackupFileMeta | null> => {
+    await ensureToken();
+    if (!accessToken) return null;
+
+    const escapedName = filename.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    const searchParams = new URLSearchParams({
+        q: `name = '${escapedName}' and trashed = false`,
+        fields: 'files(id, name, modifiedTime, size, md5Checksum)',
+        orderBy: 'modifiedTime desc',
+        pageSize: '1',
+        spaces: 'drive'
+    });
+
+    const searchRes = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?${searchParams}`, {
+        headers: new Headers({ 'Authorization': 'Bearer ' + (accessToken ? accessToken.trim() : '') })
+    }, 3, 700, 20000);
+
+    if (!searchRes.ok) {
+        if (searchRes.status === 401) {
+            accessToken = null;
+            throw new Error("Token expired");
+        }
+        return null;
+    }
+
+    const data = await searchRes.json();
+    if (data.files && data.files.length > 0) {
+        return data.files[0] as BackupFileMeta;
+    }
+    return null;
+};
+
 const findFileId = async (filename: string = BACKUP_FILENAME): Promise<string | null> => {
     await ensureToken();
     if (!accessToken) return null;
@@ -2111,6 +2265,7 @@ const findFileId = async (filename: string = BACKUP_FILENAME): Promise<string | 
             q: `name = '${escapedName}' and trashed = false`, 
             fields: 'files(id, name, modifiedTime, size)', 
             orderBy: 'modifiedTime desc',
+            pageSize: '1',
             spaces: 'drive' 
         });
         
@@ -2417,8 +2572,8 @@ const uploadFileResumable = async (
 ): Promise<string | null> => {
     const totalLength = payloadBytes.byteLength;
     const initUrl = existingFileId
-        ? `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=resumable`
-        : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable';
+        ? `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=resumable&fields=id,modifiedTime,size,md5Checksum`
+        : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,modifiedTime,size,md5Checksum';
     const method = existingFileId ? 'PATCH' : 'POST';
 
     const metadata = {
@@ -2454,8 +2609,10 @@ const uploadFileResumable = async (
     const uploadUrl = initRes.headers.get('location') || initRes.headers.get('Location');
     if (!uploadUrl) return null;
 
-    // Google Drive requires chunk sizes to be multiples of 256 KiB (262144 bytes)
-    const CHUNK_SIZE = 256 * 1024;
+    // Use 2 MiB chunks (multiple of 256 KiB) to cut HTTP roundtrips by 8x; step down to 256 KiB on retry.
+    const DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024;
+    const FALLBACK_CHUNK_SIZE = 256 * 1024;
+    let activeChunkSize = DEFAULT_CHUNK_SIZE;
     let offset = 0;
 
     const queryUploadedOffset = async (): Promise<number | null> => {
@@ -2490,7 +2647,7 @@ const uploadFileResumable = async (
     };
 
     while (offset < totalLength) {
-        const end = Math.min(totalLength, offset + CHUNK_SIZE);
+        const end = Math.min(totalLength, offset + activeChunkSize);
         const chunk = payloadBytes.subarray(offset, end);
         const pct = Math.min(95, Math.round(58 + (offset / Math.max(1, totalLength)) * 37));
         const kbDone = Math.round(end / 1024);
@@ -2571,6 +2728,8 @@ const uploadFileResumable = async (
             } catch (err: any) {
                 lastChunkErr = err;
                 if (err?.message === "Token expired") throw err;
+                // Step down to 256 KiB chunks if a larger chunk timed out on a weak mobile connection
+                activeChunkSize = FALLBACK_CHUNK_SIZE;
                 // Query server offset so we never re-upload already received bytes on slow network
                 const recoveredOffset = await queryUploadedOffset();
                 if (recoveredOffset !== null) {
@@ -2583,7 +2742,7 @@ const uploadFileResumable = async (
                         break;
                     }
                 }
-                await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
+                await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
             }
         }
 
@@ -2599,7 +2758,8 @@ const uploadFileResumable = async (
 export const uploadFileToDrive = async (
     content: string,
     customFilename?: string,
-    onProgress?: TransferProgressCallback
+    onProgress?: TransferProgressCallback,
+    knownFileId?: string | null
 ): Promise<string> => {
   await ensureToken();
   if (!accessToken) throw new Error("Token expired");
@@ -2607,8 +2767,8 @@ export const uploadFileToDrive = async (
   const targetName = customFilename || BACKUP_FILENAME;
 
   try {
-      let existingFileId: string | null = null;
-      if (!customFilename) {
+      let existingFileId: string | null = knownFileId ?? null;
+      if (!customFilename && !existingFileId) {
           existingFileId = await findFileId(targetName);
       }
 
@@ -2779,12 +2939,15 @@ export const upsertNamedFileToDrive = async (
     return data.id;
 };
 
-export const getFileFromDrive = async (onProgress?: TransferProgressCallback): Promise<string | null> => {
+export const getFileFromDrive = async (
+    onProgress?: TransferProgressCallback,
+    knownFileId?: string | null
+): Promise<string | null> => {
   await ensureToken();
   if (!accessToken) throw new Error("Token expired");
 
   try {
-      let fileId = await findFileId();
+      let fileId = knownFileId ?? await findFileId();
       if (!fileId) {
           const backups = await listBackups().catch(() => []);
           const candidate =

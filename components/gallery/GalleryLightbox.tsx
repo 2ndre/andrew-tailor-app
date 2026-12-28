@@ -466,39 +466,58 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
       onClick={(e) => e.stopPropagation()}
     >
       {/* Top Viewer Toolbar */}
-      <div className="px-3 sm:px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 text-white shrink-0 bg-slate-950/80">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="font-bold text-sm sm:text-base text-white truncate max-w-[200px] sm:max-w-md">
-              {currentItem.title}
-            </h3>
-            {currentItem.isFavorite && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-400 bg-amber-400/15 px-2 py-0.5 rounded-full shrink-0">
-                <Star className="w-3 h-3 fill-amber-400" />
-                مفضلة
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-slate-400 tabular-nums truncate mt-0.5">
-            <span className="font-semibold text-amber-300">
-              {viewerIndex + 1} / {items.length}
-            </span>
-            {currentSlides.length > 1 && (
-              <>
-                {" · "}
-                <span className="font-bold text-emerald-300">
-                  صورة {safeSubIndex + 1} من {currentSlides.length} للموديل
+      <div className="px-3 sm:px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-white/10 text-white shrink-0 bg-slate-950/80">
+        <div className="flex items-center justify-between gap-2 min-w-0 sm:flex-1">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold text-sm sm:text-base text-white truncate max-w-[220px] sm:max-w-md">
+                {currentItem.title}
+              </h3>
+              {currentItem.isFavorite && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-400 bg-amber-400/15 px-2 py-0.5 rounded-full shrink-0">
+                  <Star className="w-3 h-3 fill-amber-400" />
+                  مفضلة
                 </span>
-              </>
-            )}{" "}
-            · {currentItem.category || "عمل تفصيل"}
-            {currentItem.customerName ? ` · ${currentItem.customerName}` : ""}
-            {compareOriginal ? " · (عرض الأصل)" : ""}
-          </p>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 tabular-nums truncate mt-0.5">
+              <span className="font-semibold text-amber-300">
+                {viewerIndex + 1} / {items.length}
+              </span>
+              {currentSlides.length > 1 && (
+                <>
+                  {" · "}
+                  <span className="font-bold text-emerald-300">
+                    صورة {safeSubIndex + 1} من {currentSlides.length} للموديل
+                  </span>
+                </>
+              )}{" "}
+              · {currentItem.category || "عمل تفصيل"}
+              {currentItem.customerName ? ` · ${currentItem.customerName}` : ""}
+              {compareOriginal ? " · (عرض الأصل)" : ""}
+            </p>
+          </div>
+
+          {/* Mobile pinned Close button so user can always exit without scrolling */}
+          <button
+            type="button"
+            onClick={() => onChangeIndex(null)}
+            title="إغلاق العرض"
+            aria-label="إغلاق العرض"
+            className="sm:hidden min-w-[40px] min-h-[40px] rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0 transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        {/* Toolbar Controls */}
-        <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+        {/* Toolbar Controls — scrollable strip on mobile */}
+        <div
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          className="flex items-center flex-nowrap gap-1.5 w-full sm:w-auto sm:shrink-0 overflow-x-auto touch-pan-x overscroll-x-contain gallery-scrollbar-dark pb-1.5 sm:pb-0 sm:flex-wrap sm:overflow-visible"
+        >
           {/* Zoom Out */}
           <button
             type="button"
@@ -706,12 +725,13 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
             <Trash2 className="w-4 h-4" />
           </button>
 
-          {/* Close */}
+          {/* Close (Desktop inline; mobile pinned next to title) */}
           <button
             type="button"
             onClick={() => onChangeIndex(null)}
             title="إغلاق العرض"
-            className="min-w-[40px] min-h-[40px] rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0 transition"
+            aria-label="إغلاق العرض"
+            className="hidden sm:flex min-w-[40px] min-h-[40px] rounded-xl bg-white/15 hover:bg-white/25 items-center justify-center shrink-0 transition"
           >
             <X className="w-5 h-5" />
           </button>
@@ -825,8 +845,13 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
 
         {/* Current Model Multi-Photo Strip */}
         {currentSlides.length > 1 && (
-          <div className="w-full max-w-3xl bg-white/5 border border-white/10 rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar touch-pan-x max-w-full">
+          <div
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl bg-white/5 border border-white/10 rounded-2xl px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 overflow-x-auto gallery-scrollbar-dark touch-pan-x overscroll-x-contain pb-1 sm:pb-0 max-w-full">
               <span className="text-[11px] font-bold text-amber-300 flex items-center gap-1 shrink-0 whitespace-nowrap">
                 <Layers className="w-3.5 h-3.5" />
                 صور هذا الموديل ({currentSlides.length})
@@ -863,7 +888,7 @@ export const GalleryLightbox: React.FC<GalleryLightboxProps> = ({
               })}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center flex-nowrap gap-1.5 overflow-x-auto touch-pan-x overscroll-x-contain gallery-scrollbar-dark pb-1 sm:pb-0 shrink-0">
               {onAddPhotosToModel && (
                 <button
                   type="button"
