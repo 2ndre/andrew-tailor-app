@@ -1,4 +1,4 @@
-const CACHE_NAME = "andrew-app-v41-offline";
+const CACHE_NAME = "andrew-app-v40-offline";
 const EXTERNAL_CACHE_NAME = "andrew-ext-assets-v3";
 const OTA_CACHE_NAME = "andrew-ota-live-v1";
 const BG_SYNC_DB_NAME = "AndrewBackgroundSyncDB";
@@ -206,7 +206,24 @@ async function idbGet(key) {
   }
 }
 
+let __cachedOtaState = undefined;
+let __cachedOtaStateAt = 0;
+async function getCachedOtaState() {
+  const now = Date.now();
+  if (__cachedOtaState !== undefined && now - __cachedOtaStateAt < 30000) {
+    return __cachedOtaState;
+  }
+  const val = await idbGet("ota_update_state");
+  __cachedOtaState = val;
+  __cachedOtaStateAt = now;
+  return val;
+}
+
 async function idbSet(key, value) {
+  if (key === "ota_update_state") {
+    __cachedOtaState = value;
+    __cachedOtaStateAt = Date.now();
+  }
   try {
     const db = await openSyncDB();
     return await new Promise((resolve) => {
@@ -221,6 +238,10 @@ async function idbSet(key, value) {
 }
 
 async function idbDelete(key) {
+  if (key === "ota_update_state") {
+    __cachedOtaState = null;
+    __cachedOtaStateAt = Date.now();
+  }
   try {
     const db = await openSyncDB();
     return await new Promise((resolve) => {
@@ -1812,7 +1833,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       (async () => {
         try {
-          const otaState = await idbGet("ota_update_state");
+          const otaState = await getCachedOtaState();
           if (otaState && otaState.active) {
             const otaCache = await caches.open(OTA_CACHE_NAME);
             const otaIndex = await otaCache.match("/index.html");
@@ -1963,7 +1984,7 @@ self.addEventListener("fetch", (event) => {
       const expectScriptOrStyle = isScriptOrStylePath(url.pathname);
       if (url.origin === self.location.origin) {
         try {
-          const otaState = await idbGet("ota_update_state");
+          const otaState = await getCachedOtaState();
           if (otaState && otaState.active) {
             const otaCache = await caches.open(OTA_CACHE_NAME);
             const otaAsset = await otaCache.match(url.pathname, { ignoreSearch: true });

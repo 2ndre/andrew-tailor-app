@@ -122,14 +122,12 @@ const LockScreen: React.FC<LockScreenProps> = ({
   const mountedRef = useRef(true);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
-  const {
-    showDialog,
-    settings,
-    setPrivacyOpen,
-    setTermsOpen,
-    setAboutOpen,
-    updateSettings,
-  } = useAppStore();
+  const showDialog = useAppStore((s) => s.showDialog);
+  const settings = useAppStore((s) => s.settings);
+  const setPrivacyOpen = useAppStore((s) => s.setPrivacyOpen);
+  const setTermsOpen = useAppStore((s) => s.setTermsOpen);
+  const setAboutOpen = useAppStore((s) => s.setAboutOpen);
+  const updateSettings = useAppStore((s) => s.updateSettings);
 
   useEffect(() => {
     mountedRef.current = true;

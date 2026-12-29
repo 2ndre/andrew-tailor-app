@@ -83,12 +83,10 @@ const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
   isDropdown = false,
   onUpdateNotifications,
 }) => {
-  const {
-    notifications,
-    markAllNotificationsAsRead: storeMarkAllAsRead,
-    clearAllNotifications: storeClearAll,
-    deleteNotification,
-  } = useAppStore();
+  const notifications = useAppStore((s) => s.notifications);
+  const storeMarkAllAsRead = useAppStore((s) => s.markAllNotificationsAsRead);
+  const storeClearAll = useAppStore((s) => s.clearAllNotifications);
+  const deleteNotification = useAppStore((s) => s.deleteNotification);
 
   const [filter, setFilter] = useState<FilterType>("ALL");
   const [unreadOnly, setUnreadOnly] = useState(false);

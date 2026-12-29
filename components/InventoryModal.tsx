@@ -337,16 +337,14 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
   initialSearchTerm,
   onSaveHeldOrders,
 }) => {
-  const {
-    heldOrders,
-    customers,
-    holdOrder: storeHoldOrder,
-    retrieveOrder: storeRetrieveOrder,
-    deleteHeldOrder: storeDeleteHeldOrder,
-    showDialog,
-    settings,
-    updateSettings,
-  } = useAppStore();
+  const heldOrders = useAppStore((s) => s.heldOrders);
+  const customers = useAppStore((s) => s.customers);
+  const storeHoldOrder = useAppStore((s) => s.holdOrder);
+  const storeRetrieveOrder = useAppStore((s) => s.retrieveOrder);
+  const storeDeleteHeldOrder = useAppStore((s) => s.deleteHeldOrder);
+  const showDialog = useAppStore((s) => s.showDialog);
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
 
   const [view, setView] = useState<
     "list" | "pos" | "sales" | "edit" | "history" | "stocktaking"
@@ -4118,6 +4116,8 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                     <img
                                       src={item.image}
                                       alt={item.name}
+                                      loading="lazy"
+                                      decoding="async"
                                       className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
                                     />
                                   ) : (
@@ -4125,7 +4125,7 @@ const InventoryModal: React.FC<InventoryModalProps> = ({
                                       <Package size={40} />
                                     </div>
                                   )}
-                                  <div className={`absolute top-2 left-2 backdrop-blur-md text-white text-[10px] font-bold px-2 py-1 rounded-full ${isOut ? "bg-red-600/85" : !item.isService && remainingStock === 0 ? "bg-amber-600/85" : "bg-black/50"}`}>
+                                  <div className={`absolute top-2 left-2 text-white text-[10px] font-bold px-2 py-1 rounded-full ${isOut ? "bg-red-600/90" : !item.isService && remainingStock === 0 ? "bg-amber-600/90" : "bg-black/70"}`}>
                                     {isOut ? "نفذ" : stockCount}
                                   </div>
                                 </div>

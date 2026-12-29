@@ -5,6 +5,8 @@ const DIGIT_STYLE_STORAGE_KEY = "andrew_digit_style";
 const SETTINGS_STORAGE_KEY = "andrew_tailor_settings";
 
 const ANY_DIGIT_REGEX = /[0-9\u0660-\u0669\u06F0-\u06F9]/;
+const NEEDS_WESTERN_REGEX = /[\u0660-\u0669\u06F0-\u06F9]/;
+const NEEDS_EASTERN_REGEX = /[0-9\u06F0-\u06F9]/;
 const WESTERN_DIGIT_REGEX = /[0-9]/g;
 const EASTERN_OR_PERSIAN_DIGIT_REGEX = /[\u0660-\u0669\u06F0-\u06F9]/g;
 
@@ -225,9 +227,16 @@ const isNodeExcluded = (node: Node | null): boolean => {
   return false;
 };
 
+const needsShaping = (text: string | null | undefined, style: DigitFormatStyle): boolean => {
+  if (!text) return false;
+  return style === "eastern"
+    ? NEEDS_EASTERN_REGEX.test(text)
+    : NEEDS_WESTERN_REGEX.test(text);
+};
+
 const shapeSingleTextNode = (textNode: Text, style: DigitFormatStyle): void => {
   const raw = textNode.nodeValue;
-  if (!raw || !ANY_DIGIT_REGEX.test(raw)) return;
+  if (!needsShaping(raw, style)) return;
   if (isNodeExcluded(textNode.parentElement)) return;
   const shaped = shapeDigitsText(raw, style);
   if (shaped !== raw) {
@@ -256,7 +265,7 @@ const shapeSubtree = (root: Node, style: DigitFormatStyle): void => {
 
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      if (!node.nodeValue || !ANY_DIGIT_REGEX.test(node.nodeValue)) {
+      if (!needsShaping(node.nodeValue, style)) {
         return NodeFilter.FILTER_REJECT;
       }
       if (isNodeExcluded(node.parentElement)) {
@@ -363,16 +372,28 @@ export function applyGlobalDigitStyle(style?: DigitFormatStyle): void {
 
   globalObserver = new MutationObserver((mutations) => {
     const currentStyle = activeDigitStyle;
-    for (let i = 0; i < mutations.length; i++) {
-      const m = mutations[i];
-      if (m.type === "characterData") {
-        if (m.target.nodeType === Node.TEXT_NODE) {
-          shapeSingleTextNode(m.target as Text, currentStyle);
+    if (!globalObserver || !observedRoot) return;
+    globalObserver.disconnect();
+    try {
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (m.type === "characterData") {
+          if (m.target.nodeType === Node.TEXT_NODE) {
+            shapeSingleTextNode(m.target as Text, currentStyle);
+          }
+        } else if (m.type === "childList" && m.addedNodes.length > 0) {
+          for (let j = 0; j < m.addedNodes.length; j++) {
+            shapeSubtree(m.addedNodes[j], currentStyle);
+          }
         }
-      } else if (m.type === "childList" && m.addedNodes.length > 0) {
-        for (let j = 0; j < m.addedNodes.length; j++) {
-          shapeSubtree(m.addedNodes[j], currentStyle);
-        }
+      }
+    } finally {
+      if (globalObserver && observedRoot) {
+        globalObserver.observe(observedRoot, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
       }
     }
   });

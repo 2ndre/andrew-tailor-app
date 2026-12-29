@@ -1,5 +1,18 @@
-import { preload, segmentForeground, Config } from "@imgly/background-removal";
+import type { Config } from "@imgly/background-removal";
 import { GalleryBgEngine } from "../types";
+
+type ImglyModule = typeof import("@imgly/background-removal");
+let imglyModulePromise: Promise<ImglyModule> | null = null;
+
+const loadImglyModule = (): Promise<ImglyModule> => {
+  if (!imglyModulePromise) {
+    imglyModulePromise = import("@imgly/background-removal").catch((err) => {
+      imglyModulePromise = null;
+      throw err;
+    });
+  }
+  return imglyModulePromise;
+};
 
 const AI_MODEL_PUBLIC_PATH =
   "https://staticimgly.com/@imgly/background-removal-data/1.7.0/dist/";
@@ -203,6 +216,7 @@ export const warmupAiCutoutModel = (
   const task = (async () => {
     const useGpu = await detectWebGpu();
     const device: "gpu" | "cpu" = useGpu ? "gpu" : "cpu";
+    const { preload } = await loadImglyModule();
     try {
       await runWithCachedModelFetch(async () => {
         await preload(buildConfig(engine, device));
@@ -218,7 +232,9 @@ export const warmupAiCutoutModel = (
         warmupPromises.delete(engine);
       }
     }
-  })();
+  })().catch(() => {
+    warmupPromises.delete(engine);
+  });
 
   warmupPromises.set(engine, task);
   return task;
@@ -345,7 +361,15 @@ export const getAiForegroundProbabilityMask = async (
       }, 1500);
     });
 
-    const segPromise = runWithCachedModelFetch(async (): Promise<AiMaskResult | null> => {
+    const segPromise = (async (): Promise<AiMaskResult | null> => {
+      let segmentForeground: ImglyModule["segmentForeground"];
+      try {
+        ({ segmentForeground } = await loadImglyModule());
+      } catch (err) {
+        console.warn(`[AI Cutout] Failed to load AI module:`, err);
+        return null;
+      }
+      return runWithCachedModelFetch(async (): Promise<AiMaskResult | null> => {
       try {
         const outBlob = await segmentForeground(
           rgbaBlob,
@@ -383,6 +407,7 @@ export const getAiForegroundProbabilityMask = async (
         return null;
       }
     });
+    })();
 
     try {
       const outcome = await Promise.race([segPromise, stallPromise]);

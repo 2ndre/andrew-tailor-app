@@ -41,13 +41,14 @@ interface ConfirmModalProps {
 }
 
 const ConfirmModal: React.FC<ConfirmModalProps> = (props) => {
-  const { dialog, hideDialog, settings } = useAppStore();
+  // Determine if we are using local props or global store state
+  const isLocal = props.isOpen !== undefined;
+  const dialog = useAppStore((s) => s.dialog);
+  const hideDialog = useAppStore((s) => s.hideDialog);
+  const settings = useAppStore((s) => s.settings);
   const [inputValue, setInputValue] = useState("");
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  // Determine if we are using local props or global store state
-  const isLocal = props.isOpen !== undefined;
 
   const isOpen = isLocal ? props.isOpen : dialog.isOpen;
   const title = isLocal ? props.title : dialog.title;

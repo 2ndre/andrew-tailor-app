@@ -2240,8 +2240,9 @@ export const updateSchedulerFrequency = (hours?: number) => {
     window.addEventListener("pagehide", onHide);
   }
 
-  // Run poller every 30 seconds to check against repeat interval
+  // Run poller every 30 seconds while visible to check against repeat interval
   webSchedulerInterval = setInterval(() => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     void checkAndTriggerWebNotifications();
   }, 30000);
 };

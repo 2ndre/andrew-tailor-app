@@ -255,7 +255,18 @@ const OrderForm: React.FC<OrderFormProps> = ({
   onSave,
   onCancel,
 }) => {
-  const { settings, showDialog, customers, galleryItems } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const showDialog = useAppStore((s) => s.showDialog);
+  const customers = useAppStore((s) => s.customers);
+  const galleryItems = useAppStore((s) => s.galleryItems);
+  const buildOrderDirtySignature = useCallback((order: Order): string => {
+    const imageSig = (order.images || []).map((img) =>
+      typeof img === "string" && img.length > 120
+        ? `b64:${img.length}:${img.slice(0, 20)}:${img.slice(-16)}`
+        : img
+    );
+    return JSON.stringify({ ...order, images: imageSig });
+  }, []);
   const defaultDepositPercent = Number(settings.defaultDepositPercent) || 0;
   const measurementUnitLabel = settings.measurementUnit === "inch" ? "بوصة" : "سم";
   const defaultOrderDeliveryDays = 5;
@@ -339,7 +350,7 @@ const OrderForm: React.FC<OrderFormProps> = ({
         piecesCount: initialData.piecesCount || 1,
       };
       setFormData(cloned);
-      setStartStateJson(JSON.stringify(cloned));
+      setStartStateJson(buildOrderDirtySignature(cloned));
     } else if (prefillDraft) {
       depositManuallyEditedRef.current = false;
       setFormData((prev) => {
@@ -376,12 +387,12 @@ const OrderForm: React.FC<OrderFormProps> = ({
               : prev.measurements.notes,
           },
         };
-        setStartStateJson(JSON.stringify(next));
+        setStartStateJson(buildOrderDirtySignature(next));
         return next;
       });
     } else {
       depositManuallyEditedRef.current = false;
-      setStartStateJson(JSON.stringify(formData));
+      setStartStateJson(buildOrderDirtySignature(formData));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialData, prefillDraft]);
@@ -613,8 +624,12 @@ const OrderForm: React.FC<OrderFormProps> = ({
   const remainingAmount = netAfterDiscount - depositNum;
 
   const isDirty = useMemo(
-    () => Boolean(startStateJson && JSON.stringify(formData) !== startStateJson),
-    [formData, startStateJson],
+    () =>
+      Boolean(
+        startStateJson &&
+          buildOrderDirtySignature(formData) !== startStateJson,
+      ),
+    [formData, startStateJson, buildOrderDirtySignature],
   );
 
   const handleAttemptClose = useCallback(() => {

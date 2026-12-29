@@ -169,26 +169,83 @@ const isModal = (el: HTMLElement): boolean => {
 };
 
 export const updateModalScrollbars = () => {
-  const candidates = Array.from(
-    document.querySelectorAll(".fixed, .absolute")
-  ) as HTMLElement[];
+  const candidates = document.querySelectorAll(".fixed, .absolute");
+  if (candidates.length === 0) return;
 
+  // Phase 1: Batch ALL DOM reads first (prevents read-after-write layout thrashing)
+  const styleCache = new Map<HTMLElement, CSSStyleDeclaration>();
   const modalsWithZ: { el: HTMLElement; zIndex: number }[] = [];
 
-  candidates.forEach((el) => {
-    if (isModal(el)) {
-      try {
-        const style = window.getComputedStyle(el);
-        const zIndex = parseInt(style.zIndex, 10) || 0;
-        modalsWithZ.push({ el, zIndex });
-      } catch {
-        // ignore
-      }
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i] as HTMLElement;
+    if (
+      el.classList.contains("hidden") ||
+      el.classList.contains("pointer-events-none") ||
+      el.classList.contains("opacity-0") ||
+      el.getAttribute("aria-hidden") === "true"
+    ) {
+      continue;
     }
-  });
 
-  // Sort from lowest/parent to highest/topmost:
-  // If one modal contains another in DOM, the nested child always stacks above its ancestor.
+    // Fast skip for tiny icons/badges/tooltips before calling getComputedStyle
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    if (width < 120 || height < 100) continue;
+
+    try {
+      const style = window.getComputedStyle(el);
+      styleCache.set(el, style);
+      if (style.position !== "fixed" && style.position !== "absolute") continue;
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.pointerEvents === "none"
+      ) {
+        continue;
+      }
+
+      const hasActiveAnimation =
+        Boolean(style.animationName) && style.animationName !== "none";
+      if (
+        (el.style.opacity === "0" || style.opacity === "0") &&
+        !hasActiveAnimation
+      ) {
+        continue;
+      }
+
+      const zIndex = parseInt(style.zIndex, 10);
+      if (Number.isNaN(zIndex)) continue;
+
+      const isDialogRole =
+        el.getAttribute("role") === "dialog" ||
+        el.getAttribute("aria-modal") === "true";
+
+      let matched = false;
+      if (isDialogRole) {
+        matched = zIndex >= 40 && width >= 160 && height >= 120;
+      } else if (style.position === "fixed") {
+        matched =
+          zIndex >= 50 &&
+          width >= window.innerWidth * 0.3 &&
+          height >= window.innerHeight * 0.3;
+      } else if (el.classList.contains("inset-0")) {
+        matched = zIndex >= 40 && width >= 240 && height >= 240;
+      } else {
+        matched =
+          zIndex >= 50 &&
+          width >= window.innerWidth * 0.3 &&
+          height >= window.innerHeight * 0.3;
+      }
+
+      if (matched) {
+        modalsWithZ.push({ el, zIndex });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Phase 2: Sort stack
   modalsWithZ.sort((a, b) => {
     if (a.el !== b.el) {
       if (a.el.contains(b.el)) return -1;
@@ -204,23 +261,28 @@ export const updateModalScrollbars = () => {
 
   const modals = modalsWithZ.map((m) => m.el);
 
-  // 1. Lock or restore root document scrollbars
-  if (modals.length > 0) {
-    lockScrollElement(document.documentElement);
-    lockScrollElement(document.body);
-  } else {
-    unlockScrollElement(document.documentElement);
-    unlockScrollElement(document.body);
-    // Clean up any stale locked elements if all modals closed
-    document
-      .querySelectorAll(`[${LOCKED_ATTR}="true"]`)
-      .forEach((node) => unlockScrollElement(node as HTMLElement));
+  // Skip writes completely when no modals are open and root isn't locked
+  if (modals.length === 0) {
+    if (
+      document.documentElement.getAttribute(LOCKED_ATTR) === "true" ||
+      document.body.getAttribute(LOCKED_ATTR) === "true"
+    ) {
+      unlockScrollElement(document.documentElement);
+      unlockScrollElement(document.body);
+      document
+        .querySelectorAll(`[${LOCKED_ATTR}="true"]`)
+        .forEach((node) => unlockScrollElement(node as HTMLElement));
+    }
     return;
   }
 
-  // 2. Manage nested modals: only the topmost modal keeps its scrollbars
+  // Phase 3: Compute desired lock/unlock sets before writing
+  const toUnlock: HTMLElement[] = [];
+  const toLock: HTMLElement[] = [];
   const topModal = modals[modals.length - 1];
-  modals.forEach((modal, index) => {
+
+  for (let index = 0; index < modals.length; index++) {
+    const modal = modals[index];
     const isTopModal = index === modals.length - 1;
     const descendantModals = modals.filter(
       (other) => other !== modal && modal.contains(other)
@@ -228,15 +290,49 @@ export const updateModalScrollbars = () => {
     const scrollableElements = getScrollableElements(modal, descendantModals);
 
     if (isTopModal) {
-      scrollableElements.forEach((el) => unlockScrollElement(el));
-    } else {
-      scrollableElements.forEach((el) => {
-        if (!topModal.contains(el)) {
-          lockScrollElement(el);
+      for (const el of scrollableElements) {
+        if (el.getAttribute(LOCKED_ATTR) === "true") {
+          toUnlock.push(el);
         }
-      });
+      }
+    } else {
+      for (const el of scrollableElements) {
+        if (!topModal.contains(el) && el.getAttribute(LOCKED_ATTR) !== "true") {
+          toLock.push(el);
+        }
+      }
     }
-  });
+  }
+
+  // Apply batched writes
+  if (document.documentElement.getAttribute(LOCKED_ATTR) !== "true") {
+    lockScrollElement(document.documentElement);
+  }
+  if (document.body.getAttribute(LOCKED_ATTR) !== "true") {
+    lockScrollElement(document.body);
+  }
+  for (const el of toUnlock) unlockScrollElement(el);
+  for (const el of toLock) lockScrollElement(el);
+  styleCache.clear();
+};
+
+const isPotentiallyModalNode = (node: Node | null): boolean => {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as HTMLElement;
+  if (
+    el.classList?.contains("fixed") ||
+    el.classList?.contains("absolute") ||
+    el.getAttribute?.("role") === "dialog" ||
+    el.getAttribute?.("aria-modal") === "true" ||
+    el.getAttribute?.(LOCKED_ATTR) === "true"
+  ) {
+    return true;
+  }
+  // Check if added subtree contains a potential modal
+  if (typeof el.querySelector === "function") {
+    return Boolean(el.querySelector('.fixed, [role="dialog"], [aria-modal="true"]'));
+  }
+  return false;
 };
 
 // Initialize MutationObserver and animation/resize listeners to enforce single active scrollbar
@@ -244,13 +340,14 @@ export const initModalScrollManager = () => {
   if (typeof window === "undefined" || typeof document === "undefined") return;
 
   let rAFId: number | null = null;
+  let throttleTimer: ReturnType<typeof setTimeout> | null = null;
   let observer: MutationObserver | null = null;
 
   const observerConfig: MutationObserverInit = {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["class", "style", "aria-hidden"],
+    attributeFilter: ["class", "aria-hidden"],
   };
 
   const runUpdate = () => {
@@ -267,32 +364,69 @@ export const initModalScrollManager = () => {
   };
 
   const scheduleUpdate = () => {
-    if (rAFId !== null) cancelAnimationFrame(rAFId);
-    rAFId = requestAnimationFrame(() => {
-      rAFId = null;
-      runUpdate();
-    });
+    if (throttleTimer !== null || rAFId !== null) return;
+    throttleTimer = setTimeout(() => {
+      throttleTimer = null;
+      rAFId = requestAnimationFrame(() => {
+        rAFId = null;
+        runUpdate();
+      });
+    }, 60);
   };
 
-  observer = new MutationObserver(scheduleUpdate);
+  const onMutation = (mutations: MutationRecord[]) => {
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      if (m.type === "childList") {
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          if (isPotentiallyModalNode(m.addedNodes[j])) {
+            scheduleUpdate();
+            return;
+          }
+        }
+        for (let j = 0; j < m.removedNodes.length; j++) {
+          if (isPotentiallyModalNode(m.removedNodes[j])) {
+            scheduleUpdate();
+            return;
+          }
+        }
+      } else if (m.type === "attributes" && isPotentiallyModalNode(m.target)) {
+        scheduleUpdate();
+        return;
+      }
+    }
+  };
+
+  const onModalAnimation = (event: Event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target || target.nodeType !== Node.ELEMENT_NODE) return;
+    if (
+      target.classList?.contains("fixed") ||
+      target.getAttribute?.("role") === "dialog" ||
+      target.getAttribute?.("aria-modal") === "true"
+    ) {
+      scheduleUpdate();
+    }
+  };
+
+  observer = new MutationObserver(onMutation);
 
   if (document.body) {
     observer.observe(document.body, observerConfig);
   }
 
-  document.addEventListener("animationstart", scheduleUpdate, true);
-  document.addEventListener("animationend", scheduleUpdate, true);
-  document.addEventListener("transitionend", scheduleUpdate, true);
-  window.addEventListener("resize", scheduleUpdate);
+  document.addEventListener("animationstart", onModalAnimation, true);
+  document.addEventListener("animationend", onModalAnimation, true);
+  window.addEventListener("resize", scheduleUpdate, { passive: true });
 
   runUpdate();
 
   return () => {
     observer?.disconnect();
-    document.removeEventListener("animationstart", scheduleUpdate, true);
-    document.removeEventListener("animationend", scheduleUpdate, true);
-    document.removeEventListener("transitionend", scheduleUpdate, true);
+    document.removeEventListener("animationstart", onModalAnimation, true);
+    document.removeEventListener("animationend", onModalAnimation, true);
     window.removeEventListener("resize", scheduleUpdate);
+    if (throttleTimer !== null) clearTimeout(throttleTimer);
     if (rAFId !== null) cancelAnimationFrame(rAFId);
   };
 };

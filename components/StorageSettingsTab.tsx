@@ -394,21 +394,19 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
   mergeAndRestore,
   overwriteLocalData,
 }) => {
-  const {
-    orders,
-    notes,
-    employees,
-    inventory,
-    expenses,
-    sales,
-    customers,
-    notifications,
-    heldOrders,
-    galleryItems,
-    settings,
-    loadAllData,
-    showDialog,
-  } = useAppStore();
+  const orders = useAppStore((s) => s.orders);
+  const notes = useAppStore((s) => s.notes);
+  const employees = useAppStore((s) => s.employees);
+  const inventory = useAppStore((s) => s.inventory);
+  const expenses = useAppStore((s) => s.expenses);
+  const sales = useAppStore((s) => s.sales);
+  const customers = useAppStore((s) => s.customers);
+  const notifications = useAppStore((s) => s.notifications);
+  const heldOrders = useAppStore((s) => s.heldOrders);
+  const galleryItems = useAppStore((s) => s.galleryItems);
+  const settings = useAppStore((s) => s.settings);
+  const loadAllData = useAppStore((s) => s.loadAllData);
+  const showDialog = useAppStore((s) => s.showDialog);
 
   const [cleaningState, setCleaningState] = useState<string | null>(null);
   const [optimizationProgress, setOptimizationProgress] = useState(0);
