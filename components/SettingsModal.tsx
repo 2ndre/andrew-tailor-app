@@ -940,22 +940,24 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   // Shortcuts Recording State (managed inside ShortcutsSettingsTab)
   const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
 
-  const inventory = useAppStore((s) => s.inventory);
-  const updateInventory = useAppStore((s) => s.updateInventory);
-  const orders = useAppStore((s) => s.orders);
-  const sales = useAppStore((s) => s.sales);
-  const customers = useAppStore((s) => s.customers);
-  const notes = useAppStore((s) => s.notes);
-  const employees = useAppStore((s) => s.employees);
-  const expenses = useAppStore((s) => s.expenses);
-  const notifications = useAppStore((s) => s.notifications);
-  const heldOrders = useAppStore((s) => s.heldOrders);
-  const galleryItems = useAppStore((s) => s.galleryItems);
-  const loadAllData = useAppStore((s) => s.loadAllData);
-  const showDialog = useAppStore((s) => s.showDialog);
-  const hideDialog = useAppStore((s) => s.hideDialog);
-  const addOrder = useAppStore((s) => s.addOrder);
-  const updateOrder = useAppStore((s) => s.updateOrder);
+  const {
+    inventory,
+    updateInventory,
+    orders,
+    sales,
+    customers,
+    notes,
+    employees,
+    expenses,
+    notifications,
+    heldOrders,
+    galleryItems,
+    loadAllData,
+    showDialog,
+    hideDialog,
+    addOrder,
+    updateOrder,
+  } = useAppStore();
 
   const hasData = useMemo(() => {
     return (

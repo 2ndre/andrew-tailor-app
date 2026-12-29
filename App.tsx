@@ -4,8 +4,6 @@ import React, {
   useMemo,
   useRef,
   useCallback,
-  Suspense,
-  lazy,
 } from "react";
 import {
   Plus,
@@ -88,18 +86,39 @@ import {
 } from "./types";
 import { db } from "./db/db";
 
-// Components (always-needed / lightweight kept static; heavy modals lazy-loaded)
+// Components
 import { DesktopMoreMenu, MobileMoreMenu } from "./components/MoreMenu";
+import OrderForm from "./components/OrderForm";
 import OrderCard from "./components/OrderCard";
 import ConfirmModal from "./components/ConfirmModal";
+import SettingsModal from "./components/SettingsModal";
 import LockScreen from "./components/LockScreen";
+import WelcomeModal from "./components/WelcomeModal";
+import NotesModal from "./components/NotesModal";
+import EmployeesModal from "./components/EmployeesModal";
+import InventoryModal from "./components/InventoryModal";
+import ExpensesModal from "./components/ExpensesModal";
+import CalendarModal from "./components/CalendarModal";
+import FabricCalculatorModal from "./components/FabricCalculatorModal";
+import QRScannerModal from "./components/QRScannerModal";
+import StatsDashboard from "./components/StatsDashboard";
+import CustomersModal from "./components/CustomersModal";
+import BulkMessageModal from "./components/BulkMessageModal";
+import CustomBarcodeModal from "./components/CustomBarcodeModal";
 import NotificationCenterModal from "./components/NotificationCenterModal";
 import PrivacyModal from "./components/PrivacyModal";
 import TermsModal from "./components/TermsModal";
 import AboutModal from "./components/AboutModal";
+import { AndroidAuthModal } from "./components/AndroidAuthModal";
+import { PermissionsModal } from "./components/PermissionsModal";
+import { SequentialPermissionsModal } from "./components/SequentialPermissionsModal";
+import { CloudSyncHubModal } from "./components/CloudSyncHubModal";
 import { ExitAppToast } from "./components/ExitAppToast";
 import { Logo } from "./components/Logo";
 import { SecurityPinModal } from "./components/SecurityPinModal";
+import QuickMiniEntryModal from "./components/QuickMiniEntryModal";
+import GalleryModal from "./components/GalleryModal";
+import QuickReturnModal from "./components/QuickReturnModal";
 import AppUpdateProgressModal from "./components/AppUpdateProgressModal";
 import {
   getSequentialInstallPermissionQueue,
@@ -197,55 +216,6 @@ import {
   updateAndroidWidgetStats,
   syncAndroidDynamicShortcuts,
 } from "./services/androidShortcutsService";
-
-const OrderForm = lazy(() => import("./components/OrderForm"));
-const SettingsModal = lazy(() => import("./components/SettingsModal"));
-const WelcomeModal = lazy(() => import("./components/WelcomeModal"));
-const NotesModal = lazy(() => import("./components/NotesModal"));
-const EmployeesModal = lazy(() => import("./components/EmployeesModal"));
-const InventoryModal = lazy(() => import("./components/InventoryModal"));
-const ExpensesModal = lazy(() => import("./components/ExpensesModal"));
-const CalendarModal = lazy(() => import("./components/CalendarModal"));
-const FabricCalculatorModal = lazy(() => import("./components/FabricCalculatorModal"));
-const QRScannerModal = lazy(() => import("./components/QRScannerModal"));
-const StatsDashboard = lazy(() => import("./components/StatsDashboard"));
-const CustomersModal = lazy(() => import("./components/CustomersModal"));
-const BulkMessageModal = lazy(() => import("./components/BulkMessageModal"));
-const CustomBarcodeModal = lazy(() => import("./components/CustomBarcodeModal"));
-const QuickMiniEntryModal = lazy(() => import("./components/QuickMiniEntryModal"));
-const GalleryModal = lazy(() => import("./components/GalleryModal"));
-const QuickReturnModal = lazy(() => import("./components/QuickReturnModal"));
-const AndroidAuthModal = lazy(() =>
-  import("./components/AndroidAuthModal").then((m) => ({ default: m.AndroidAuthModal }))
-);
-const PermissionsModal = lazy(() =>
-  import("./components/PermissionsModal").then((m) => ({ default: m.PermissionsModal }))
-);
-const SequentialPermissionsModal = lazy(() =>
-  import("./components/SequentialPermissionsModal").then((m) => ({
-    default: m.SequentialPermissionsModal,
-  }))
-);
-const CloudSyncHubModal = lazy(() =>
-  import("./components/CloudSyncHubModal").then((m) => ({ default: m.CloudSyncHubModal }))
-);
-
-const ModalLoadingFallback: React.FC = () => {
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setVisible(true), 150);
-    return () => clearTimeout(t);
-  }, []);
-  if (!visible) return null;
-  return (
-    <div className="fixed inset-0 z-[9990] flex items-center justify-center bg-slate-950/35 pointer-events-none">
-      <div className="flex items-center gap-2.5 rounded-2xl bg-slate-900/95 border border-slate-700/80 px-5 py-3 shadow-2xl text-slate-100 text-sm font-bold">
-        <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-        <span>جاري الفتح...</span>
-      </div>
-    </div>
-  );
-};
 
 const normalizeSearchDigits = (value: string): string =>
   (value || "")
@@ -467,8 +437,9 @@ const App: React.FC = () => {
     privacyOpen,
     termsOpen,
     aboutOpen,
+    dialog,
   } = useAppStore();
-  const isDialogOpen = useAppStore((s) => Boolean(s.dialog?.isOpen));
+  const isDialogOpen = Boolean(dialog?.isOpen);
 
   useEffect(() => {
     const path = window.location.pathname.toLowerCase();
@@ -1744,20 +1715,16 @@ const App: React.FC = () => {
 
   // Dynamically synchronize brand logo (Appearance tab highest priority), app title, notifications & screen icons across all platforms
   useEffect(() => {
-    const runLogoSync = () => {
-      void syncBrandLogoAcrossPlatforms({
-        logo: appSettings.logo,
-        dynamicAppIcon: appSettings.dynamicAppIcon,
-        appName: appSettings.appName,
-        appDescription: appSettings.appDescription,
-        theme: appSettings.theme,
-        logoBgColor: appSettings.logoBgColor,
-        splashBgColor: appSettings.splashBgColor,
-        logoMaskColor: appSettings.logoMaskColor,
-      });
-    };
-    const timer = setTimeout(runLogoSync, 600);
-    return () => clearTimeout(timer);
+    void syncBrandLogoAcrossPlatforms({
+      logo: appSettings.logo,
+      dynamicAppIcon: appSettings.dynamicAppIcon,
+      appName: appSettings.appName,
+      appDescription: appSettings.appDescription,
+      theme: appSettings.theme,
+      logoBgColor: appSettings.logoBgColor,
+      splashBgColor: appSettings.splashBgColor,
+      logoMaskColor: appSettings.logoMaskColor,
+    });
   }, [
     appSettings.appName,
     appSettings.appDescription,
@@ -1770,27 +1737,16 @@ const App: React.FC = () => {
   ]);
 
   useEffect(() => {
-    let lastPersistedAt = 0;
-    const persistInteraction = (now: number) => {
-      lastPersistedAt = now;
-      try {
-        localStorage.setItem("andrew_last_interaction", String(now));
-      } catch {}
-    };
     const updateActivity = () => {
       const now = Date.now();
       lastInteractionRef.current = now;
-      // Throttle synchronous localStorage writes to at most once every 15s (prevents scroll/mousemove jank)
-      if (now - lastPersistedAt >= 15000) {
-        persistInteraction(now);
-      }
+      localStorage.setItem("andrew_last_interaction", String(now));
     };
-    const passiveOpts: AddEventListenerOptions = { passive: true };
-    window.addEventListener("mousemove", updateActivity, passiveOpts);
-    window.addEventListener("mousedown", updateActivity, passiveOpts);
-    window.addEventListener("keydown", updateActivity, passiveOpts);
-    window.addEventListener("touchstart", updateActivity, passiveOpts);
-    window.addEventListener("scroll", updateActivity, passiveOpts);
+    window.addEventListener("mousemove", updateActivity);
+    window.addEventListener("mousedown", updateActivity);
+    window.addEventListener("keydown", updateActivity);
+    window.addEventListener("touchstart", updateActivity);
+    window.addEventListener("scroll", updateActivity);
     const checkInterval = setInterval(() => {
       if (appSettings.autoLockTimeout > 0 && !isLocked && appSettings.pin) {
         const now = Date.now();
@@ -1802,21 +1758,23 @@ const App: React.FC = () => {
     }, 10000);
 
     const onVisibilityLock = () => {
-      if (document.visibilityState === "hidden") {
-        persistInteraction(lastInteractionRef.current || Date.now());
-        if (appSettings.lockOnBackground && appSettings.pin && !isLocked) {
-          setLocked(true);
-        }
+      if (
+        document.visibilityState === "hidden" &&
+        appSettings.lockOnBackground &&
+        appSettings.pin &&
+        !isLocked
+      ) {
+        setLocked(true);
       }
     };
     document.addEventListener("visibilitychange", onVisibilityLock);
 
     return () => {
-      window.removeEventListener("mousemove", updateActivity, passiveOpts);
-      window.removeEventListener("mousedown", updateActivity, passiveOpts);
-      window.removeEventListener("keydown", updateActivity, passiveOpts);
-      window.removeEventListener("touchstart", updateActivity, passiveOpts);
-      window.removeEventListener("scroll", updateActivity, passiveOpts);
+      window.removeEventListener("mousemove", updateActivity);
+      window.removeEventListener("mousedown", updateActivity);
+      window.removeEventListener("keydown", updateActivity);
+      window.removeEventListener("touchstart", updateActivity);
+      window.removeEventListener("scroll", updateActivity);
       document.removeEventListener("visibilitychange", onVisibilityLock);
       clearInterval(checkInterval);
     };
@@ -4034,17 +3992,15 @@ const App: React.FC = () => {
       skipCloud = false,
       newGalleryItems: GalleryItem[] = galleryItems
     ) => {
-      const prevState = useAppStore.getState();
-
       // Prevent overwriting fresh background-generated notifications with closure-stale notifications array
       const finalNotifications =
         newNotifications === notifications
-          ? prevState.notifications
+          ? useAppStore.getState().notifications
           : newNotifications;
 
       const finalGalleryItems =
         newGalleryItems === galleryItems
-          ? prevState.galleryItems
+          ? useAppStore.getState().galleryItems
           : newGalleryItems;
 
       useAppStore.setState({
@@ -4060,30 +4016,19 @@ const App: React.FC = () => {
         settings: newSettings,
         galleryItems: finalGalleryItems,
       });
-
-      // Only wipe & rewrite IndexedDB tables whose array reference actually changed
-      const saveTasks: Promise<any>[] = [];
-      if (newOrders !== prevState.orders) saveTasks.push(storage.saveOrders(newOrders));
-      if (newNotes !== prevState.notes) saveTasks.push(storage.saveNotes(newNotes));
-      if (newEmployees !== prevState.employees) saveTasks.push(storage.saveEmployees(newEmployees));
-      if (newInventory !== prevState.inventory) saveTasks.push(storage.saveInventory(newInventory));
-      if (newExpenses !== prevState.expenses) saveTasks.push(storage.saveExpenses(newExpenses));
-      if (newSales !== prevState.sales) saveTasks.push(storage.saveSales(newSales));
-      if (newCustomers !== prevState.customers) saveTasks.push(storage.saveCustomers(newCustomers));
-      if (finalNotifications !== prevState.notifications) {
-        saveTasks.push(storage.saveNotifications(finalNotifications));
-      }
-      if (newHeldOrders !== prevState.heldOrders) saveTasks.push(storage.saveHeldOrders(newHeldOrders));
-      if (finalGalleryItems !== prevState.galleryItems) {
-        saveTasks.push(storage.saveGalleryItems(finalGalleryItems));
-      }
-      if (newSettings !== prevState.settings) {
-        saveTasks.push(Promise.resolve(storage.saveSettings(newSettings)));
-      }
-      if (saveTasks.length > 0) {
-        await Promise.all(saveTasks);
-      }
-
+      await Promise.all([
+        storage.saveOrders(newOrders),
+        storage.saveNotes(newNotes),
+        storage.saveEmployees(newEmployees),
+        storage.saveInventory(newInventory),
+        storage.saveExpenses(newExpenses),
+        storage.saveSales(newSales),
+        storage.saveCustomers(newCustomers),
+        storage.saveNotifications(finalNotifications),
+        storage.saveHeldOrders(newHeldOrders),
+        storage.saveGalleryItems(finalGalleryItems),
+        storage.saveSettings(newSettings),
+      ]);
       generateInAppAlerts(newOrders, newInventory, newNotes);
       if (liveFileConnected)
         liveBackup.saveToLiveFile(
@@ -4147,10 +4092,8 @@ const App: React.FC = () => {
             );
           }, 12000);
         } else if (freq !== 'manual') {
-          setTimeout(() => {
-            persistSnapshot();
-            void backgroundSync.registerBackgroundSync(freq, Boolean(newSettings.wifiOnlySync), showProgressNotif);
-          }, 80);
+          persistSnapshot();
+          void backgroundSync.registerBackgroundSync(freq, Boolean(newSettings.wifiOnlySync), showProgressNotif);
         }
       }
 
@@ -7303,36 +7246,6 @@ const App: React.FC = () => {
     appSettings.urgentThreshold,
     highlightOrderId,
   ]);
-
-  // Pre-compute customer loyalty points once (O(N)) instead of scanning all orders inside every OrderCard (O(N^2))
-  const loyaltyPointsByCustomer = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (let i = 0; i < orders.length; i++) {
-      const o = orders[i];
-      const name = o.customerName;
-      if (!name) continue;
-      totals.set(name, (totals.get(name) || 0) + (parseFloat(o.deposit) || 0));
-    }
-    const points = new Map<string, number>();
-    totals.forEach((total, name) => {
-      points.set(name, Math.floor(total / 100));
-    });
-    return points;
-  }, [orders]);
-
-  // Progressive rendering cap so large shops never mount hundreds of heavy cards simultaneously
-  const [visibleOrdersCount, setVisibleOrdersCount] = useState(40);
-  useEffect(() => {
-    setVisibleOrdersCount(40);
-  }, [filter, searchTerm]);
-  const visibleOrders = useMemo(
-    () =>
-      filteredOrders.length > visibleOrdersCount
-        ? filteredOrders.slice(0, visibleOrdersCount)
-        : filteredOrders,
-    [filteredOrders, visibleOrdersCount]
-  );
-
   const handleConvertNoteToOrder = (note: Note) => {
     const noteBody =
       note.content?.trim() ||
@@ -7615,19 +7528,16 @@ const App: React.FC = () => {
         accept=".json,.txt,.csv,application/json,text/plain,text/csv"
         onChange={handleImport}
       />
-      <Suspense fallback={<ModalLoadingFallback />}>
-      {showWelcome && (
-        <WelcomeModal
-          isOpen={showWelcome}
-          onClose={handleCloseWelcome}
-          logo={appSettings.logo}
-          appName={appSettings.appName}
-          appDescription={appSettings.appDescription}
-          onOpenPrivacy={() => setPrivacyOpen(true)}
-          onOpenTerms={() => setTermsOpen(true)}
-          onOpenAbout={() => setAboutOpen(true)}
-        />
-      )}
+      <WelcomeModal
+        isOpen={showWelcome}
+        onClose={handleCloseWelcome}
+        logo={appSettings.logo}
+        appName={appSettings.appName}
+        appDescription={appSettings.appDescription}
+        onOpenPrivacy={() => setPrivacyOpen(true)}
+        onOpenTerms={() => setTermsOpen(true)}
+        onOpenAbout={() => setAboutOpen(true)}
+      />
       {isLocked && (
         <LockScreen
           pin={appSettings.pin}
@@ -7637,79 +7547,72 @@ const App: React.FC = () => {
           userName={appSettings.googleDriveConnectedUser?.name}
         />
       )}
-      {showScanner && (
-        <QRScannerModal
-          isOpen={showScanner}
-          onClose={() => setShowScanner(false)}
-          onScan={handleScanResult}
-        />
-      )}
-      {isStatsOpen && (
-        <StatsDashboard
-          isOpen={isStatsOpen}
-          onClose={() => setIsStatsOpen(false)}
-          orders={orders}
-          sales={sales}
-          expenses={expenses}
-          employees={employees}
-          inventory={inventory}
-          notes={sortedNotes}
-          onUpdateExpenses={handleExpensesChange}
-          onOpenInventory={(targetView = "list") => {
-            setIsStatsOpen(false);
-            setIsInventoryPosOnly(targetView === "pos");
-            setInventoryInitialShowReturn(false);
-            setInventoryInitialView(targetView);
-            setIsInventoryOpen(true);
-          }}
-          onOpenPosSettings={() => {
-            setIsStatsOpen(false);
-            setSettingsInitialTab("pos");
-            setIsSettingsOpen(true);
-          }}
-          onOpenPermissions={() => {
-            setIsStatsOpen(false);
-            setIsPermissionsOpen(true);
-          }}
-          onOpenCalendar={() => {
-            setIsStatsOpen(false);
-            setIsCalendarOpen(true);
-          }}
-          onOpenEmployees={() => {
-            setIsStatsOpen(false);
-            verifyPinAndAction(() => setIsEmployeesOpen(true));
-          }}
-          onOpenExpenses={() => {
-            setIsStatsOpen(false);
-            verifyPinAndAction(() => setIsExpensesOpen(true));
-          }}
-        />
-      )}
-      {quickMiniEntry.isOpen && (
-        <QuickMiniEntryModal
-          isOpen={quickMiniEntry.isOpen}
-          initialMode={quickMiniEntry.mode}
-          onClose={() => setQuickMiniEntry((prev) => ({ ...prev, isOpen: false }))}
-          onSaveQuickExpense={async (expense) => {
-            handleExpensesChange([expense, ...useAppStore.getState().expenses]);
-            playSuccess();
-            hapticNotificationSuccess();
-          }}
-          onSaveQuickNote={async (note) => {
-            handleSaveNote(note);
-            playSuccess();
-            hapticNotificationSuccess();
-          }}
-          onOpenFullSection={(mode) => {
-            if (mode === "expense") {
-              setIsExpensesOpen(true);
-            } else {
-              setIsNotesOpen(true);
-            }
-          }}
-        />
-      )}
-      </Suspense>
+      <QRScannerModal
+        isOpen={showScanner}
+        onClose={() => setShowScanner(false)}
+        onScan={handleScanResult}
+      />
+      <StatsDashboard
+        isOpen={isStatsOpen}
+        onClose={() => setIsStatsOpen(false)}
+        orders={orders}
+        sales={sales}
+        expenses={expenses}
+        employees={employees}
+        inventory={inventory}
+        notes={sortedNotes}
+        onUpdateExpenses={handleExpensesChange}
+        onOpenInventory={(targetView = "list") => {
+          setIsStatsOpen(false);
+          setIsInventoryPosOnly(targetView === "pos");
+          setInventoryInitialShowReturn(false);
+          setInventoryInitialView(targetView);
+          setIsInventoryOpen(true);
+        }}
+        onOpenPosSettings={() => {
+          setIsStatsOpen(false);
+          setSettingsInitialTab("pos");
+          setIsSettingsOpen(true);
+        }}
+        onOpenPermissions={() => {
+          setIsStatsOpen(false);
+          setIsPermissionsOpen(true);
+        }}
+        onOpenCalendar={() => {
+          setIsStatsOpen(false);
+          setIsCalendarOpen(true);
+        }}
+        onOpenEmployees={() => {
+          setIsStatsOpen(false);
+          verifyPinAndAction(() => setIsEmployeesOpen(true));
+        }}
+        onOpenExpenses={() => {
+          setIsStatsOpen(false);
+          verifyPinAndAction(() => setIsExpensesOpen(true));
+        }}
+      />
+      <QuickMiniEntryModal
+        isOpen={quickMiniEntry.isOpen}
+        initialMode={quickMiniEntry.mode}
+        onClose={() => setQuickMiniEntry((prev) => ({ ...prev, isOpen: false }))}
+        onSaveQuickExpense={async (expense) => {
+          handleExpensesChange([expense, ...useAppStore.getState().expenses]);
+          playSuccess();
+          hapticNotificationSuccess();
+        }}
+        onSaveQuickNote={async (note) => {
+          handleSaveNote(note);
+          playSuccess();
+          hapticNotificationSuccess();
+        }}
+        onOpenFullSection={(mode) => {
+          if (mode === "expense") {
+            setIsExpensesOpen(true);
+          } else {
+            setIsNotesOpen(true);
+          }
+        }}
+      />
       <ConfirmModal
         isOpen={deleteOrderConfirm.isOpen}
         title="حذف الطلب"
@@ -8427,43 +8330,30 @@ const App: React.FC = () => {
                 </h3>
               </div>
             ) : (
-              <>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 force-mobile-grid">
-                  {visibleOrders.map((order) => (
-                    <div
-                      id={`order-${order.id}`}
-                      key={order.id}
-                      className="transition-all duration-300"
-                    >
-                      <OrderCard
-                        order={order}
-                        urgentThreshold={appSettings.urgentThreshold}
-                        logo={appSettings.logo}
-                        appName={appSettings.appName}
-                        appDescription={appSettings.appDescription}
-                        loyaltyPoints={loyaltyPointsByCustomer.get(order.customerName) || 0}
-                        onEdit={handleEditOrder}
-                        onDelete={handleDeleteRequest}
-                        onStatusChange={handleStatusChangeRequest}
-                        onPayRemaining={handlePayRemainingRequest}
-                        onSendWhatsApp={handleSendWhatsApp}
-                        enableWhatsApp={appSettings.enableWhatsApp}
-                      />
-                    </div>
-                  ))}
-                </div>
-                {filteredOrders.length > visibleOrdersCount && (
-                  <div className="mt-5 flex justify-center">
-                    <button
-                      type="button"
-                      onClick={() => setVisibleOrdersCount((prev) => prev + 40)}
-                      className="px-6 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-sm shadow-sm hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400 transition"
-                    >
-                      عرض المزيد ({filteredOrders.length - visibleOrdersCount} متبقي)
-                    </button>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 force-mobile-grid">
+                {filteredOrders.map((order) => (
+                  <div
+                    id={`order-${order.id}`}
+                    key={order.id}
+                    className="transition-all duration-300"
+                  >
+                    <OrderCard
+                      order={order}
+                      urgentThreshold={appSettings.urgentThreshold}
+                      logo={appSettings.logo}
+                      appName={appSettings.appName}
+                      appDescription={appSettings.appDescription}
+                      allOrders={orders}
+                      onEdit={handleEditOrder}
+                      onDelete={handleDeleteRequest}
+                      onStatusChange={handleStatusChangeRequest}
+                      onPayRemaining={handlePayRemainingRequest}
+                      onSendWhatsApp={handleSendWhatsApp}
+                      enableWhatsApp={appSettings.enableWhatsApp}
+                    />
                   </div>
-                )}
-              </>
+                ))}
+              </div>
             )}
 
             {/* Visible Footer containing Privacy Policy, Terms of Service, About link, and bilingual App Purpose */}
@@ -8609,437 +8499,404 @@ const App: React.FC = () => {
             playClick={playClick}
             hapticLight={hapticImpactLight}
           />
-          <Suspense fallback={<ModalLoadingFallback />}>
-          {isSettingsOpen && (
-            <SettingsModal
-              isOpen={isSettingsOpen}
-              settings={appSettings}
-              initialTab={settingsInitialTab}
-              onSave={handleSaveSettings}
-              onInstantSave={handleInstantSaveSettings}
-              onOpenPermissions={() => setIsPermissionsOpen(true)}
-              onLiveSettingsChange={(updatedSettings) => {
-                setAppSettings((prev) => ({ ...prev, ...updatedSettings }));
-                // Merge onto current store state without overwriting from stale closure
-                void updateSettings(updatedSettings);
-                if (
-                  updatedSettings.repeatIntervalHours !== undefined ||
-                  updatedSettings.reminderInterval !== undefined
-                ) {
-                  updateSchedulerFrequency(
-                    updatedSettings.repeatIntervalHours ?? updatedSettings.reminderInterval
-                  );
-                }
-                if (
-                  updatedSettings.repeatIntervalHours !== undefined ||
-                  updatedSettings.reminderInterval !== undefined ||
-                  updatedSettings.orderLeadDays !== undefined ||
-                  updatedSettings.urgentThreshold !== undefined ||
-                  updatedSettings.notificationHour !== undefined ||
-                  updatedSettings.notificationMinute !== undefined ||
-                  updatedSettings.lowStockAlerts !== undefined ||
-                  updatedSettings.lowStockThreshold !== undefined ||
-                  updatedSettings.enableSounds !== undefined ||
-                  updatedSettings.enableNotificationSounds !== undefined
-                ) {
-                  void syncAllScheduledNotifications(
-                    updatedSettings.repeatIntervalHours ?? updatedSettings.reminderInterval
-                  );
-                }
-                if (updatedSettings.autoCheckUpdates === false) {
-                  emitAutoUpdateState({ checking: false });
-                }
-                if (
-                  updatedSettings.autoCheckUpdates === true ||
-                  updatedSettings.autoInstallCloudUpdates === true
-                ) {
-                  setTimeout(() => {
-                    void runAutomaticDriveOtaCheckRef.current?.(true);
-                  }, 120);
-                }
-              }}
-              onClose={() => {
-                setIsSettingsOpen(false);
-                setSettingsInitialTab("app");
-              }}
-              onCloudStatusChange={handleManualSyncTrigger}
-              onConnectCloud={handleConnectCloud}
-              onOpenCloudHub={() => {
-                setIsSettingsOpen(false);
-                setIsCloudHubOpen(true);
-                if (isDriveConnected && navigator.onLine) {
-                  googleDrive
-                    .listBackups()
-                    .then((files) => setCloudFiles(files || []))
-                    .catch(() => {});
-                }
-              }}
-              onForceCloudPush={(destructiveOverwrite = false) => {
-                const state = useAppStore.getState();
-                performCloudSync(
-                  state.orders,
-                  state.notes,
-                  state.employees,
-                  state.inventory,
-                  state.expenses,
-                  state.sales,
-                  state.customers,
-                  state.notifications,
-                  state.heldOrders,
-                  state.settings,
-                  destructiveOverwrite ? "push" : "merge",
-                  true,
-                  !destructiveOverwrite
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            settings={appSettings}
+            initialTab={settingsInitialTab}
+            onSave={handleSaveSettings}
+            onInstantSave={handleInstantSaveSettings}
+            onOpenPermissions={() => setIsPermissionsOpen(true)}
+            onLiveSettingsChange={(updatedSettings) => {
+              setAppSettings((prev) => ({ ...prev, ...updatedSettings }));
+              // Merge onto current store state without overwriting from stale closure
+              void updateSettings(updatedSettings);
+              if (
+                updatedSettings.repeatIntervalHours !== undefined ||
+                updatedSettings.reminderInterval !== undefined
+              ) {
+                updateSchedulerFrequency(
+                  updatedSettings.repeatIntervalHours ?? updatedSettings.reminderInterval
                 );
-              }}
-              autoExpandManualCloud={settingsAutoExpandManual}
-            />
-          )}
-          {isNotesOpen && (
-            <NotesModal
-              isOpen={isNotesOpen}
-              notes={sortedNotes}
-              onClose={() => {
-                setIsNotesOpen(false);
-                setHighlightNoteId(null);
-              }}
-              onSaveNote={handleSaveNote}
-              onDeleteNote={handleDeleteNote}
-              onEditingChange={setIsEditingNote}
-              highlightId={highlightNoteId}
-              onConvertToOrder={handleConvertNoteToOrder}
-            />
-          )}
-          {isEmployeesOpen && (
-            <EmployeesModal
-              isOpen={isEmployeesOpen}
-              employees={employees}
-              onClose={() => setIsEmployeesOpen(false)}
-              onSaveEmployees={handleSaveEmployees}
-              orders={orders}
-              onOpenCalendar={() => {
-                setIsEmployeesOpen(false);
-                setIsCalendarOpen(true);
-              }}
-              onOpenStats={() => {
-                setIsEmployeesOpen(false);
-                verifyPinAndAction(() => setIsStatsOpen(true));
-              }}
-            />
-          )}
-          {isCustomBarcodeOpen && (
-            <CustomBarcodeModal
-              isOpen={isCustomBarcodeOpen}
-              onClose={() => setIsCustomBarcodeOpen(false)}
-            />
-          )}
-          {isInventoryOpen && (
-            <InventoryModal
-              isOpen={isInventoryOpen}
-              inventory={inventory}
-              orders={orders}
-              initialView={inventoryInitialView}
-              initialShowReturn={inventoryInitialShowReturn}
-              onClose={() => {
-                setIsInventoryOpen(false);
-                setInventoryInitialShowReturn(false);
-              }}
-              onSaveInventory={handleInventoryChange}
-              sales={sales}
-              onSaveSales={handleSalesChange}
-              isRestrictedView={isInventoryPosOnly}
-              onTransaction={handleTransaction}
-              onSaveHeldOrders={handleSaveHeldOrders}
-              initialSearchTerm={highlightInventoryId || searchTerm}
-              onNavigate={handleNavigateFromSales}
-            />
-          )}
-          {isQuickReturnOpen && (
-            <QuickReturnModal
-              isOpen={isQuickReturnOpen}
-              onClose={() => setIsQuickReturnOpen(false)}
-              inventory={inventory}
-              sales={sales}
-              onTransaction={handleTransaction}
-            />
-          )}
-          {isExpensesOpen && (
-            <ExpensesModal
-              isOpen={isExpensesOpen}
-              expenses={expenses}
-              onClose={() => setIsExpensesOpen(false)}
-              onSaveExpenses={handleExpensesChange}
-              onOpenStats={() => {
-                setIsExpensesOpen(false);
-                verifyPinAndAction(() => setIsStatsOpen(true));
-              }}
-            />
-          )}
-          {isCalendarOpen && (
-            <CalendarModal
-              isOpen={isCalendarOpen}
-              onClose={() => setIsCalendarOpen(false)}
-              orders={orders}
-              notes={sortedNotes}
-              employees={employees}
-              onOpenOrder={(order) => {
-                setIsCalendarOpen(false);
-                setOrderPrefillDraft(null);
-                setEditingOrder(order);
-                setIsFormOpen(true);
-              }}
-              onCreateOrderForDate={(dateYmd, appointmentTime) => {
-                setIsCalendarOpen(false);
-                setEditingOrder(null);
-                setOrderPrefillDraft({
-                  deliveryDate: dateYmd,
-                  appointmentTime: appointmentTime || "",
-                });
-                setIsFormOpen(true);
-              }}
-              onQuickStatusChange={(orderId, status) => {
-                handleStatusChangeRequest(orderId, status);
-              }}
-              onQuickRescheduleOrder={(orderId, newDeliveryDate, newAppointmentTime) => {
-                const nowIso = new Date().toISOString();
-                const updatedOrders = orders.map((o) =>
-                  o.id === orderId
-                    ? {
-                        ...o,
-                        deliveryDate: newDeliveryDate,
-                        appointmentTime:
-                          newAppointmentTime !== undefined
-                            ? newAppointmentTime
-                            : o.appointmentTime,
-                        lastModified: nowIso,
-                      }
-                    : o
+              }
+              if (
+                updatedSettings.repeatIntervalHours !== undefined ||
+                updatedSettings.reminderInterval !== undefined ||
+                updatedSettings.orderLeadDays !== undefined ||
+                updatedSettings.urgentThreshold !== undefined ||
+                updatedSettings.notificationHour !== undefined ||
+                updatedSettings.notificationMinute !== undefined ||
+                updatedSettings.lowStockAlerts !== undefined ||
+                updatedSettings.lowStockThreshold !== undefined ||
+                updatedSettings.enableSounds !== undefined ||
+                updatedSettings.enableNotificationSounds !== undefined
+              ) {
+                void syncAllScheduledNotifications(
+                  updatedSettings.repeatIntervalHours ?? updatedSettings.reminderInterval
                 );
-                handleDataChange(
-                  updatedOrders,
-                  notes,
-                  employees,
-                  inventory,
-                  expenses,
-                  sales,
-                  customers,
-                  notifications
-                );
-                void clearAlertCooldownsForTarget("order", orderId);
-              }}
-              onOpenNote={(noteId) => {
-                setIsCalendarOpen(false);
-                setHighlightNoteId(noteId);
-                setIsNotesOpen(true);
-              }}
-              onOpenEmployees={() => {
-                setIsCalendarOpen(false);
-                verifyPinAndAction(() => setIsEmployeesOpen(true));
-              }}
-              onOpenAlertsSettings={() => {
-                setIsCalendarOpen(false);
-                verifyPinAndAction(() => {
-                  setSettingsInitialTab("alerts");
-                  setIsSettingsOpen(true);
-                });
-              }}
-            />
-          )}
-          {isCalculatorOpen && (
-            <FabricCalculatorModal
-              isOpen={isCalculatorOpen}
-              onClose={() => setIsCalculatorOpen(false)}
-              onCreateOrderFromCalculator={(draft) => {
-                setIsCalculatorOpen(false);
-                setEditingOrder(null);
-                setOrderPrefillDraft({
-                  orderType: draft.orderType,
-                  piecesCount: draft.piecesCount,
-                  measurements: draft.measurements,
-                  notes: draft.measurementsNotes,
-                  attachedItems: draft.attachedItems,
-                });
-                setIsFormOpen(true);
-              }}
-            />
-          )}
-          {isCustomersOpen && (
-            <CustomersModal
-              isOpen={isCustomersOpen}
-              onClose={() => {
-                setIsCustomersOpen(false);
-                setCustomerToView("");
-              }}
-              orders={orders}
-              sales={sales}
-              onUpdateCustomer={handleUpdateCustomer}
-              enableWhatsApp={appSettings.enableWhatsApp}
-              onAddCustomer={handleAddCustomer}
-              manualCustomers={customers}
-              initialSearchTerm={customerToView}
-              onDeleteCustomer={handleDeleteCustomer}
-              onUpdateOrder={handleUpdateOrderFromCustomers}
-              onOpenGalleryForCustomer={(cust) => {
-                setGalleryPreselectedCustomer(cust);
-                setIsCustomersOpen(false);
-                setIsGalleryOpen(true);
-              }}
-            />
-          )}
-          {isBulkMsgOpen && (
-            <BulkMessageModal
-              isOpen={isBulkMsgOpen}
-              onClose={() => setIsBulkMsgOpen(false)}
-              orders={orders}
-              sales={sales}
-              employees={employees}
-              manualCustomers={customers}
-              appName={appSettings.appName}
-            />
-          )}
-          {isGalleryOpen && (
-            <GalleryModal
-              isOpen={isGalleryOpen}
-              onClose={() => {
-                setIsGalleryOpen(false);
-                setGalleryPreselectedCustomer(null);
-              }}
-              items={galleryItems}
-              onSaveItems={handleSaveGalleryItems}
-              settings={appSettings}
-              orders={orders}
-              sales={sales}
-              manualCustomers={customers}
-              initialCustomer={galleryPreselectedCustomer}
-              onClearInitialCustomer={() => setGalleryPreselectedCustomer(null)}
-            />
-          )}
-          {isAndroidAuthOpen && (
-            <AndroidAuthModal
-              isOpen={isAndroidAuthOpen}
-              onClose={() => setIsAndroidAuthOpen(false)}
-              onSuccess={async (info) => {
-                setIsDriveConnected(true);
-                const activeSettings = useAppStore.getState().settings;
-                let updatedSettings = activeSettings;
-                if (info && info.email) {
-                  updatedSettings = {
-                    ...activeSettings,
-                    googleDriveConnectedUser: {
-                      name: info.name,
-                      email: info.email,
-                      picture: info.picture,
-                      connectedAt: new Date().toISOString(),
-                    },
-                  };
-                  await updateSettings(updatedSettings, { preserveLastModified: true });
-                  setAppSettings(useAppStore.getState().settings);
-                }
-                await backgroundSync.registerBackgroundSync(
-                  updatedSettings.syncFrequency || "realtime",
-                  Boolean(updatedSettings.wifiOnlySync),
-                  updatedSettings.showSyncProgressNotification !== false
-                );
-                const freshAfterAuth = useAppStore.getState();
-                await performCloudSync(
-                  freshAfterAuth.orders,
-                  freshAfterAuth.notes,
-                  freshAfterAuth.employees,
-                  freshAfterAuth.inventory,
-                  freshAfterAuth.expenses,
-                  freshAfterAuth.sales,
-                  freshAfterAuth.customers,
-                  freshAfterAuth.notifications,
-                  freshAfterAuth.heldOrders,
-                  freshAfterAuth.settings,
-                  "merge",
-                  true,
-                  false
-                );
-                if (typeof window !== "undefined") {
-                  window.dispatchEvent(new CustomEvent("google-auth-success"));
-                }
-                showDialog({
-                  title: "تم الربط السحابي بنجاح",
-                  message: "تم ربط حسابك السحابي بنجاح وتفعيل المزامنة التلقائية لبياناتك!",
-                  variant: "success",
-                });
+              }
+              if (updatedSettings.autoCheckUpdates === false) {
+                emitAutoUpdateState({ checking: false });
+              }
+              if (
+                updatedSettings.autoCheckUpdates === true ||
+                updatedSettings.autoInstallCloudUpdates === true
+              ) {
                 setTimeout(() => {
                   void runAutomaticDriveOtaCheckRef.current?.(true);
-                }, 1200);
-              }}
-              clientId={appSettings.googleDriveClientId?.trim() || googleDrive.getPlatformDefaultConfig().clientId}
-              clientSecret={appSettings.googleDriveClientSecret?.trim() || ""}
-              redirectUri={appSettings.googleDriveRedirectUri?.trim() || googleDrive.getPlatformDefaultConfig().redirectUri}
-            />
-          )}
-          {isPermissionsOpen && (
-            <PermissionsModal
-              isOpen={isPermissionsOpen}
-              onClose={() => setIsPermissionsOpen(false)}
-              onOpenSequential={() => {
-                sequentialPermsOpenRef.current = true;
-                setSequentialPermsState({ isOpen: true, autoStart: true });
-              }}
-            />
-          )}
-          {sequentialPermsState.isOpen && (
-            <SequentialPermissionsModal
-              isOpen={sequentialPermsState.isOpen}
-              autoStart={sequentialPermsState.autoStart}
-              onClose={() =>
-                setSequentialPermsState({ isOpen: false, autoStart: false })
+                }, 120);
               }
-            />
-          )}
-          {isCloudHubOpen && (
-            <CloudSyncHubModal
-              isOpen={isCloudHubOpen}
-              onClose={() => setIsCloudHubOpen(false)}
-              isConnected={isDriveConnected}
-              userInfo={appSettings.googleDriveConnectedUser}
-              appName={appSettings.appName}
-              onConnect={handleConnectCloud}
-              onDisconnect={handleDisconnectCloud}
-              onSyncNow={async () => {
-                const fresh = useAppStore.getState();
-                const synced = await performCloudSync(
-                  fresh.orders,
-                  fresh.notes,
-                  fresh.employees,
-                  fresh.inventory,
-                  fresh.expenses,
-                  fresh.sales,
-                  fresh.customers,
-                  fresh.notifications,
-                  fresh.heldOrders,
-                  fresh.settings,
-                  "merge",
-                  true,
-                  false
-                );
-                if (!synced) {
-                  throw new Error("تعذر إتمام المزامنة السحابية حالياً. يرجى التأكد من الاتصال بالإنترنت وصلاحية الجلسة.");
-                }
-                showDialog({
-                  title: "تمت المزامنة بنجاح",
-                  message: "تم رفع وتحديث بياناتك بنجاح على Google Drive!",
-                  variant: "success",
-                });
-              }}
-              onPullNow={handlePullFromCloud}
-              onOpenSettingsCloudTab={() => {
-                setSettingsInitialTab("cloud");
+            }}
+            onClose={() => {
+              setIsSettingsOpen(false);
+              setSettingsInitialTab("app");
+            }}
+            onCloudStatusChange={handleManualSyncTrigger}
+            onConnectCloud={handleConnectCloud}
+            onOpenCloudHub={() => {
+              setIsSettingsOpen(false);
+              setIsCloudHubOpen(true);
+              if (isDriveConnected && navigator.onLine) {
+                googleDrive
+                  .listBackups()
+                  .then((files) => setCloudFiles(files || []))
+                  .catch(() => {});
+              }
+            }}
+            onForceCloudPush={(destructiveOverwrite = false) => {
+              const state = useAppStore.getState();
+              performCloudSync(
+                state.orders,
+                state.notes,
+                state.employees,
+                state.inventory,
+                state.expenses,
+                state.sales,
+                state.customers,
+                state.notifications,
+                state.heldOrders,
+                state.settings,
+                destructiveOverwrite ? "push" : "merge",
+                true,
+                !destructiveOverwrite
+              );
+            }}
+            autoExpandManualCloud={settingsAutoExpandManual}
+          />
+          <NotesModal
+            isOpen={isNotesOpen}
+            notes={sortedNotes}
+            onClose={() => {
+              setIsNotesOpen(false);
+              setHighlightNoteId(null);
+            }}
+            onSaveNote={handleSaveNote}
+            onDeleteNote={handleDeleteNote}
+            onEditingChange={setIsEditingNote}
+            highlightId={highlightNoteId}
+            onConvertToOrder={handleConvertNoteToOrder}
+          />
+          <EmployeesModal
+            isOpen={isEmployeesOpen}
+            employees={employees}
+            onClose={() => setIsEmployeesOpen(false)}
+            onSaveEmployees={handleSaveEmployees}
+            orders={orders}
+            onOpenCalendar={() => {
+              setIsEmployeesOpen(false);
+              setIsCalendarOpen(true);
+            }}
+            onOpenStats={() => {
+              setIsEmployeesOpen(false);
+              verifyPinAndAction(() => setIsStatsOpen(true));
+            }}
+          />
+          <CustomBarcodeModal
+            isOpen={isCustomBarcodeOpen}
+            onClose={() => setIsCustomBarcodeOpen(false)}
+          />
+          <InventoryModal
+            isOpen={isInventoryOpen}
+            inventory={inventory}
+            orders={orders}
+            initialView={inventoryInitialView}
+            initialShowReturn={inventoryInitialShowReturn}
+            onClose={() => {
+              setIsInventoryOpen(false);
+              setInventoryInitialShowReturn(false);
+            }}
+            onSaveInventory={handleInventoryChange}
+            sales={sales}
+            onSaveSales={handleSalesChange}
+            isRestrictedView={isInventoryPosOnly}
+            onTransaction={handleTransaction}
+            onSaveHeldOrders={handleSaveHeldOrders}
+            initialSearchTerm={highlightInventoryId || searchTerm}
+            onNavigate={handleNavigateFromSales}
+          />
+          <QuickReturnModal
+            isOpen={isQuickReturnOpen}
+            onClose={() => setIsQuickReturnOpen(false)}
+            inventory={inventory}
+            sales={sales}
+            onTransaction={handleTransaction}
+          />
+          <ExpensesModal
+            isOpen={isExpensesOpen}
+            expenses={expenses}
+            onClose={() => setIsExpensesOpen(false)}
+            onSaveExpenses={handleExpensesChange}
+            onOpenStats={() => {
+              setIsExpensesOpen(false);
+              verifyPinAndAction(() => setIsStatsOpen(true));
+            }}
+          />
+          <CalendarModal
+            isOpen={isCalendarOpen}
+            onClose={() => setIsCalendarOpen(false)}
+            orders={orders}
+            notes={sortedNotes}
+            employees={employees}
+            onOpenOrder={(order) => {
+              setIsCalendarOpen(false);
+              setOrderPrefillDraft(null);
+              setEditingOrder(order);
+              setIsFormOpen(true);
+            }}
+            onCreateOrderForDate={(dateYmd, appointmentTime) => {
+              setIsCalendarOpen(false);
+              setEditingOrder(null);
+              setOrderPrefillDraft({
+                deliveryDate: dateYmd,
+                appointmentTime: appointmentTime || "",
+              });
+              setIsFormOpen(true);
+            }}
+            onQuickStatusChange={(orderId, status) => {
+              handleStatusChangeRequest(orderId, status);
+            }}
+            onQuickRescheduleOrder={(orderId, newDeliveryDate, newAppointmentTime) => {
+              const nowIso = new Date().toISOString();
+              const updatedOrders = orders.map((o) =>
+                o.id === orderId
+                  ? {
+                      ...o,
+                      deliveryDate: newDeliveryDate,
+                      appointmentTime:
+                        newAppointmentTime !== undefined
+                          ? newAppointmentTime
+                          : o.appointmentTime,
+                      lastModified: nowIso,
+                    }
+                  : o
+              );
+              handleDataChange(
+                updatedOrders,
+                notes,
+                employees,
+                inventory,
+                expenses,
+                sales,
+                customers,
+                notifications
+              );
+              void clearAlertCooldownsForTarget("order", orderId);
+            }}
+            onOpenNote={(noteId) => {
+              setIsCalendarOpen(false);
+              setHighlightNoteId(noteId);
+              setIsNotesOpen(true);
+            }}
+            onOpenEmployees={() => {
+              setIsCalendarOpen(false);
+              verifyPinAndAction(() => setIsEmployeesOpen(true));
+            }}
+            onOpenAlertsSettings={() => {
+              setIsCalendarOpen(false);
+              verifyPinAndAction(() => {
+                setSettingsInitialTab("alerts");
                 setIsSettingsOpen(true);
-              }}
-              onOpenPermissions={() => {
-                setIsCloudHubOpen(false);
-                setIsPermissionsOpen(true);
-              }}
-              cloudFilesCount={cloudFiles.length}
-              lastSyncTime={lastCloudSyncAt || appSettings.googleDriveConnectedUser?.connectedAt}
-            />
-          )}
+              });
+            }}
+          />
+          <FabricCalculatorModal
+            isOpen={isCalculatorOpen}
+            onClose={() => setIsCalculatorOpen(false)}
+            onCreateOrderFromCalculator={(draft) => {
+              setIsCalculatorOpen(false);
+              setEditingOrder(null);
+              setOrderPrefillDraft({
+                orderType: draft.orderType,
+                piecesCount: draft.piecesCount,
+                measurements: draft.measurements,
+                notes: draft.measurementsNotes,
+                attachedItems: draft.attachedItems,
+              });
+              setIsFormOpen(true);
+            }}
+          />
+          <CustomersModal
+            isOpen={isCustomersOpen}
+            onClose={() => {
+              setIsCustomersOpen(false);
+              setCustomerToView("");
+            }}
+            orders={orders}
+            sales={sales}
+            onUpdateCustomer={handleUpdateCustomer}
+            enableWhatsApp={appSettings.enableWhatsApp}
+            onAddCustomer={handleAddCustomer}
+            manualCustomers={customers}
+            initialSearchTerm={customerToView}
+            onDeleteCustomer={handleDeleteCustomer}
+            onUpdateOrder={handleUpdateOrderFromCustomers}
+            onOpenGalleryForCustomer={(cust) => {
+              setGalleryPreselectedCustomer(cust);
+              setIsCustomersOpen(false);
+              setIsGalleryOpen(true);
+            }}
+          />
+          <BulkMessageModal
+            isOpen={isBulkMsgOpen}
+            onClose={() => setIsBulkMsgOpen(false)}
+            orders={orders}
+            sales={sales}
+            employees={employees}
+            manualCustomers={customers}
+            appName={appSettings.appName}
+          />
+          <GalleryModal
+            isOpen={isGalleryOpen}
+            onClose={() => {
+              setIsGalleryOpen(false);
+              setGalleryPreselectedCustomer(null);
+            }}
+            items={galleryItems}
+            onSaveItems={handleSaveGalleryItems}
+            settings={appSettings}
+            orders={orders}
+            sales={sales}
+            manualCustomers={customers}
+            initialCustomer={galleryPreselectedCustomer}
+            onClearInitialCustomer={() => setGalleryPreselectedCustomer(null)}
+          />
+          <AndroidAuthModal
+            isOpen={isAndroidAuthOpen}
+            onClose={() => setIsAndroidAuthOpen(false)}
+            onSuccess={async (info) => {
+              setIsDriveConnected(true);
+              const activeSettings = useAppStore.getState().settings;
+              let updatedSettings = activeSettings;
+              if (info && info.email) {
+                updatedSettings = {
+                  ...activeSettings,
+                  googleDriveConnectedUser: {
+                    name: info.name,
+                    email: info.email,
+                    picture: info.picture,
+                    connectedAt: new Date().toISOString(),
+                  },
+                };
+                await updateSettings(updatedSettings, { preserveLastModified: true });
+                setAppSettings(useAppStore.getState().settings);
+              }
+              await backgroundSync.registerBackgroundSync(
+                updatedSettings.syncFrequency || "realtime",
+                Boolean(updatedSettings.wifiOnlySync),
+                updatedSettings.showSyncProgressNotification !== false
+              );
+              const freshAfterAuth = useAppStore.getState();
+              await performCloudSync(
+                freshAfterAuth.orders,
+                freshAfterAuth.notes,
+                freshAfterAuth.employees,
+                freshAfterAuth.inventory,
+                freshAfterAuth.expenses,
+                freshAfterAuth.sales,
+                freshAfterAuth.customers,
+                freshAfterAuth.notifications,
+                freshAfterAuth.heldOrders,
+                freshAfterAuth.settings,
+                "merge",
+                true,
+                false
+              );
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(new CustomEvent("google-auth-success"));
+              }
+              showDialog({
+                title: "تم الربط السحابي بنجاح",
+                message: "تم ربط حسابك السحابي بنجاح وتفعيل المزامنة التلقائية لبياناتك!",
+                variant: "success",
+              });
+              setTimeout(() => {
+                void runAutomaticDriveOtaCheckRef.current?.(true);
+              }, 1200);
+            }}
+            clientId={appSettings.googleDriveClientId?.trim() || googleDrive.getPlatformDefaultConfig().clientId}
+            clientSecret={appSettings.googleDriveClientSecret?.trim() || ""}
+            redirectUri={appSettings.googleDriveRedirectUri?.trim() || googleDrive.getPlatformDefaultConfig().redirectUri}
+          />
+          <PermissionsModal
+            isOpen={isPermissionsOpen}
+            onClose={() => setIsPermissionsOpen(false)}
+            onOpenSequential={() => {
+              sequentialPermsOpenRef.current = true;
+              setSequentialPermsState({ isOpen: true, autoStart: true });
+            }}
+          />
+          <SequentialPermissionsModal
+            isOpen={sequentialPermsState.isOpen}
+            autoStart={sequentialPermsState.autoStart}
+            onClose={() =>
+              setSequentialPermsState({ isOpen: false, autoStart: false })
+            }
+          />
+          <CloudSyncHubModal
+            isOpen={isCloudHubOpen}
+            onClose={() => setIsCloudHubOpen(false)}
+            isConnected={isDriveConnected}
+            userInfo={appSettings.googleDriveConnectedUser}
+            appName={appSettings.appName}
+            onConnect={handleConnectCloud}
+            onDisconnect={handleDisconnectCloud}
+            onSyncNow={async () => {
+              const fresh = useAppStore.getState();
+              const synced = await performCloudSync(
+                fresh.orders,
+                fresh.notes,
+                fresh.employees,
+                fresh.inventory,
+                fresh.expenses,
+                fresh.sales,
+                fresh.customers,
+                fresh.notifications,
+                fresh.heldOrders,
+                fresh.settings,
+                "merge",
+                true,
+                false
+              );
+              if (!synced) {
+                throw new Error("تعذر إتمام المزامنة السحابية حالياً. يرجى التأكد من الاتصال بالإنترنت وصلاحية الجلسة.");
+              }
+              showDialog({
+                title: "تمت المزامنة بنجاح",
+                message: "تم رفع وتحديث بياناتك بنجاح على Google Drive!",
+                variant: "success",
+              });
+            }}
+            onPullNow={handlePullFromCloud}
+            onOpenSettingsCloudTab={() => {
+              setSettingsInitialTab("cloud");
+              setIsSettingsOpen(true);
+            }}
+            onOpenPermissions={() => {
+              setIsCloudHubOpen(false);
+              setIsPermissionsOpen(true);
+            }}
+            cloudFilesCount={cloudFiles.length}
+            lastSyncTime={lastCloudSyncAt || appSettings.googleDriveConnectedUser?.connectedAt}
+          />
           <ExitAppToast />
           {isFormOpen && (
             <OrderForm
@@ -9056,7 +8913,6 @@ const App: React.FC = () => {
               }}
             />
           )}
-          </Suspense>
           <div className="sm:hidden force-mobile-bottom-nav fixed bottom-0 w-full z-40 h-[70px] min-h-[70px] bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.1)]">
             <div className="grid grid-cols-5 h-full items-stretch pb-[env(safe-area-inset-bottom)]">
               <button

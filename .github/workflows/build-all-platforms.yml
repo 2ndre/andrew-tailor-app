@@ -64,6 +64,23 @@ jobs:
               echo "::error::Android Keystore password or alias ($ANDROID_KEY_ALIAS) verification failed."
               exit 1
             fi
+            FINGERPRINTS=$(LC_ALL=C keytool -list -v -keystore /tmp/andrew-release.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" 2>/dev/null | grep -E "^[[:space:]]*(SHA1|SHA256):" | sed 's/^[[:space:]]*//' || true)
+            if [ -n "$FINGERPRINTS" ]; then
+              echo "=========================================="
+              echo "PUBLIC APK SIGNING FINGERPRINTS (Release - Permanent Keystore)"
+              echo "Package name: com.andrew.tailorapp"
+              echo "$FINGERPRINTS"
+              echo "=========================================="
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                {
+                  echo "### Android Signing Fingerprints (Release - Permanent Keystore)"
+                  echo "- **Package name:** \`com.andrew.tailorapp\`"
+                  echo '```text'
+                  echo "$FINGERPRINTS"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
             export ANDROID_KEYSTORE_PATH=/tmp/andrew-release.keystore
             cd android
             ./gradlew assembleRelease --no-daemon --stacktrace
@@ -73,6 +90,25 @@ jobs:
             echo "No Release Keystore secret configured; building Debug APK..."
             cd android
             ./gradlew assembleDebug --no-daemon --stacktrace
+            if [ -f "$HOME/.android/debug.keystore" ]; then
+              FINGERPRINTS=$(LC_ALL=C keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey 2>/dev/null | grep -E "^[[:space:]]*(SHA1|SHA256):" | sed 's/^[[:space:]]*//' || true)
+              if [ -n "$FINGERPRINTS" ]; then
+                echo "=========================================="
+                echo "PUBLIC APK SIGNING FINGERPRINTS (Debug Fallback)"
+                echo "Package name: com.andrew.tailorapp"
+                echo "$FINGERPRINTS"
+                echo "=========================================="
+                if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                  {
+                    echo "### Android Signing Fingerprints (Debug Fallback)"
+                    echo "- **Package name:** \`com.andrew.tailorapp\`"
+                    echo '```text'
+                    echo "$FINGERPRINTS"
+                    echo '```'
+                  } >> "$GITHUB_STEP_SUMMARY"
+                fi
+              fi
+            fi
             echo "APK_SRC=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "APK_SIGNED=false" >> "$GITHUB_ENV"
           fi

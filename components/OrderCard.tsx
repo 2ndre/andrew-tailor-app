@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, Suspense, lazy } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import {
   Order,
   OrderStatus,
@@ -38,7 +38,7 @@ import { exportOrder } from "../services/storageService";
 import { loadSettings } from "../services/settingsService";
 import { convertLogoToBlackDataUrl } from "../services/printService";
 import ConfirmModal from "./ConfirmModal";
-import type { PaperSize } from "./PrintPreviewModal";
+import PrintPreviewModal, { PaperSize } from "./PrintPreviewModal";
 import ImageViewerModal from "./ImageViewerModal";
 import * as QRCode from "qrcode";
 import { Capacitor } from "@capacitor/core";
@@ -59,8 +59,6 @@ import {
 import { playClick, playSuccess } from "../services/audioService";
 import { hapticImpact } from "../services/hapticsService";
 
-const PrintPreviewModal = lazy(() => import("./PrintPreviewModal"));
-
 interface OrderCardProps {
   order: Order;
   urgentThreshold: number;
@@ -68,7 +66,6 @@ interface OrderCardProps {
   appName?: string;
   appDescription?: string;
   allOrders?: Order[];
-  loyaltyPoints?: number;
   onEdit: (order: Order) => void;
   onDelete: (id: string) => void;
   onStatusChange: (id: string, newStatus: OrderStatus) => void;
@@ -102,7 +99,6 @@ const OrderCard: React.FC<OrderCardProps> = ({
   appName,
   appDescription,
   allOrders,
-  loyaltyPoints: loyaltyPointsProp,
   onEdit,
   onDelete,
   onStatusChange,
@@ -174,13 +170,12 @@ const OrderCard: React.FC<OrderCardProps> = ({
   const remaining = price - discount - deposit;
 
   const loyaltyPoints = useMemo(() => {
-    if (typeof loyaltyPointsProp === "number") return loyaltyPointsProp;
     if (!allOrders) return 0;
     const totalSpent = allOrders
       .filter((o) => o.customerName === order.customerName)
       .reduce((sum, o) => sum + (parseFloat(o.deposit) || 0), 0);
     return Math.floor(totalSpent / 100);
-  }, [loyaltyPointsProp, allOrders, order.customerName]);
+  }, [allOrders, order.customerName]);
 
   const getStatusColor = (status: OrderStatus) => {
     switch (status) {
@@ -1273,67 +1268,61 @@ const OrderCard: React.FC<OrderCardProps> = ({
           />
         )}
 
-      {isPreviewOpen && (
-        <Suspense fallback={null}>
-        <PrintPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          htmlContent={previewContent}
-          title={previewTitle}
-          category={
-            previewTitle.includes("ملصق") || previewTitle.includes("باركود")
-              ? "barcode"
-              : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
-              ? "thermal"
-              : "document"
-          }
-          windowContext={
-            previewTitle.includes("ملصق") || previewTitle.includes("باركود")
-              ? "order_barcode"
-              : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
-              ? "order_thermal"
-              : "order_invoice"
-          }
-          defaultFormat={previewFormat}
-          onConfirmPrint={() => {
-            setIsPreviewOpen(false);
-          }}
-          customActions={
-            previewTitle.includes("ملصق") ? (
-              <button
-                onClick={() => {
-                  // Toggle barcode type
-                  setBarcodeType((prev) => (prev === "qr" ? "linear" : "qr"));
-                  // Note: The useEffect will catch this change and regenerate content
-                }}
-                className="p-2 text-indigo-400 hover:bg-slate-700 hover:text-white rounded-lg transition border border-transparent hover:border-slate-600"
-                title={
-                  barcodeType === "qr" ? "تحويل لباركود خطي" : "تحويل لباركود QR"
-                }
-              >
-                {barcodeType === "linear" ? (
-                  <QrCode size={18} />
-                ) : (
-                  <Barcode size={18} />
-                )}
-              </button>
-            ) : null
-          }
-        />
-        </Suspense>
-      )}
+      <PrintPreviewModal
+        isOpen={isPreviewOpen}
+        onClose={() => setIsPreviewOpen(false)}
+        htmlContent={previewContent}
+        title={previewTitle}
+        category={
+          previewTitle.includes("ملصق") || previewTitle.includes("باركود")
+            ? "barcode"
+            : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
+            ? "thermal"
+            : "document"
+        }
+        windowContext={
+          previewTitle.includes("ملصق") || previewTitle.includes("باركود")
+            ? "order_barcode"
+            : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
+            ? "order_thermal"
+            : "order_invoice"
+        }
+        defaultFormat={previewFormat}
+        onConfirmPrint={() => {
+          setIsPreviewOpen(false);
+        }}
+        customActions={
+          previewTitle.includes("ملصق") ? (
+            <button
+              onClick={() => {
+                // Toggle barcode type
+                setBarcodeType((prev) => (prev === "qr" ? "linear" : "qr"));
+                // Note: The useEffect will catch this change and regenerate content
+              }}
+              className="p-2 text-indigo-400 hover:bg-slate-700 hover:text-white rounded-lg transition border border-transparent hover:border-slate-600"
+              title={
+                barcodeType === "qr" ? "تحويل لباركود خطي" : "تحويل لباركود QR"
+              }
+            >
+              {barcodeType === "linear" ? (
+                <QrCode size={18} />
+              ) : (
+                <Barcode size={18} />
+              )}
+            </button>
+          ) : null
+        }
+      />
 
-      {showRevertModal && (
-        <ConfirmModal
-          isOpen={showRevertModal}
-          title="إعادة الطلب للعمل"
-          message="هل أنت متأكد من إعادة هذا الطلب إلى حالة 'جاري العمل'؟"
-          confirmText="نعم، إعادة"
-          variant="danger"
-          onConfirm={handleRevert}
-          onCancel={() => setShowRevertModal(false)}
-        />
-      )}
+      <ConfirmModal
+        isOpen={showRevertModal}
+        title="إعادة الطلب للعمل"
+        message="هل أنت متأكد من إعادة هذا الطلب إلى حالة 'جاري العمل'؟"
+        confirmText="نعم، إعادة"
+        variant="danger"
+        onConfirm={handleRevert}
+        onCancel={() => setShowRevertModal(false)}
+      />
     </>
   );
 };

@@ -1975,7 +1975,6 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                           src={displaySrc}
                           alt={item.title}
                           loading="lazy"
-                          decoding="async"
                           referrerPolicy="no-referrer"
                           onError={() =>
                             setFailedCardIds((prev) => ({
@@ -1995,7 +1994,7 @@ const GalleryModal: React.FC<GalleryModalProps> = ({
                       )}
 
                       {photoCount > 1 && (
-                        <span className="absolute top-2.5 left-2.5 px-2 py-1 rounded-lg bg-slate-950/85 border border-white/15 text-white text-[10px] font-black flex items-center gap-1 shadow-md tabular-nums">
+                        <span className="absolute top-2.5 left-2.5 px-2 py-1 rounded-lg bg-slate-950/75 backdrop-blur-sm border border-white/15 text-white text-[10px] font-black flex items-center gap-1 shadow-md tabular-nums">
                           <Layers className="w-3 h-3 text-amber-400" />
                           <span>{photoCount} صور</span>
                         </span>

@@ -263,10 +263,12 @@ const CalendarModal: React.FC<CalendarModalProps> = ({
   onOpenEmployees,
   onOpenAlertsSettings,
 }) => {
-  const settings = useAppStore((s) => s.settings);
-  const storeNotes = useAppStore((s) => s.notes);
-  const storeEmployees = useAppStore((s) => s.employees);
-  const showDialog = useAppStore((s) => s.showDialog);
+  const {
+    settings,
+    notes: storeNotes,
+    employees: storeEmployees,
+    showDialog,
+  } = useAppStore();
 
   const notes = notesProp ?? storeNotes;
   const employees = employeesProp ?? storeEmployees;

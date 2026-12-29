@@ -276,13 +276,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         console.warn("Failed to persist settings in IndexedDB:", err);
       });
 
-      const prevTyped = current as AppSettings & { shopLogo?: string };
       const typedSettings = settingsWithTime as AppSettings & { shopLogo?: string };
-      const prevIconUrl = prevTyped.shopLogo || current.logo;
       const iconUrl = typedSettings.shopLogo || settingsWithTime.logo;
-      const brandingChanged =
-        prevIconUrl !== iconUrl || prevTyped.appName !== settingsWithTime.appName;
-      if (iconUrl && brandingChanged) {
+      if (iconUrl) {
         updateDynamicAppIcon(iconUrl, settingsWithTime.appName || 'أندرو');
       }
   },

@@ -645,8 +645,14 @@ export async function ensureAndSyncAndroidKeystoreToGithub(options: {
     };
   }
 
-  // If server explicitly provides env vars and GitHub already has them synced, still skip redundant uploads unless missing
   const localBefore = readStoredRecord();
+  if (!checkedRemoteSecrets && !hasEnvKeystore() && !localBefore) {
+    throw new Error(
+      `تعذر التحقق من أسرار التوقيع الحالية على (${cleanSlug}). تم تجاهل إنشاء مفتاح جديد مؤقتاً لحماية التطبيقات المثبتة من تعارض التوقيع.`
+    );
+  }
+
+  // If server explicitly provides env vars and GitHub already has them synced, still skip redundant uploads unless missing
   if (remoteHasAllFour && hasEnvKeystore() && localBefore?.syncedRepos?.[cleanSlug]) {
     return {
       ok: true,

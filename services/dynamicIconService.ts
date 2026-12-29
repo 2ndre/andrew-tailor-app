@@ -277,19 +277,6 @@ export async function syncBrandLogoAcrossPlatforms(options: {
   const maskColor = (options.logoMaskColor || "").trim() || "gold";
   const iconTileBg = logoBg !== "transparent" ? logoBg : (splashBg || "#0f172a");
 
-  const updatedAt = computeBrandVersionHash(
-    `${hasCustomLogo ? "custom" : "default"}|${effectiveSource}|${appName}|${shortName}|${description}|${splashBg}|${logoBg}|${maskColor}|v4`
-  );
-
-  // Fast-path: skip expensive 5x 512px canvas pixel processing if brand signature is unchanged
-  try {
-    const prevHash = localStorage.getItem(CUSTOM_BRAND_LOGO_TS_KEY);
-    const cachedIcon = localStorage.getItem(MASKED_EXTERNAL_ICON_KEY);
-    if (prevHash === String(updatedAt) && cachedIcon && cachedIcon.startsWith("data:image/")) {
-      return cachedIcon;
-    }
-  } catch {}
-
   try {
     // 1. Extract clean transparent-background alpha mask for UI / Splash / SW /logo.png
     const cleanMaskUrl = await extractCleanLogoMaskDataUrl(effectiveSource, 512);
@@ -316,6 +303,9 @@ export async function syncBrandLogoAcrossPlatforms(options: {
       paddingRatio: 0.14,
       maskColor,
     });
+    const updatedAt = computeBrandVersionHash(
+      `${hasCustomLogo ? "custom" : "default"}|${effectiveSource}|${appName}|${shortName}|${description}|${splashBg}|${logoBg}|${maskColor}|v4`
+    );
 
     try {
       localStorage.setItem(MASKED_EXTERNAL_ICON_KEY, pngIconUrl);

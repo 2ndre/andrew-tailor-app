@@ -176,29 +176,29 @@ if (shouldRegisterWebServiceWorker) {
           } catch {}
         };
 
-        let precacheScheduled = false;
-        const scheduleSinglePrecache = () => {
-          if (precacheScheduled) return;
-          precacheScheduled = true;
-          const run = () => {
-            void pushAssets();
-          };
-          if (typeof (window as any).requestIdleCallback === "function") {
-            (window as any).requestIdleCallback(run, { timeout: 4000 });
-          } else {
-            setTimeout(run, 2500);
-          }
-        };
-
         if (registration.active) {
-          scheduleSinglePrecache();
-        } else {
-          navigator.serviceWorker.ready
-            .then((reg) => {
-              if (reg.active) scheduleSinglePrecache();
-            })
-            .catch(() => {});
+          setTimeout(() => {
+            void pushAssets();
+          }, 600);
+          setTimeout(() => {
+            void pushAssets();
+          }, 2600);
+          setTimeout(() => {
+            void pushAssets();
+          }, 6000);
         }
+
+        navigator.serviceWorker.ready
+          .then(async (reg) => {
+            if (reg.active) {
+              const urls = await collectOfflineAssetsToCache();
+              reg.active.postMessage({
+                type: "PRECACHE_ASSETS",
+                urls,
+              });
+            }
+          })
+          .catch(() => {});
 
         registration.addEventListener("updatefound", () => {
           const newWorker = registration.installing;
