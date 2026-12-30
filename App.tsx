@@ -4422,6 +4422,37 @@ const App: React.FC = () => {
         const health = await googleDrive.getSessionHealth().catch(() => null);
         if (health?.connected || health?.hasRefreshToken) {
           setIsDriveConnected(true);
+          if (Capacitor.isNativePlatform() && !health?.needsReconnect) {
+            setTimeout(() => {
+              void googleDrive.restoreSession(true).then((ok) => {
+                if (ok) {
+                  setIsDriveConnected(true);
+                  const latest = useAppStore.getState();
+                  if (
+                    latest.settings.syncFrequency !== "manual" &&
+                    backgroundSync.isWifiConnectionSatisfied(latest.settings.wifiOnlySync) &&
+                    (typeof navigator === "undefined" || navigator.onLine !== false)
+                  ) {
+                    void performCloudSync(
+                      latest.orders,
+                      latest.notes,
+                      latest.employees,
+                      latest.inventory,
+                      latest.expenses,
+                      latest.sales,
+                      latest.customers,
+                      latest.notifications,
+                      latest.heldOrders,
+                      latest.settings,
+                      "merge",
+                      false,
+                      true
+                    );
+                  }
+                }
+              }).catch(() => {});
+            }, 3500);
+          }
         } else if (health?.needsReconnect || health?.sessionState === "disconnected") {
           setIsDriveConnected(false);
         }

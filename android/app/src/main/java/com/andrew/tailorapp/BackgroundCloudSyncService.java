@@ -844,7 +844,7 @@ public class BackgroundCloudSyncService extends JobService {
                 || body.contains("token has been revoked");
     }
 
-    private TokenRefreshResult tryNativeGooglePlayToken(Context context, String oldToken, boolean forceRefresh) {
+    private TokenRefreshResult tryNativeGooglePlayToken(Context context, String oldToken, boolean forceRefresh, String savedEmail) {
         if (context == null) return new TokenRefreshResult(null, false);
         try {
             Class<?> signInClass = Class.forName("com.google.android.gms.auth.api.signin.GoogleSignIn");
@@ -910,15 +910,20 @@ public class BackgroundCloudSyncService extends JobService {
                     }
                 }
             }
-            if (accountObj == null) {
+            Account account = null;
+            if (accountObj != null) {
+                Method getAccount = accountObj.getClass().getMethod("getAccount");
+                Object androidAccountObj = getAccount.invoke(accountObj);
+                if (androidAccountObj instanceof Account) {
+                    account = (Account) androidAccountObj;
+                }
+            }
+            if (account == null && savedEmail != null && !savedEmail.trim().isEmpty() && savedEmail.contains("@")) {
+                account = new Account(savedEmail.trim(), "com.google");
+            }
+            if (account == null) {
                 return new TokenRefreshResult(null, false);
             }
-            Method getAccount = accountObj.getClass().getMethod("getAccount");
-            Object androidAccountObj = getAccount.invoke(accountObj);
-            if (!(androidAccountObj instanceof Account)) {
-                return new TokenRefreshResult(null, false);
-            }
-            Account account = (Account) androidAccountObj;
 
             Class<?> authUtilClass = Class.forName("com.google.android.gms.auth.GoogleAuthUtil");
             if (forceRefresh && oldToken != null && !oldToken.isEmpty()) {
@@ -1063,8 +1068,9 @@ public class BackgroundCloudSyncService extends JobService {
         }
 
         // Try Android Google Play Services silently (with one brief settle retry if network just reconnected)
+        String savedEmail = creds.optString("email", "").trim();
         for (int playAttempt = 0; playAttempt < 2; playAttempt++) {
-            TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh || playAttempt > 0);
+            TokenRefreshResult playRes = tryNativeGooglePlayToken(context, accessToken, forceRefresh || playAttempt > 0, savedEmail);
             if (playRes.token != null && !playRes.token.isEmpty()) {
                 try {
                     String latestRaw = prefs.getString("credentials_json", null);

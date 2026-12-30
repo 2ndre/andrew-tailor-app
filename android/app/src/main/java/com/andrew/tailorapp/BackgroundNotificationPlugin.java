@@ -2126,7 +2126,11 @@ public class BackgroundNotificationPlugin extends Plugin {
 
             boolean effectiveConnected = isConnected
                 || !mergedCreds.optString("refreshToken", "").isEmpty()
-                || !mergedCreds.optString("accessToken", "").isEmpty();
+                || !mergedCreds.optString("accessToken", "").isEmpty()
+                || mergedCreds.optBoolean("permanentlyConnected", false);
+            if (effectiveConnected) {
+                mergedCreds.put("permanentlyConnected", true);
+            }
 
             JSONObject configJson = new JSONObject();
             configJson.put("syncFrequency", syncFrequency);
@@ -4438,9 +4442,11 @@ public class BackgroundNotificationPlugin extends Plugin {
             String savedEmail = creds.optString("email", "").trim();
             String effectiveEmail = !savedEmail.isEmpty() ? savedEmail : nativeEmail;
             boolean hasAny = !accessToken.isEmpty() || !refreshToken.isEmpty();
+            boolean permFlag = creds.optBoolean("permanentlyConnected", false) || configConnected;
             ret.put("hasCredentials", hasAny);
             ret.put("hasNativeAccount", hasNativeAccount);
-            ret.put("isConnected", configConnected || hasAny || hasNativeAccount);
+            ret.put("permanentlyConnected", permFlag || hasAny || hasNativeAccount);
+            ret.put("isConnected", configConnected || hasAny || hasNativeAccount || permFlag);
             ret.put("accessToken", accessToken);
             ret.put("refreshToken", refreshToken);
             ret.put("expiresAt", expiresAt);
@@ -4462,6 +4468,7 @@ public class BackgroundNotificationPlugin extends Plugin {
         final Context context = getContext();
         final boolean forceRefresh = call.getBoolean("forceRefresh", false);
         final String requestedOldToken = call.getString("oldToken", "");
+        final String requestedEmail = call.getString("email", "");
         ioExecutor.execute(() -> {
             SharedPreferences prefs = context.getSharedPreferences(
                 BackgroundCloudSyncService.PREFS_NAME,
@@ -4547,23 +4554,33 @@ public class BackgroundNotificationPlugin extends Plugin {
                     }
                 }
 
-                if (accountObj == null) {
+                Account account = null;
+                if (accountObj != null) {
+                    Method getAccount = accountObj.getClass().getMethod("getAccount");
+                    Object androidAccountObj = getAccount.invoke(accountObj);
+                    if (androidAccountObj instanceof Account) {
+                        account = (Account) androidAccountObj;
+                    }
+                }
+
+                // Cold-start fallback: reconstruct Account directly from saved Google email
+                // so GoogleAuthUtil silently mints fresh tokens even when GoogleSignIn cache is empty.
+                if (account == null) {
+                    String fallbackEmail = (requestedEmail != null && !requestedEmail.trim().isEmpty())
+                        ? requestedEmail.trim()
+                        : savedCreds.optString("email", "").trim();
+                    if (!fallbackEmail.isEmpty() && fallbackEmail.contains("@")) {
+                        account = new Account(fallbackEmail, "com.google");
+                    }
+                }
+
+                if (account == null) {
                     call.resolve(new JSObject()
                         .put("token", "")
                         .put("needsRecovery", false)
                         .put("error", "no_signed_in_account"));
                     return;
                 }
-                Method getAccount = accountObj.getClass().getMethod("getAccount");
-                Object androidAccountObj = getAccount.invoke(accountObj);
-                if (!(androidAccountObj instanceof Account)) {
-                    call.resolve(new JSObject()
-                        .put("token", "")
-                        .put("needsRecovery", false)
-                        .put("error", "no_android_account"));
-                    return;
-                }
-                Account account = (Account) androidAccountObj;
 
                 Class<?> authUtilClass = Class.forName("com.google.android.gms.auth.GoogleAuthUtil");
                 Method clearToken = authUtilClass.getMethod("clearToken", Context.class, String.class);
@@ -4603,6 +4620,7 @@ public class BackgroundNotificationPlugin extends Plugin {
                             try {
                                 savedCreds.put("accessToken", tok);
                                 savedCreds.put("expiresAt", newExpiresAt);
+                                savedCreds.put("permanentlyConnected", true);
                                 if (!accountEmail.isEmpty()) {
                                     savedCreds.put("email", accountEmail);
                                 }

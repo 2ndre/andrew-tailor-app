@@ -218,6 +218,7 @@ let lastPkceVerifier = '';
 let settingsConfigApplied = false;
 let nativeConfigHydrated = false;
 let nativeHasAccountCached = false;
+let lastNativeNeedsRecovery = false;
 let ongoingRestorePromise: Promise<boolean> | null = null;
 const connectionListeners = new Set<(connected: boolean) => void>();
 
@@ -437,6 +438,7 @@ export const persistCloudAuthSnapshot = async (): Promise<void> => {
 const saveTokens = async (tokenData: { access_token?: string; refresh_token?: string; expires_in?: number }) => {
     if (tokenData.access_token) {
         accessToken = tokenData.access_token;
+        lastNativeNeedsRecovery = false;
         await setStoredValue(TOKEN_STORAGE_KEY, tokenData.access_token);
         await setStoredValue(PERM_CONNECTED_KEY, 'true');
         emitConnectionState(true);
@@ -1026,26 +1028,41 @@ const refreshNativeToken = async (forceBypassCooldown = false): Promise<string |
         if (Capacitor.isNativePlatform()) {
             const nativeBg = getNativeBackgroundNotificationsPlugin();
             if (nativeBg?.getNativeGoogleDriveToken) {
-                try {
-                    const cachedOldToken = accessToken || (await getStoredValue(TOKEN_STORAGE_KEY)) || '';
-                    const nativeRes = await nativeBg.getNativeGoogleDriveToken({
-                        forceRefresh: forceBypassCooldown,
-                        oldToken: cachedOldToken,
-                    });
-                    if (nativeRes?.token) {
-                        if (nativeRes.email && nativeRes.email.trim()) {
-                            await setStoredValue(USER_EMAIL_KEY, nativeRes.email.trim());
+                const cachedOldToken = accessToken || (await getStoredValue(TOKEN_STORAGE_KEY)) || '';
+                const savedEmail = (await getStoredValue(USER_EMAIL_KEY)) || '';
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        const nativeRes = await nativeBg.getNativeGoogleDriveToken({
+                            forceRefresh: forceBypassCooldown || attempt > 0,
+                            oldToken: cachedOldToken,
+                            email: savedEmail,
+                        });
+                        if (nativeRes?.token) {
+                            lastNativeNeedsRecovery = false;
+                            if (nativeRes.email && nativeRes.email.trim()) {
+                                await setStoredValue(USER_EMAIL_KEY, nativeRes.email.trim());
+                            }
+                            nativeHasAccountCached = true;
+                            const expiresInSec =
+                                nativeRes.expiresAt && nativeRes.expiresAt > Date.now() + 60000
+                                    ? Math.max(120, Math.round((nativeRes.expiresAt - Date.now()) / 1000) + 480)
+                                    : 3600;
+                            await saveTokens({ access_token: nativeRes.token, expires_in: expiresInSec });
+                            return nativeRes.token;
                         }
-                        nativeHasAccountCached = true;
-                        const expiresInSec =
-                            nativeRes.expiresAt && nativeRes.expiresAt > Date.now() + 60000
-                                ? Math.max(120, Math.round((nativeRes.expiresAt - Date.now()) / 1000) + 480)
-                                : 3600;
-                        await saveTokens({ access_token: nativeRes.token, expires_in: expiresInSec });
-                        return nativeRes.token;
+                        if (nativeRes?.needsRecovery) {
+                            lastNativeNeedsRecovery = true;
+                            break;
+                        }
+                        if (attempt === 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                            await new Promise((r) => setTimeout(r, 900));
+                        }
+                    } catch (e) {
+                        console.warn("Native Google Drive token refresh failed:", e);
+                        if (attempt === 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                            await new Promise((r) => setTimeout(r, 900));
+                        }
                     }
-                } catch (e) {
-                    console.warn("Native Google Drive token refresh failed:", e);
                 }
             }
         } else {
@@ -1153,11 +1170,14 @@ export const getSessionHealth = async (): Promise<CloudSessionHealth> => {
     const isTokenUnexpired = Boolean(storedTok && expiresAt > Date.now() + 30000);
     const hasLiveToken = Boolean(accessToken || isTokenUnexpired);
     const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-    const hasDurableAuth = Boolean(rf || nativeHasAccountCached);
+    const hasDurableNativeIdentity = Boolean(
+        Capacitor.isNativePlatform() && perm === 'true' && email && !lastNativeNeedsRecovery
+    );
+    const hasDurableAuth = Boolean(rf || nativeHasAccountCached || hasDurableNativeIdentity);
     const hasSavedIdentity = Boolean(hasDurableAuth || perm === 'true' || email || storedTok);
 
     let sessionState: 'active' | 'offline' | 'needs_reconnect' | 'disconnected' = 'disconnected';
-    if (hasLiveToken || hasDurableAuth) {
+    if (hasLiveToken || (hasDurableAuth && !lastNativeNeedsRecovery)) {
         sessionState = isOnlineNow ? 'active' : 'offline';
     } else if (!isOnlineNow && hasSavedIdentity) {
         sessionState = 'offline';
@@ -1627,8 +1647,17 @@ export const restoreSession = async (forceRefresh = false): Promise<boolean> => 
           }
 
           // Preserve connected status if durable credentials still exist (transient refresh failure)
-          const stillHasRefresh = await hasRefreshToken();
-          if (stillHasRefresh || nativeHasAccountCached) {
+          const [stillHasRefresh, savedEmail] = await Promise.all([
+              hasRefreshToken(),
+              getStoredValue(USER_EMAIL_KEY),
+          ]);
+          const hasDurableNativeAccount = Boolean(
+              Capacitor.isNativePlatform() &&
+              !lastNativeNeedsRecovery &&
+              permConnected === 'true' &&
+              (nativeHasAccountCached || Boolean(savedEmail))
+          );
+          if ((stillHasRefresh || nativeHasAccountCached || hasDurableNativeAccount) && !lastNativeNeedsRecovery) {
               void ensurePersistentStorage();
               startConnectionKeepAlive();
               emitConnectionState(true);
@@ -1660,6 +1689,7 @@ export const signOut = async (): Promise<void> => {
     try {
         accessToken = null;
         nativeHasAccountCached = false;
+        lastNativeNeedsRecovery = false;
         if (keepAliveIntervalId) {
             clearInterval(keepAliveIntervalId);
             keepAliveIntervalId = null;
@@ -1924,6 +1954,9 @@ export const handleAuthClick = async (
 
         if (googleUser?.email) {
             await setStoredValue(USER_EMAIL_KEY, googleUser.email).catch(() => {});
+            await setStoredValue(PERM_CONNECTED_KEY, 'true').catch(() => {});
+            nativeHasAccountCached = true;
+            lastNativeNeedsRecovery = false;
         }
 
         const authCode =
@@ -1941,12 +1974,17 @@ export const handleAuthClick = async (
         const nativeBg = getNativeBackgroundNotificationsPlugin();
         if (nativeBg?.getNativeGoogleDriveToken) {
             try {
-                const nativeRes = await nativeBg.getNativeGoogleDriveToken({ forceRefresh: false });
+                const nativeRes = await nativeBg.getNativeGoogleDriveToken({
+                    forceRefresh: false,
+                    email: googleUser?.email || effectiveEmail || '',
+                });
                 if (nativeRes?.token) {
+                    lastNativeNeedsRecovery = false;
                     await saveTokens({ access_token: nativeRes.token, expires_in: 3600 });
                     return;
                 }
                 if (nativeRes?.needsRecovery) {
+                    lastNativeNeedsRecovery = true;
                     lastAuthError = "يرجى منح صلاحية Google Drive من المتصفح لإكمال الربط.";
                 }
             } catch (nativeTokenErr) {
