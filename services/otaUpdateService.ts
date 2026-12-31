@@ -8,6 +8,7 @@ import * as googleDrive from "./googleDriveService";
 import {
   getIpcRenderer,
   getNativeBackgroundNotificationsPlugin,
+  isAiStudioBuildEnvironment,
   isElectron,
   uint8ArrayToBase64,
   base64ToUint8Array,
@@ -16,11 +17,13 @@ import {
 declare const __APP_BUNDLE_VERSION__: string | undefined;
 declare const __APP_BUILD_TIMESTAMP__: string | undefined;
 
-export const APP_BUNDLE_VERSION_FALLBACK = "4.0.10";
+export const APP_BUNDLE_VERSION_FALLBACK = "3.2.8";
 export const APP_BUNDLE_VERSION: string =
   typeof __APP_BUNDLE_VERSION__ === "string" && __APP_BUNDLE_VERSION__.trim()
     ? __APP_BUNDLE_VERSION__.trim()
     : APP_BUNDLE_VERSION_FALLBACK;
+
+export const DEFAULT_PUBLIC_GITHUB_REPO_SLUG = "2ndre/andrew-tailor-app";
 
 export const DRIVE_OTA_META_FILENAME = "Andrew_App_Update_Meta.json";
 export const DRIVE_OTA_PACKAGE_FILENAME = "Andrew_App_Update_Package.zip";
@@ -3720,26 +3723,29 @@ export async function downloadCloudReleaseAsset(options: {
     }
   }
 
-  try {
-    const res = await fetchApiWithFallback("/api/cloud-build/download-release-asset", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: cleanToken,
-        repoSlug: cleanRepo,
-        assetId: options.assetId,
-        fallbackFilename: options.fallbackFilename,
-      }),
-    });
-    if (res.ok) {
-      return await saveOrDownloadResponseBlob(
-        res,
-        options.fallbackFilename,
-        "تعذر تنزيل ملف التثبيت من صفحة الإصدارات."
-      );
+  const inAiStudio = isAiStudioBuildEnvironment();
+  if (inAiStudio) {
+    try {
+      const res = await fetchApiWithFallback("/api/cloud-build/download-release-asset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: cleanToken,
+          repoSlug: cleanRepo,
+          assetId: options.assetId,
+          fallbackFilename: options.fallbackFilename,
+        }),
+      });
+      if (res.ok) {
+        return await saveOrDownloadResponseBlob(
+          res,
+          options.fallbackFilename,
+          "تعذر تنزيل ملف التثبيت من صفحة الإصدارات."
+        );
+      }
+    } catch {
+      // Fallback below for standalone apps when preview server is offline
     }
-  } catch {
-    // Fallback below for standalone apps when preview server is offline
   }
 
   if (directApiUrl && cleanToken) {
@@ -4667,36 +4673,40 @@ export async function checkGithubForAppUpdate(options?: {
     installedOta?.appVersion && compareSemver(installedOta.appVersion, factoryVer) > 0
       ? installedOta.appVersion
       : factoryVer;
-  const cleanToken = (options?.token || "").trim();
-  const cleanSlug = (options?.repoSlug || "").trim();
+  const inAiStudio = isAiStudioBuildEnvironment();
+  const cleanToken = inAiStudio ? (options?.token || "").trim() : "";
+  const rawSlug = (options?.repoSlug || "").trim();
+  const cleanSlug = rawSlug || (!inAiStudio ? DEFAULT_PUBLIC_GITHUB_REPO_SLUG : "");
 
   let payload: any = null;
-  try {
-    const res = await fetchApiWithFallback(
-      "/api/cloud-build/github-ota-check",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token: cleanToken,
-          repoSlug: cleanSlug,
-        }),
-      },
-      12000
-    );
-    const data = await res.json().catch(() => null);
-    if (res.ok && data?.ok) {
-      payload = data;
-    } else if (data?.message && !cleanSlug.includes("/")) {
-      throw new Error(data.message);
-    }
-  } catch (err: any) {
-    if (!cleanSlug.includes("/") && !cleanToken) {
-      throw err instanceof Error ? err : new Error("تعذر فحص التحديثات من GitHub.");
+  if (inAiStudio) {
+    try {
+      const res = await fetchApiWithFallback(
+        "/api/cloud-build/github-ota-check",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            token: cleanToken,
+            repoSlug: cleanSlug,
+          }),
+        },
+        12000
+      );
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        payload = data;
+      } else if (data?.message && !cleanSlug.includes("/")) {
+        throw new Error(data.message);
+      }
+    } catch (err: any) {
+      if (!cleanSlug.includes("/") && !cleanToken) {
+        throw err instanceof Error ? err : new Error("تعذر فحص التحديثات من GitHub.");
+      }
     }
   }
 
-  // Fallback for standalone APK / EXE when backend server is unreachable
+  // Direct public GitHub Releases check (used directly outside AI Studio, or as fallback inside AI Studio)
   if (!payload && (cleanSlug.includes("/") || cleanToken)) {
     let normSlug = cleanSlug
       .replace(/^https?:\/\/github\.com\//i, "")
@@ -5022,8 +5032,9 @@ export async function downloadAndInstallGithubUpdate(options: {
   record: InstalledOtaRecord;
 }> {
   const targetVer = options.remoteMeta?.appVersion || APP_BUNDLE_VERSION;
-  const cleanToken = (options.token || "").trim();
-  const cleanRepo = (options.repoSlug || "").trim();
+  const inAiStudio = isAiStudioBuildEnvironment();
+  const cleanToken = inAiStudio ? (options.token || "").trim() : "";
+  const cleanRepo = (options.repoSlug || "").trim() || (!inAiStudio ? DEFAULT_PUBLIC_GITHUB_REPO_SLUG : "");
   const isNative = Capacitor.isNativePlatform();
   const failureReasons: string[] = [];
 
@@ -5177,15 +5188,17 @@ export async function downloadAndInstallGithubUpdate(options: {
       }
     };
 
-    if (isNative) {
-      // On standalone Android/iOS APKs, download directly via native HTTP first (faster, bypasses sleeping dev proxy)
+    if (isNative || !inAiStudio) {
+      // Outside AI Studio (Android/iOS/Electron/Firebase Hosting), download directly from GitHub Releases without touching /api/cloud-build/*
       await tryDirectReleaseApi(14);
       await tryDirectReleaseBrowserUrl(20);
       await tryDirectArtifactApi(24);
-      await tryBackendReleaseProxy(28);
-      await tryBackendArtifactProxy(34);
+      if (inAiStudio) {
+        await tryBackendReleaseProxy(28);
+        await tryBackendArtifactProxy(34);
+      }
     } else {
-      // On web/Electron, use backend proxy first to avoid CORS/private-repo restrictions
+      // Inside AI Studio, use backend proxy first to avoid CORS/private-repo restrictions
       await tryBackendReleaseProxy(14);
       await tryBackendArtifactProxy(22);
       await tryDirectReleaseApi(28);
