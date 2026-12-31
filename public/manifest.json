@@ -12,7 +12,7 @@
   "lang": "ar",
   "dir": "rtl",
   "categories": ["productivity", "business", "utilities"],
-  "description": "لا ندعي التميز بل نصنعه",
+  "description": "أندرو (Andrew) — نظام شامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس، تسجيل مقاسات العملاء، متابعة الطلبات والمخزون والمبيعات، مع نسخ احتياطي سحابي اختياري عبر Google Drive.",
   "icons": [
     {
       "src": "/pwa-192x192.png",

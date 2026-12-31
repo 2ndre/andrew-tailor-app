@@ -1,8 +1,8 @@
 {
   "version": "4.0.9",
   "buildCode": 40009,
-  "swCacheVersion": 41,
-  "updatedAt": "2026-12-30T00:56:05.165Z",
+  "swCacheVersion": 40,
+  "updatedAt": "2026-12-31T01:10:53.870Z",
   "platforms": {
     "web": "4.0.9",
     "electron": "4.0.9",

@@ -1,6 +1,14 @@
 name: Deploy to Firebase Hosting
 
 on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "android/**"
+      - "ios/**"
+      - "electron/**"
+      - "**/*.md"
   workflow_dispatch:
 
 permissions:
