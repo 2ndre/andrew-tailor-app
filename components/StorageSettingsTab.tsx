@@ -432,8 +432,6 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
     totalMB: string;
     totalBytes: number;
     entriesCount: number;
-    aiModelMB: string;
-    aiModelBytes: number;
   } | null>(null);
   const [isRefreshingQuota, setIsRefreshingQuota] = useState(false);
   const [isRequestingPersist, setIsRequestingPersist] = useState(false);
@@ -467,19 +465,17 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
         });
       }
 
-      // Measure real CacheStorage sizes (offline assets + IS-Net AI background-removal model)
+      // Measure real CacheStorage sizes (offline assets)
       if (typeof caches !== "undefined" && typeof caches.keys === "function") {
         const keys = await caches.keys();
         let totalCacheBytes = 0;
         let totalEntries = 0;
-        let aiBytes = 0;
 
         for (const key of keys) {
           try {
             const cache = await caches.open(key);
             const reqs = await cache.keys();
             totalEntries += reqs.length;
-            const isAiCache = key.includes("ai-cutout");
             for (const req of reqs) {
               const res = await cache.match(req);
               if (!res) continue;
@@ -492,7 +488,6 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
                 } catch {}
               }
               totalCacheBytes += size;
-              if (isAiCache) aiBytes += size;
             }
           } catch {}
         }
@@ -501,8 +496,6 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
           totalBytes: totalCacheBytes,
           totalMB: (totalCacheBytes / (1024 * 1024)).toFixed(1),
           entriesCount: totalEntries,
-          aiModelBytes: aiBytes,
-          aiModelMB: (aiBytes / (1024 * 1024)).toFixed(1),
         });
       }
     } catch {
@@ -545,13 +538,11 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
     }
   };
 
-  const handleClearCaches = (scope: "all" | "ai_only") => {
-    const isAiOnly = scope === "ai_only";
+  const handleClearCaches = () => {
     showDialog({
-      title: isAiOnly ? "حذف كاش نموذج الذكاء الاصطناعي" : "تنظيف الذاكرة المؤقتة (Cache)",
-      message: isAiOnly
-        ? "سيتم مسح ملفات نموذج عزل الخلفيات بالذكاء الاصطناعي المحفوظة محلياً (سيُعاد تحميلها تلقائياً عند استخدام الاستوديو لاحقاً). لن تُحذف أي بيانات أو صور خاصة بك."
-        : "سيتم مسح الملفات المؤقتة للنظام وأدوات الذكاء الاصطناعي لتوفير مساحة على الجهاز. لن تتأثر الطلبات أو العملاء أو الصور المحفوظة.",
+      title: "تنظيف الذاكرة المؤقتة (Cache)",
+      message:
+        "سيتم مسح الملفات المؤقتة للنظام لتوفير مساحة على الجهاز. لن تتأثر الطلبات أو العملاء أو الصور المحفوظة.",
       variant: "info",
       confirmText: "تنظيف الآن",
       cancelText: "إلغاء",
@@ -561,16 +552,11 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
           if (typeof caches !== "undefined") {
             const keys = await caches.keys();
             for (const key of keys) {
-              if (!isAiOnly || key.includes("ai-cutout")) {
-                await caches.delete(key);
-              }
+              await caches.delete(key);
             }
           }
           await refreshDeviceQuota();
-          storage.logActivity(
-            "MAINTENANCE",
-            isAiOnly ? "تنظيف كاش نموذج الذكاء الاصطناعي" : "تنظيف الذاكرة المؤقتة للتطبيق"
-          );
+          storage.logActivity("MAINTENANCE", "تنظيف الذاكرة المؤقتة للتطبيق");
           playSuccess(formData);
           hapticNotificationSuccess();
           showDialog({
@@ -2139,14 +2125,14 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
               </div>
             </div>
 
-            {/* Browser / AI Cutout Cache & Trash Quick Actions */}
+            {/* Browser Cache & Trash Quick Actions */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {cacheStats && (
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800 text-xs">
                   <div className="min-w-0">
                     <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                       <Sparkles size={13} className="text-amber-500 shrink-0" />
-                      <span>الكاش ونموذج الذكاء</span>
+                      <span>الذاكرة المؤقتة (Cache)</span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
                       {cacheStats.totalMB} MB · {cacheStats.entriesCount} ملف
@@ -2154,7 +2140,7 @@ export const StorageSettingsTab: React.FC<StorageSettingsTabProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleClearCaches("all")}
+                    onClick={handleClearCaches}
                     disabled={cacheStats.entriesCount === 0 || !!cleaningState}
                     className="px-2.5 py-1.5 rounded-lg bg-slate-200/80 hover:bg-amber-500 hover:text-slate-950 dark:bg-slate-800 dark:hover:bg-amber-500 text-slate-700 dark:text-slate-200 font-bold text-[11px] transition shrink-0 disabled:opacity-40"
                   >

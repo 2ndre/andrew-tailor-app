@@ -168,6 +168,7 @@ import { useAppStore } from "../store/useAppStore";
 import { db } from "../db/db";
 import { formatArabicError } from "../services/errorHelper";
 import { useBackButton } from "../hooks/useBackButton";
+import { isAiStudioBuildEnvironment } from "../services/platformService";
 import { useHorizontalSwipe } from "../hooks/useHorizontalSwipe";
 import {
   enrollBiometric,
@@ -2374,7 +2375,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: "alerts", label: "التنبيهات", icon: Bell },
     { id: "security", label: "الأمان", icon: Shield },
     { id: "cloud", label: "السحاب", icon: Cloud },
-    { id: "updates", label: "التحديثات والبناء", icon: Rocket },
+    { id: "updates", label: isAiStudioBuildEnvironment() ? "التحديثات والبناء" : "التحديثات", icon: Rocket },
     { id: "pos", label: "المخزن والكاشير", icon: Store },
   ];
 

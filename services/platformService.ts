@@ -1000,3 +1000,22 @@ export const copyTextSafely = async (text: string): Promise<boolean> => {
     return false;
   }
 };
+
+/**
+ * Returns true ONLY when running inside Google AI Studio's dev/preview web host.
+ * Always false in Android (Capacitor), iOS (Capacitor), Windows (Electron),
+ * Firebase Hosting (*.web.app / *.firebaseapp.com), and custom production web domains.
+ */
+export function isAiStudioBuildEnvironment(): boolean {
+  if (typeof window === "undefined") return false;
+  if (isElectron()) return false;
+  if (Capacitor.isNativePlatform()) return false;
+  const host = (window.location.hostname || "").toLowerCase();
+  if (!host) return false;
+  if (host.endsWith(".web.app") || host.endsWith(".firebaseapp.com")) return false;
+  return (
+    /^(ais-dev|ais-pre|ais-shared|ais-mob)-/i.test(host) &&
+    host.endsWith(".run.app")
+  );
+}
+

@@ -281,6 +281,9 @@ export const loadSettings = (): AppSettings => {
 };
 
 export const saveSettings = (settings: AppSettings) => {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  const sanitized: AppSettings = settings.githubWorkflowToken
+    ? { ...settings, githubWorkflowToken: "" }
+    : settings;
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(sanitized));
   syncStoredDigitStyle(settings.numberFormatStyle);
 };

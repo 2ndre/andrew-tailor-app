@@ -32,16 +32,6 @@ export const BG_ENGINES: Array<{
   hint: string;
 }> = [
   {
-    id: "ai_ultra",
-    label: "فائق الدقة (AI HD)",
-    hint: "نموذج IS-Net FP16 لعزل الشعر والتفاصيل الدقيقة",
-  },
-  {
-    id: "ai_fast",
-    label: "ذكي سريع (AI)",
-    hint: "توازن ممتاز وسريع بين الدقة والحجم",
-  },
-  {
     id: "local_instant",
     label: "محلي فوري",
     hint: "يعمل بدون إنترنت وبسرعة فورية",

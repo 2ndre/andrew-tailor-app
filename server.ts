@@ -44,6 +44,12 @@ import {
   syncAndroidKeystoreToGithub,
 } from "./server/androidKeystore.ts";
 import {
+  clearEncryptedServerCloudToken,
+  getEncryptedServerCloudTokenStatus,
+  resolveEffectiveServerCloudToken,
+  saveEncryptedServerCloudToken,
+} from "./server/cloudTokenStore.ts";
+import {
   applyMultiPlatformVersion,
   bumpAllPlatformVersions,
   compareSemverNumbers,
@@ -481,6 +487,66 @@ async function startServer() {
     "sync_only",
   ]);
 
+  const isSameOriginTokenRequest = (req: express.Request): boolean => {
+    const customHeader = String(req.headers["x-requested-with"] || "").trim();
+    const origin = String(req.headers.origin || "").trim();
+    if (!origin) {
+      return customHeader === "andrew-app";
+    }
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim().toLowerCase();
+      const host = String(req.headers.host || "").trim().toLowerCase();
+      return (
+        (Boolean(forwardedHost) && originHost === forwardedHost) ||
+        (Boolean(host) && originHost === host)
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  app.get("/api/cloud-build/token/status", (_req, res) => {
+    return res.json({
+      ok: true,
+      status: getEncryptedServerCloudTokenStatus(),
+    });
+  });
+
+  app.post("/api/cloud-build/token", (req, res) => {
+    if (!isSameOriginTokenRequest(req)) {
+      return res.status(403).json({
+        ok: false,
+        message: "طلب غير مصرح به لحفظ رمز الدخول السحابي.",
+      });
+    }
+    try {
+      const token = String(req.body?.token || "");
+      const repoSlug = String(req.body?.repoSlug || "");
+      const status = saveEncryptedServerCloudToken({ token, repoSlug });
+      return res.json({ ok: true, status });
+    } catch (err: any) {
+      return res.status(400).json({
+        ok: false,
+        message: err?.message || "تعذر تشفير وحفظ رمز GitHub.",
+      });
+    }
+  });
+
+  app.delete("/api/cloud-build/token", (req, res) => {
+    if (!isSameOriginTokenRequest(req)) {
+      return res.status(403).json({
+        ok: false,
+        message: "طلب غير مصرح به لحذف رمز الدخول السحابي.",
+      });
+    }
+    clearEncryptedServerCloudToken();
+    return res.json({
+      ok: true,
+      status: getEncryptedServerCloudTokenStatus(),
+    });
+  });
+
   app.post("/api/cloud-build/verify", async (req, res) => {
     try {
       const token = String(req.body?.token || "");
@@ -756,9 +822,7 @@ async function startServer() {
 
       let syncedToGithub = false;
       let syncWarning: string | undefined;
-      const effectiveSyncToken =
-        token.trim() ||
-        (process.env.GITHUB_CLOUD_BUILD_TOKEN || process.env.CLOUD_BUILD_GITHUB_TOKEN || "").trim();
+      const effectiveSyncToken = resolveEffectiveServerCloudToken(token);
       if (effectiveSyncToken && repoSlug.includes("/")) {
         try {
           const syncRes = await syncAndroidKeystoreToGithub({ token: effectiveSyncToken, repoSlug });
@@ -804,9 +868,7 @@ async function startServer() {
 
       let syncedToGithub = false;
       let syncWarning: string | undefined;
-      const effectiveSyncToken =
-        token.trim() ||
-        (process.env.GITHUB_CLOUD_BUILD_TOKEN || process.env.CLOUD_BUILD_GITHUB_TOKEN || "").trim();
+      const effectiveSyncToken = resolveEffectiveServerCloudToken(token);
       if (effectiveSyncToken && repoSlug.includes("/")) {
         try {
           const syncRes = await syncAndroidKeystoreToGithub({ token: effectiveSyncToken, repoSlug });

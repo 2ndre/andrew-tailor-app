@@ -110,7 +110,7 @@ export type GalleryBackdropTheme =
   | 'warm_linen';
 
 export type GalleryBgRemovalMode = 'smart' | 'studio_cut' | 'soft_preserve';
-export type GalleryBgEngine = 'ai_ultra' | 'ai_fast' | 'local_instant';
+export type GalleryBgEngine = 'local_instant';
 export type GalleryAspectRatio = 'auto' | '4:5' | '1:1' | '9:16';
 
 export interface GalleryStudioOptions {

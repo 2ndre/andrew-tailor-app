@@ -28,11 +28,6 @@ import {
   openWhatsAppChat,
 } from "./whatsappService";
 export { normalizeWhatsAppPhone };
-import {
-  AiCutoutProgressInfo,
-  AiMaskResult,
-  getAiForegroundProbabilityMask,
-} from "./aiCutoutService";
 import { loadDefaultGalleryBackdropPref } from "./galleryBackdropService";
 
 export const DEFAULT_GALLERY_BACKDROP_PRIMARY = "./assets/aistudio/1024__55_cc0518bd.png";
@@ -45,7 +40,7 @@ export const DEFAULT_GALLERY_STUDIO_OPTIONS: GalleryStudioOptions = {
   removeBackground: true,
   bgSensitivity: 38,
   bgRemovalMode: "smart",
-  bgEngine: "ai_fast",
+  bgEngine: "local_instant",
   removeInteriorHoles: true,
   edgeTrim: 0,
   edgeFeather: 1,
@@ -145,8 +140,6 @@ export interface StudioPreparedSubject {
   cropNorm: { x: number; y: number; w: number; h: number };
   subjectLayout: StudioSubjectLayout;
   engineUsed?: GalleryBgEngine;
-  usedFallback?: boolean;
-  deviceUsed?: "gpu" | "cpu";
 }
 
 export const isValidGalleryImageSrc = (src?: string | null): src is string =>
@@ -422,8 +415,6 @@ interface SegmentationOutput {
   workH: number;
   workCanvas: HTMLCanvasElement;
   engineUsed: GalleryBgEngine;
-  usedFallback: boolean;
-  deviceUsed?: "gpu" | "cpu";
 }
 
 // Fast O(W*H) separable box mean filter used by Guided Alpha Matting
@@ -583,53 +574,12 @@ const applySoftAlphaTrim = (
   return cur;
 };
 
-const sampleAiMaskBilinear = (
-  aiRes: AiMaskResult,
-  dstW: number,
-  dstH: number
-): Float32Array => {
-  const { width: srcW, height: srcH, alpha } = aiRes;
-  const out = new Float32Array(dstW * dstH);
-  const scaleX = srcW / Math.max(1, dstW);
-  const scaleY = srcH / Math.max(1, dstH);
-
-  for (let y = 0; y < dstH; y++) {
-    const sy = Math.min(srcH - 1, Math.max(0, y * scaleY));
-    const y0 = Math.floor(sy);
-    const y1 = Math.min(srcH - 1, y0 + 1);
-    const dy = sy - y0;
-    const row0 = y0 * srcW;
-    const row1 = y1 * srcW;
-
-    for (let x = 0; x < dstW; x++) {
-      const sx = Math.min(srcW - 1, Math.max(0, x * scaleX));
-      const x0 = Math.floor(sx);
-      const x1 = Math.min(srcW - 1, x0 + 1);
-      const dx = sx - x0;
-
-      const v00 = alpha[row0 + x0];
-      const v10 = alpha[row0 + x1];
-      const v01 = alpha[row1 + x0];
-      const v11 = alpha[row1 + x1];
-
-      const top = v00 + (v10 - v00) * dx;
-      const bot = v01 + (v11 - v01) * dx;
-      out[y * dstW + x] = (top + (bot - top) * dy) / 255;
-    }
-  }
-  return out;
-};
-
 const computeAdvancedCutoutMaskAsync = async (
   sourceImg: HTMLImageElement,
-  imageCacheKey: string,
-  options: GalleryStudioOptions,
-  onAiProgress?: (info: AiCutoutProgressInfo) => void,
-  bypassAiCooldown = false
+  options: GalleryStudioOptions
 ): Promise<SegmentationOutput> => {
   const origW = Math.max(1, sourceImg.naturalWidth || sourceImg.width);
   const origH = Math.max(1, sourceImg.naturalHeight || sourceImg.height);
-  const requestedEngine: GalleryBgEngine = options.bgEngine || "ai_fast";
 
   // High-precision working grid (up to 1080px) for razor-sharp hair, collars, buttons, and hems
   const probeScale = Math.min(1, 1080 / Math.max(origW, origH));
@@ -663,444 +613,14 @@ const computeAdvancedCutoutMaskAsync = async (
   const alreadyTransparent = borderCount > 0 && borderTrans / borderCount > 0.35;
 
   const outAlpha = new Uint8ClampedArray(totalPx);
-  let engineUsed: GalleryBgEngine = "local_instant";
-  let usedFallback = false;
-  let deviceUsed: "gpu" | "cpu" | undefined;
+  const engineUsed: GalleryBgEngine = "local_instant";
 
   if (alreadyTransparent || !options.removeBackground) {
     for (let i = 0; i < totalPx; i++) {
       outAlpha[i] = options.removeBackground ? rawData[i * 4 + 3] : 255;
     }
   } else {
-    let aiMask: AiMaskResult | null = null;
-    if (requestedEngine !== "local_instant") {
-      try {
-        aiMask = await getAiForegroundProbabilityMask(sourceImg, imageCacheKey, {
-          engine: requestedEngine,
-          onProgress: onAiProgress,
-          bypassCooldown: bypassAiCooldown,
-        });
-      } catch (err) {
-        console.warn("[Gallery Studio] AI segmentation skipped, using local guided engine:", err);
-        aiMask = null;
-      }
-      if (!aiMask) {
-        usedFallback = true;
-      }
-    } else {
-      onAiProgress?.({
-        phase: "segmenting",
-        percent: 55,
-        engine: "local_instant",
-        labelAr: "جاري العزل الفوري بالمحرك المحلي...",
-      });
-    }
-
-    if (aiMask) {
-      // =========================================================================
-      // PRIMARY ENGINE: IS-Net Neural Segmentation + Fast Guided Alpha Matting
-      // =========================================================================
-      engineUsed = aiMask.engineUsed;
-      deviceUsed = aiMask.deviceUsed;
-      const aiProb = sampleAiMaskBilinear(aiMask, w, h);
-      const sensitivity = clamp(options.bgSensitivity ?? 38, 8, 92);
-      const mode = options.bgRemovalMode || "smart";
-
-      const sensOffset = (sensitivity - 38) * 0.0042;
-      const modeOffset =
-        mode === "studio_cut" ? 0.08 : mode === "soft_preserve" ? -0.1 : 0;
-      const cutoff = clamp(0.48 + sensOffset + modeOffset, 0.22, 0.78);
-
-      const fgMask = new Uint8Array(totalPx);
-      for (let p = 0; p < totalPx; p++) {
-        fgMask[p] = aiProb[p] >= cutoff ? 1 : 0;
-      }
-
-      // Manual Protect Points (restores local garment part + color-matched pocket)
-      const protectMask = new Uint8Array(totalPx);
-      if (options.protectPoints?.length) {
-        const pRad = Math.max(8, Math.round(Math.min(w, h) * 0.036));
-        const extRad = Math.round(pRad * 2.2);
-        for (const pt of options.protectPoints) {
-          const cx = clamp(Math.round(pt.x * w), 0, w - 1);
-          const cy = clamp(Math.round(pt.y * h), 0, h - 1);
-          const centerIdx = (cy * w + cx) * 4;
-          const [cl, ca, cb] = rgbToLab(
-            rawData[centerIdx],
-            rawData[centerIdx + 1],
-            rawData[centerIdx + 2]
-          );
-
-          for (let dy = -extRad; dy <= extRad; dy++) {
-            const ny = cy + dy;
-            if (ny < 0 || ny >= h) continue;
-            for (let dx = -extRad; dx <= extRad; dx++) {
-              const nx = cx + dx;
-              if (nx < 0 || nx >= w) continue;
-              const d2 = dx * dx + dy * dy;
-              const p = ny * w + nx;
-              if (d2 <= pRad * pRad) {
-                fgMask[p] = 1;
-                protectMask[p] = 1;
-                aiProb[p] = 1;
-              } else if (d2 <= extRad * extRad) {
-                const idx = p * 4;
-                const [pl, pa, pb] = rgbToLab(
-                  rawData[idx],
-                  rawData[idx + 1],
-                  rawData[idx + 2]
-                );
-                const dLab = Math.hypot((pl - cl) * 0.6, pa - ca, pb - cb);
-                if (dLab < 14) {
-                  fgMask[p] = 1;
-                  protectMask[p] = 1;
-                  aiProb[p] = Math.max(aiProb[p], 0.9);
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Manual Eyedropper Extra Background Colors (suppresses non-core clicked colors)
-      if (options.extraBgColors?.length) {
-        const extraClusters = options.extraBgColors.map((rgb) => {
-          const [ll, aa, bb] = rgbToLab(rgb[0], rgb[1], rgb[2]);
-          return { l: ll, a: aa, b: bb, weight: 100 };
-        });
-        const extraTol = clamp(14 + sensitivity * 0.22, 12, 34);
-        for (let p = 0; p < totalPx; p++) {
-          if (protectMask[p] || aiProb[p] >= 0.94) continue;
-          const idx = p * 4;
-          const [ll, aa, bb] = rgbToLab(
-            rawData[idx],
-            rawData[idx + 1],
-            rawData[idx + 2]
-          );
-          if (minLabClusterDist(ll, aa, bb, extraClusters) <= extraTol) {
-            fgMask[p] = 0;
-            aiProb[p] *= 0.12;
-          }
-        }
-      }
-
-      // Connected Component Cleanup (eliminates tiny stray background blobs)
-      const compId = new Int32Array(totalPx);
-      compId.fill(-1);
-      const compAreas: number[] = [];
-      const compTouchesProtect: boolean[] = [];
-      const compCenterScore: number[] = [];
-      const compProbSum: number[] = [];
-      const bfsQ = new Int32Array(totalPx);
-
-      let nextCid = 0;
-      for (let p = 0; p < totalPx; p++) {
-        if (!fgMask[p] || compId[p] !== -1) continue;
-        let qHead = 0;
-        let qTail = 0;
-        bfsQ[qTail++] = p;
-        compId[p] = nextCid;
-        let area = 0;
-        let hasProt = false;
-        let sumCenter = 0;
-        let sumProb = 0;
-
-        while (qHead < qTail) {
-          const cur = bfsQ[qHead++];
-          area++;
-          sumProb += aiProb[cur];
-          if (protectMask[cur]) hasProt = true;
-          const cx = cur % w;
-          const cy = (cur - cx) / w;
-          const dCenter = Math.hypot(cx / w - 0.5, cy / h - 0.5);
-          if (dCenter < 0.36) sumCenter++;
-
-          if (cx > 0 && fgMask[cur - 1] && compId[cur - 1] === -1) {
-            compId[cur - 1] = nextCid;
-            bfsQ[qTail++] = cur - 1;
-          }
-          if (cx < w - 1 && fgMask[cur + 1] && compId[cur + 1] === -1) {
-            compId[cur + 1] = nextCid;
-            bfsQ[qTail++] = cur + 1;
-          }
-          if (cy > 0 && fgMask[cur - w] && compId[cur - w] === -1) {
-            compId[cur - w] = nextCid;
-            bfsQ[qTail++] = cur - w;
-          }
-          if (cy < h - 1 && fgMask[cur + w] && compId[cur + w] === -1) {
-            compId[cur + w] = nextCid;
-            bfsQ[qTail++] = cur + w;
-          }
-        }
-        compAreas.push(area);
-        compTouchesProtect.push(hasProt);
-        compCenterScore.push(sumCenter);
-        compProbSum.push(sumProb);
-        nextCid++;
-      }
-
-      let primaryCid = -1;
-      let bestRank = -1;
-      for (let c = 0; c < compAreas.length; c++) {
-        const rank = compAreas[c] + compCenterScore[c] * 2.2;
-        if (rank > bestRank) {
-          bestRank = rank;
-          primaryCid = c;
-        }
-      }
-      const primaryArea = primaryCid >= 0 ? compAreas[primaryCid] : 0;
-
-      const keepComp = new Uint8Array(Math.max(1, compAreas.length));
-      for (let c = 0; c < compAreas.length; c++) {
-        const meanProb = compProbSum[c] / Math.max(1, compAreas[c]);
-        if (
-          c === primaryCid ||
-          compTouchesProtect[c] ||
-          (primaryArea > 0 &&
-            compAreas[c] >= Math.max(180, primaryArea * 0.05) &&
-            meanProb >= 0.55)
-        ) {
-          keepComp[c] = 1;
-        }
-      }
-      for (let p = 0; p < totalPx; p++) {
-        if (fgMask[p] && !keepComp[compId[p]]) {
-          fgMask[p] = 0;
-        }
-      }
-
-      // Interior Holes Policy (leg gaps / arm gaps stay cleanly transparent!)
-      const bgReach = new Uint8Array(totalPx);
-      let bHead = 0;
-      let bTail = 0;
-      for (let x = 0; x < w; x++) {
-        if (!fgMask[x]) {
-          bgReach[x] = 1;
-          bfsQ[bTail++] = x;
-        }
-        const pb = (h - 1) * w + x;
-        if (!fgMask[pb] && !bgReach[pb]) {
-          bgReach[pb] = 1;
-          bfsQ[bTail++] = pb;
-        }
-      }
-      for (let y = 1; y < h - 1; y++) {
-        const pl = y * w;
-        if (!fgMask[pl] && !bgReach[pl]) {
-          bgReach[pl] = 1;
-          bfsQ[bTail++] = pl;
-        }
-        const pr = y * w + w - 1;
-        if (!fgMask[pr] && !bgReach[pr]) {
-          bgReach[pr] = 1;
-          bfsQ[bTail++] = pr;
-        }
-      }
-      while (bHead < bTail) {
-        const cur = bfsQ[bHead++];
-        const cx = cur % w;
-        const cy = (cur - cx) / w;
-        if (cx > 0 && !fgMask[cur - 1] && !bgReach[cur - 1]) {
-          bgReach[cur - 1] = 1;
-          bfsQ[bTail++] = cur - 1;
-        }
-        if (cx < w - 1 && !fgMask[cur + 1] && !bgReach[cur + 1]) {
-          bgReach[cur + 1] = 1;
-          bfsQ[bTail++] = cur + 1;
-        }
-        if (cy > 0 && !fgMask[cur - w] && !bgReach[cur - w]) {
-          bgReach[cur - w] = 1;
-          bfsQ[bTail++] = cur - w;
-        }
-        if (cy < h - 1 && !fgMask[cur + w] && !bgReach[cur + w]) {
-          bgReach[cur + w] = 1;
-          bfsQ[bTail++] = cur + w;
-        }
-      }
-
-      // Inspect enclosed pockets so tiny pinholes are filled, while true leg/arm gaps remain transparent
-      const holeVisited = new Uint8Array(totalPx);
-      const maxHoleFill =
-        options.removeInteriorHoles === false
-          ? Math.round(totalPx * 0.035)
-          : 28;
-      for (let p = 0; p < totalPx; p++) {
-        if (fgMask[p] || bgReach[p] || holeVisited[p]) continue;
-        let hHead = 0;
-        let hTail = 0;
-        bfsQ[hTail++] = p;
-        holeVisited[p] = 1;
-        while (hHead < hTail) {
-          const cur = bfsQ[hHead++];
-          const cx = cur % w;
-          const cy = (cur - cx) / w;
-          if (cx > 0 && !fgMask[cur - 1] && !bgReach[cur - 1] && !holeVisited[cur - 1]) {
-            holeVisited[cur - 1] = 1;
-            bfsQ[hTail++] = cur - 1;
-          }
-          if (cx < w - 1 && !fgMask[cur + 1] && !bgReach[cur + 1] && !holeVisited[cur + 1]) {
-            holeVisited[cur + 1] = 1;
-            bfsQ[hTail++] = cur + 1;
-          }
-          if (cy > 0 && !fgMask[cur - w] && !bgReach[cur - w] && !holeVisited[cur - w]) {
-            holeVisited[cur - w] = 1;
-            bfsQ[hTail++] = cur - w;
-          }
-          if (cy < h - 1 && !fgMask[cur + w] && !bgReach[cur + w] && !holeVisited[cur + w]) {
-            holeVisited[cur + w] = 1;
-            bfsQ[hTail++] = cur + w;
-          }
-        }
-        if (hTail <= maxHoleFill) {
-          for (let k = 0; k < hTail; k++) {
-            fgMask[bfsQ[k]] = 1;
-            aiProb[bfsQ[k]] = Math.max(aiProb[bfsQ[k]], 0.9);
-          }
-        }
-      }
-
-      // Build continuous sub-pixel alpha map from structural mask + raw IS-Net probabilities
-      // Preserves soft hair, lace, collars, and anti-aliased fabric edges (like iLoveIMG!)
-      const guideLuma = new Float32Array(totalPx);
-      const rawSoftAlpha = new Float32Array(totalPx);
-      const loBand = Math.max(0.03, cutoff - (mode === "soft_preserve" ? 0.36 : 0.24));
-      const hiBand = Math.min(0.97, cutoff + (mode === "studio_cut" ? 0.2 : 0.3));
-
-      for (let p = 0; p < totalPx; p++) {
-        const idx = p * 4;
-        guideLuma[p] =
-          (0.299 * rawData[idx] + 0.587 * rawData[idx + 1] + 0.114 * rawData[idx + 2]) / 255;
-
-        if (protectMask[p]) {
-          rawSoftAlpha[p] = 1;
-        } else if (fgMask[p]) {
-          // Inside kept object: keep full opacity on core, preserve smooth neural confidence near border
-          const prob = aiProb[p];
-          rawSoftAlpha[p] = prob >= hiBand ? 1 : smoothstep(loBand, hiBand, Math.max(prob, cutoff * 0.92));
-        } else {
-          // Outside structural mask: suppress stray distant blobs, keep tiny soft halo right around contour for matting
-          const prob = aiProb[p];
-          rawSoftAlpha[p] = prob > loBand && prob < cutoff ? smoothstep(loBand, hiBand, prob) * 0.85 : 0;
-        }
-      }
-
-      // Remove detached background glow beyond 5px of kept structural mask
-      const keepGlow = new Uint8Array(totalPx);
-      const gRad = mode === "studio_cut" ? 2 : 5;
-      for (let y = 0; y < h; y++) {
-        const y0 = Math.max(0, y - gRad);
-        const y1 = Math.min(h - 1, y + gRad);
-        for (let x = 0; x < w; x++) {
-          const p = y * w + x;
-          if (fgMask[p]) {
-            keepGlow[p] = 1;
-            continue;
-          }
-          if (rawSoftAlpha[p] <= 0.01) continue;
-          const x0 = Math.max(0, x - gRad);
-          const x1 = Math.min(w - 1, x + gRad);
-          let nearFg = false;
-          for (let ny = y0; ny <= y1 && !nearFg; ny += 2) {
-            const nRow = ny * w;
-            for (let nx = x0; nx <= x1; nx += 2) {
-              if (fgMask[nRow + nx]) {
-                nearFg = true;
-                break;
-              }
-            }
-          }
-          if (nearFg) keepGlow[p] = 1;
-          else rawSoftAlpha[p] = 0;
-        }
-      }
-
-      // He et al. Fast Guided Filter snaps soft neural alpha onto exact image edges
-      const featherVal = clamp(options.edgeFeather ?? 1, 0, 6);
-      const gfRadius = Math.max(2, Math.min(6, Math.round(2 + featherVal * 0.7)));
-      const gfEps =
-        mode === "studio_cut" ? 0.0016 : mode === "soft_preserve" ? 0.008 : 0.0036;
-      const guided = guidedFilterAlpha(guideLuma, rawSoftAlpha, w, h, gfRadius, gfEps);
-
-      // Fuse Guided Matting only along uncertain boundary band so solid core stays 100% opaque
-      let refinedAlpha = new Float32Array(totalPx);
-      for (let p = 0; p < totalPx; p++) {
-        if (protectMask[p]) {
-          refinedAlpha[p] = 1;
-        } else if (!keepGlow[p]) {
-          refinedAlpha[p] = 0;
-        } else {
-          const prob = aiProb[p];
-          if (fgMask[p] && prob >= 0.88) {
-            refinedAlpha[p] = 1;
-          } else if (!fgMask[p] && prob <= 0.06) {
-            refinedAlpha[p] = 0;
-          } else {
-            const blended = rawSoftAlpha[p] * 0.35 + guided[p] * 0.65;
-            // Clean S-curve contrast controlled by mode to remove wispy gray haze
-            const lo = mode === "studio_cut" ? 0.24 : mode === "soft_preserve" ? 0.08 : 0.14;
-            const hi = mode === "studio_cut" ? 0.76 : mode === "soft_preserve" ? 0.9 : 0.84;
-            refinedAlpha[p] = smoothstep(lo, hi, blended);
-          }
-        }
-      }
-
-      // Continuous anti-aliased edge trim (no stair-step erosion)
-      const edgeTrim = Math.round(clamp(options.edgeTrim ?? 0, -4, 10));
-      if (edgeTrim !== 0) {
-        refinedAlpha = applySoftAlphaTrim(refinedAlpha, protectMask, w, h, edgeTrim);
-      }
-
-      for (let p = 0; p < totalPx; p++) {
-        outAlpha[p] = Math.round(clamp(refinedAlpha[p], 0, 1) * 255);
-      }
-
-      // Apply manual Restore Paths
-      if (options.restorePaths?.length) {
-        for (const path of options.restorePaths) {
-          if (!path.points?.length) continue;
-          if (path.shape === "rect" && path.points.length >= 2) {
-            const xMin = clamp(Math.round(Math.min(path.points[0].x, path.points[1].x) * w), 0, w - 1);
-            const xMax = clamp(Math.round(Math.max(path.points[0].x, path.points[1].x) * w), 0, w - 1);
-            const yMin = clamp(Math.round(Math.min(path.points[0].y, path.points[1].y) * h), 0, h - 1);
-            const yMax = clamp(Math.round(Math.max(path.points[0].y, path.points[1].y) * h), 0, h - 1);
-            for (let y = yMin; y <= yMax; y++) {
-              for (let x = xMin; x <= xMax; x++) {
-                outAlpha[y * w + x] = 255;
-              }
-            }
-          } else {
-            const radPx = Math.max(3, Math.round(path.radius * Math.min(w, h)));
-            const radSq = radPx * radPx;
-            for (let s = 0; s < path.points.length; s++) {
-              const pA = path.points[s];
-              const pB = path.points[Math.min(path.points.length - 1, s + 1)];
-              const steps = Math.max(
-                1,
-                Math.ceil(Math.hypot((pB.x - pA.x) * w, (pB.y - pA.y) * h) / Math.max(1, radPx * 0.35))
-              );
-              for (let t = 0; t <= steps; t++) {
-                const cx = Math.round((pA.x + ((pB.x - pA.x) * t) / steps) * w);
-                const cy = Math.round((pA.y + ((pB.y - pA.y) * t) / steps) * h);
-                for (let dy = -radPx; dy <= radPx; dy++) {
-                  const ny = cy + dy;
-                  if (ny < 0 || ny >= h) continue;
-                  for (let dx = -radPx; dx <= radPx; dx++) {
-                    const nx = cx + dx;
-                    if (nx < 0 || nx >= w) continue;
-                    if (dx * dx + dy * dy <= radSq) {
-                      outAlpha[ny * w + nx] = 255;
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    } else {
-      // =========================================================================
-      // OFFLINE FALLBACK ENGINE (only if AI WASM/model failed on first-ever offline use)
-      // =========================================================================
+    // Local algorithmic background removal engine (fast, offline-first)
       const smR = new Float32Array(totalPx);
       const smG = new Float32Array(totalPx);
       const smB = new Float32Array(totalPx);
@@ -1775,7 +1295,6 @@ const computeAdvancedCutoutMaskAsync = async (
         }
       }
     }
-    }
   }
 
   // Compute STABLE Subject Bounding Box BEFORE applying erasePaths (prevents bounding box shifting during erasing!)
@@ -1833,8 +1352,6 @@ const computeAdvancedCutoutMaskAsync = async (
     workH: h,
     workCanvas,
     engineUsed,
-    usedFallback,
-    deviceUsed,
   };
 };
 
@@ -2129,8 +1646,6 @@ interface CachedCutoutEntry {
   origH: number;
   cropNorm: { x: number; y: number; w: number; h: number };
   engineUsed: GalleryBgEngine;
-  usedFallback: boolean;
-  deviceUsed?: "gpu" | "cpu";
 }
 const cutoutCache = new Map<string, CachedCutoutEntry>();
 
@@ -2145,7 +1660,6 @@ const buildCutoutCacheKey = (
     rb: options.removeBackground,
     bs: options.bgSensitivity,
     bm: options.bgRemovalMode || "smart",
-    be: options.bgEngine || "ai_fast",
     ih: Boolean(options.removeInteriorHoles),
     et: options.edgeTrim ?? 0,
     ef: options.edgeFeather ?? 1,
@@ -2172,33 +1686,22 @@ const inFlightCutoutPromises = new Map<string, Promise<CachedCutoutEntry>>();
 
 const getOrBuildCutoutEntry = async (
   originalDataUrl: string,
-  options: GalleryStudioOptions,
-  onAiProgress?: (info: AiCutoutProgressInfo) => void,
-  bypassAiCooldown = false
+  options: GalleryStudioOptions
 ): Promise<CachedCutoutEntry> => {
   const key = buildCutoutCacheKey(originalDataUrl, options);
-  if (!bypassAiCooldown) {
-    const hit = cutoutCache.get(key);
-    if (hit) return hit;
+  const hit = cutoutCache.get(key);
+  if (hit) return hit;
 
-    const existing = inFlightCutoutPromises.get(key);
-    if (existing) return existing;
-  }
+  const existing = inFlightCutoutPromises.get(key);
+  if (existing) return existing;
 
   const task = (async (): Promise<CachedCutoutEntry> => {
     try {
       const sourceImg = await loadCachedImage(originalDataUrl);
       const origW = Math.max(1, sourceImg.naturalWidth || sourceImg.width);
       const origH = Math.max(1, sourceImg.naturalHeight || sourceImg.height);
-      const imgCacheKey = `${originalDataUrl.length}_${origW}x${origH}_${originalDataUrl.slice(0, 48)}_${originalDataUrl.slice(-48)}`;
 
-      const seg = await computeAdvancedCutoutMaskAsync(
-        sourceImg,
-        imgCacheKey,
-        options,
-        onAiProgress,
-        bypassAiCooldown
-      );
+      const seg = await computeAdvancedCutoutMaskAsync(sourceImg, options);
 
       // High-resolution cutout canvas bounded cleanly up to 1152px on longest side
       const outCap = Math.min(1, 1152 / Math.max(origW, origH));
@@ -2279,8 +1782,6 @@ const getOrBuildCutoutEntry = async (
           h: seg.cropH / seg.workH,
         },
         engineUsed: seg.engineUsed,
-        usedFallback: seg.usedFallback,
-        deviceUsed: seg.deviceUsed,
       };
 
       if (cutoutCache.size > 10) {
@@ -2699,16 +2200,9 @@ export const renderCornerOverlayDataUrls = async (
 
 export const prepareStudioSubject = async (
   originalDataUrl: string,
-  options: GalleryStudioOptions,
-  onAiProgress?: (info: AiCutoutProgressInfo) => void,
-  bypassAiCooldown = false
+  options: GalleryStudioOptions
 ): Promise<StudioPreparedSubject> => {
-  const entry = await getOrBuildCutoutEntry(
-    originalDataUrl,
-    options,
-    onAiProgress,
-    bypassAiCooldown
-  );
+  const entry = await getOrBuildCutoutEntry(originalDataUrl, options);
   const { outW, outH } = resolveStudioOutputDimensions(entry.origW, entry.origH, options);
   const placement = computeSubjectPlacement(
     outW,
@@ -2737,8 +2231,6 @@ export const prepareStudioSubject = async (
       origH: entry.origH,
     },
     engineUsed: entry.engineUsed,
-    usedFallback: entry.usedFallback,
-    deviceUsed: entry.deviceUsed,
   };
 };
 

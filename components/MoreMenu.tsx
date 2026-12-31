@@ -32,6 +32,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { PWAInstallButton } from "./PWAInstallButton";
+import { isAiStudioBuildEnvironment } from "../services/platformService";
 
 export type DriveSaveStatus =
   | "idle"
@@ -271,11 +272,15 @@ const buildMenuSections = (props: MoreMenuSharedProps): MenuSection[] => {
       ? [
           {
             id: "updates",
-            label: "التحديثات والبناء",
+            label: isAiStudioBuildEnvironment() ? "التحديثات والبناء" : "التحديثات",
             desc: hasOtaUpdateAvailable
-              ? "يتوفر تحديث سحابي جديد على Google Drive!"
-              : "التحديث السحابي وتحويل المنصات (APK / EXE / iOS)",
-            keywords: "تحديث تحديثات بناء تحويل منصات اندرويد ويندوز ايفون apk exe ios ota drive",
+              ? "يتوفر تحديث سحابي جديد!"
+              : isAiStudioBuildEnvironment()
+                ? "التحديث السحابي وتحويل المنصات (APK / EXE / iOS)"
+                : "فحص وتثبيت أحدث تحديثات التطبيق",
+            keywords: isAiStudioBuildEnvironment()
+              ? "تحديث تحديثات بناء تحويل منصات اندرويد ويندوز ايفون apk exe ios ota drive"
+              : "تحديث تحديثات إصدار فحص ota",
             icon: Rocket,
             tone: (hasOtaUpdateAvailable ? "emerald" : "indigo") as ToneKey,
             requiresPin: true,

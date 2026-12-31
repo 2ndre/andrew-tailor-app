@@ -19,6 +19,7 @@ import {
   ensureAndSyncAndroidKeystoreToGithub,
   getAndroidKeystoreStatus,
 } from "./androidKeystore.ts";
+import { resolveEffectiveServerCloudToken } from "./cloudTokenStore.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -416,11 +417,7 @@ export async function getBuildEnvironment(
 
   const versionSnapshot = getMultiPlatformVersions(cwd);
 
-  const rawServerToken = (
-    process.env.GITHUB_CLOUD_BUILD_TOKEN ||
-    process.env.CLOUD_BUILD_GITHUB_TOKEN ||
-    ""
-  ).trim();
+  const rawServerToken = resolveEffectiveServerCloudToken();
   const serverTokenMasked = rawServerToken
     ? rawServerToken.length > 12
       ? `${rawServerToken.slice(0, 8)}••••••••••${rawServerToken.slice(-5)}`
@@ -1520,10 +1517,7 @@ function classifyCloudArtifactKind(name: string): CloudBuildArtifactInfo["platfo
 }
 
 function resolveEffectiveCloudToken(token?: string): string {
-  return (
-    (token || "").trim() ||
-    (process.env.GITHUB_CLOUD_BUILD_TOKEN || process.env.CLOUD_BUILD_GITHUB_TOKEN || "").trim()
-  );
+  return resolveEffectiveServerCloudToken(token);
 }
 
 interface GhApiResult<T = any> {

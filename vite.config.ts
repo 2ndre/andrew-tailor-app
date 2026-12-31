@@ -78,7 +78,6 @@ export default defineConfig({
       "@capgo/capacitor-native-biometric",
       "@codetrix-studio/capacitor-google-auth",
     ],
-    exclude: ["onnxruntime-web"],
   },
   build: {
     outDir: "dist",

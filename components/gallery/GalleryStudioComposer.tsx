@@ -51,14 +51,9 @@ import {
   SavedGalleryBackdrop,
 } from "../../services/galleryBackdropService";
 import {
-  AiCutoutProgressInfo,
-  resetAiCutoutCooldown,
-} from "../../services/aiCutoutService";
-import {
   ASPECT_RATIO_OPTIONS,
   BACKDROP_GRAPHIC_COLOR_PRESETS,
   BACKDROP_THEMES,
-  BG_ENGINES,
   BG_REMOVAL_MODES,
   EDITABLE_CATEGORIES,
   GALLERY_LOGO_COLOR_PRESETS,
@@ -145,9 +140,6 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
   const [brushSizePct, setBrushSizePct] = useState<number>(5);
   const [custSearch, setCustSearch] = useState("");
   const [isSaving, setIsSaving] = useState(false);
-  const [aiProgress, setAiProgress] = useState<AiCutoutProgressInfo | null>(null);
-  const [retrySeq, setRetrySeq] = useState(0);
-  const pendingRetryRef = useRef(false);
 
   const [subjectState, setSubjectState] = useState<StudioPreparedSubject | null>(null);
   const [backdropPreview, setBackdropPreview] = useState<{
@@ -335,14 +327,12 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
 
   // Layer 2: Prepare cutout subject whenever segmentation/color/erase/restore options change
   const cutoutTokenRef = useRef(0);
-  const lastAiProgressAtRef = useRef(0);
   const cutoutOptionsKey = useMemo(() => {
     const o = state.options;
     return JSON.stringify({
       rb: o.removeBackground,
       bs: o.bgSensitivity,
       bm: o.bgRemovalMode || "smart",
-      be: o.bgEngine || "ai_fast",
       ih: Boolean(o.removeInteriorHoles),
       et: o.edgeTrim ?? 0,
       ef: o.edgeFeather ?? 1,
@@ -362,39 +352,24 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
       ep: o.erasePaths || [],
       rp: o.restorePaths || [],
       ar: o.aspectRatio || "auto",
-      rt: retrySeq,
     });
-  }, [state.options, retrySeq]);
+  }, [state.options]);
 
   useEffect(() => {
     if (!state.isOpen || !state.originalImage) return;
     const token = ++cutoutTokenRef.current;
-    const bypassCooldown = pendingRetryRef.current;
-    pendingRetryRef.current = false;
-    lastAiProgressAtRef.current = Date.now();
     setState((prev) => ({ ...prev, isProcessing: true }));
 
     const timer = setTimeout(() => {
-      prepareStudioSubject(
-        state.originalImage,
-        state.options,
-        (info) => {
-          if (cutoutTokenRef.current !== token) return;
-          lastAiProgressAtRef.current = Date.now();
-          setAiProgress(info);
-        },
-        bypassCooldown
-      )
+      prepareStudioSubject(state.originalImage, state.options)
         .then((prepared) => {
           if (cutoutTokenRef.current !== token) return;
           setSubjectState(prepared);
-          setAiProgress(null);
           setState((prev) => ({ ...prev, isProcessing: false }));
         })
         .catch((err) => {
           console.warn("[Gallery Studio] Subject prep error:", err);
           if (cutoutTokenRef.current !== token) return;
-          setAiProgress(null);
           setState((prev) => ({ ...prev, isProcessing: false }));
         });
     }, 55);
@@ -403,21 +378,14 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.isOpen, state.originalImage, cutoutOptionsKey]);
 
-  // Safety watchdog timer: stays alive while AI model download/inference is actively reporting progress
+  // Safety watchdog timer so processing spinner never gets stuck
   useEffect(() => {
     if (!state.isOpen || !state.isProcessing) return;
-    const isAi =
-      state.options.removeBackground &&
-      (state.options.bgEngine || "ai_fast") !== "local_instant";
-    const poll = setInterval(() => {
-      const idleMs = Date.now() - lastAiProgressAtRef.current;
-      if (idleMs > (isAi ? 45_000 : 12_000)) {
-        setAiProgress(null);
-        setState((prev) => (prev.isProcessing ? { ...prev, isProcessing: false } : prev));
-      }
-    }, 2000);
-    return () => clearInterval(poll);
-  }, [state.isOpen, state.isProcessing, state.options.removeBackground, state.options.bgEngine, setState]);
+    const timer = setTimeout(() => {
+      setState((prev) => (prev.isProcessing ? { ...prev, isProcessing: false } : prev));
+    }, 12_000);
+    return () => clearTimeout(timer);
+  }, [state.isOpen, state.isProcessing, setState]);
 
   // Layer 1: Backdrop Preview
   const backdropTokenRef = useRef(0);
@@ -1209,21 +1177,11 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
                 )}
 
               {state.isProcessing && (
-                <div className="pointer-events-none absolute top-2 right-2 left-2 sm:left-auto max-w-[92%] sm:max-w-[300px] rounded-xl bg-slate-900/90 text-white px-3 py-2 text-[11px] font-bold shadow-lg space-y-1.5 backdrop-blur-sm border border-white/10">
+                <div className="pointer-events-none absolute top-2 right-2 left-2 sm:left-auto max-w-[92%] sm:max-w-[260px] rounded-xl bg-slate-900/90 text-white px-3 py-2 text-[11px] font-bold shadow-lg backdrop-blur-sm border border-white/10">
                   <div className="flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
-                    <span className="truncate">
-                      {aiProgress?.labelAr || "جاري التجهيز..."}
-                    </span>
+                    <span className="truncate">جاري التجهيز...</span>
                   </div>
-                  {aiProgress && aiProgress.percent > 0 && aiProgress.phase !== "fallback" && (
-                    <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
-                      <div
-                        className="h-full bg-amber-400 transition-all duration-200"
-                        style={{ width: `${Math.min(100, Math.max(4, aiProgress.percent))}%` }}
-                      />
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -1897,80 +1855,6 @@ export const GalleryStudioComposer: React.FC<GalleryStudioComposerProps> = ({
 
                     {state.options.removeBackground && (
                       <>
-                        {/* Background Removal Engine Selector (AI Ultra / AI Fast / Instant Local) */}
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                              خوارزمية حذف الخلفية
-                            </span>
-                            {subjectState?.engineUsed && !state.isProcessing && (
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                                  subjectState.usedFallback
-                                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                    : subjectState.engineUsed === "local_instant"
-                                    ? "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
-                                    : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                }`}
-                              >
-                                {subjectState.usedFallback
-                                  ? "عمل بالمحرك المحلي مؤقتاً"
-                                  : subjectState.engineUsed === "ai_ultra"
-                                  ? `AI HD نشط${subjectState.deviceUsed === "gpu" ? " (GPU)" : ""}`
-                                  : subjectState.engineUsed === "ai_fast"
-                                  ? `AI ذكي نشط${subjectState.deviceUsed === "gpu" ? " (GPU)" : ""}`
-                                  : "محلي فوري"}
-                              </span>
-                            )}
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {BG_ENGINES.map((eng) => {
-                              const active =
-                                (state.options.bgEngine || "ai_fast") === eng.id;
-                              return (
-                                <button
-                                  key={eng.id}
-                                  type="button"
-                                  title={eng.hint}
-                                  onClick={() => {
-                                    playClick();
-                                    hapticSelectionChanged();
-                                    if (eng.id !== "local_instant") {
-                                      resetAiCutoutCooldown();
-                                    }
-                                    setState((p) => ({
-                                      ...p,
-                                      options: { ...p.options, bgEngine: eng.id },
-                                    }));
-                                  }}
-                                  className={`min-h-[38px] px-2 py-1.5 rounded-xl text-[11px] font-bold border transition text-center leading-tight ${
-                                    active
-                                      ? "bg-amber-500 text-slate-950 border-amber-500 shadow-sm"
-                                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-amber-400"
-                                  }`}
-                                >
-                                  {eng.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {subjectState?.usedFallback &&
-                            (state.options.bgEngine || "ai_fast") !== "local_instant" && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  playClick();
-                                  resetAiCutoutCooldown();
-                                  pendingRetryRef.current = true;
-                                  setRetrySeq((n) => n + 1);
-                                }}
-                                className="w-full min-h-[34px] rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>إعادة المحاولة بمحرك الذكاء الاصطناعي</span>
-                              </button>
-                            )}
-                        </div>
 
                         <div className="flex flex-wrap gap-1.5">
                           {BG_REMOVAL_MODES.map((m) => {

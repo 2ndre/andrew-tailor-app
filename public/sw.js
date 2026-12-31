@@ -1878,11 +1878,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // B. Google Fonts & AI Cutout Model CDN (staticimgly.com) — Cache First with long-term retention
+  // B. Google Fonts — Cache First with long-term retention
   if (
     url.hostname.includes("fonts.googleapis.com") ||
-    url.hostname.includes("fonts.gstatic.com") ||
-    url.hostname.includes("staticimgly.com")
+    url.hostname.includes("fonts.gstatic.com")
   ) {
     event.respondWith(
       caches.match(event.request).then((cached) => {

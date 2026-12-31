@@ -95,7 +95,16 @@ import {
   triggerArtifactDownload,
   verifyCloudBuildCredentials,
 } from "../services/otaUpdateService";
-import { copyTextSafely, openExternalUrl } from "../services/platformService";
+import { copyTextSafely, isAiStudioBuildEnvironment, openExternalUrl } from "../services/platformService";
+import {
+  clearEncryptedClientToken,
+  clearTokenFromServerVault,
+  fetchServerTokenVaultStatus,
+  isValidGithubToken,
+  loadDecryptedClientToken,
+  saveEncryptedClientToken,
+  syncTokenToServerVault,
+} from "../services/cloudTokenVault";
 import { PWAInstallButton } from "./PWAInstallButton";
 
 interface PlatformUpdatesSettingsTabProps {
@@ -237,6 +246,13 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 }) => {
   const { showDialog, hideDialog } = useAppStore();
   const digitStyle = formData.numberFormatStyle || "western";
+  const showBuildTools = useMemo(() => isAiStudioBuildEnvironment(), []);
+
+  const [cloudToken, setCloudToken] = useState<string>("");
+  const [tokenVaultLoaded, setTokenVaultLoaded] = useState<boolean>(false);
+  const [tokenEncryptedStatus, setTokenEncryptedStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [serverVaultConfigured, setServerVaultConfigured] = useState<boolean>(false);
+  const [serverVaultMasked, setServerVaultMasked] = useState<string>("");
 
   const [runtimePlatform, setRuntimePlatform] = useState<RuntimePlatformKind>("web");
   const [isOtaActive, setIsOtaActive] = useState(false);
@@ -394,7 +410,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       compareSemver(highestKnownVersion, versionSnapshot.version) > 0
   );
 
-  const hasCloudCredentials = Boolean(formData.githubWorkflowToken?.trim() || envInfo?.hasServerCloudToken);
+  const hasCloudCredentials = Boolean(
+    cloudToken.trim() || envInfo?.hasServerCloudToken || serverVaultConfigured
+  );
   const effectiveRepoSlug =
     formData.githubRepoSlug?.trim() ||
     cloudVerified?.repoSlug ||
@@ -407,40 +425,47 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     cloudVerified?.accountFlaggedReason ||
     "حساب GitHub المرتبط مقيّد حالياً من إدارة GitHub (صفحة الحساب العامة تعطي 404 وحد الطلبات 60/ساعة)، وهو ما يمنع تشغيل خوادم Actions ويترك Releases فارغة.";
 
-  // Auto-open GitHub Connection Setup if no token is configured OR the account is flagged
+  // Auto-open GitHub Connection Setup inside AI Studio if no token is configured OR the account is flagged
   useEffect(() => {
+    if (!showBuildTools || !tokenVaultLoaded) return;
     if (!envLoading && (!hasCloudCredentials || isGithubAccountFlagged)) {
       setShowAdvanced(true);
     }
-  }, [envLoading, hasCloudCredentials, isGithubAccountFlagged]);
+  }, [showBuildTools, tokenVaultLoaded, envLoading, hasCloudCredentials, isGithubAccountFlagged]);
 
   const loadEnvironmentAndStatus = useCallback(async () => {
     setEnvLoading(true);
     try {
-      const [status, env, verSnap] = await Promise.all([
-        getActiveOtaStatus(),
-        fetchBuildEnvironment(),
-        fetchMultiPlatformVersions(),
-      ]);
+      const status = await getActiveOtaStatus();
       setRuntimePlatform(status.platform);
       setIsOtaActive(status.isOtaActive);
       setInstalledOta(status.installedOta);
       setNativeSystemVersion(status.nativeSystemVersion || APP_BUNDLE_VERSION);
       setNativeBuildCode(status.nativeBuildCode || "");
-      setEnvInfo(env);
-      setVersionSnapshot(verSnap || env?.versionSnapshot || null);
+
+      if (showBuildTools) {
+        const [env, verSnap] = await Promise.all([
+          fetchBuildEnvironment(),
+          fetchMultiPlatformVersions(),
+        ]);
+        setEnvInfo(env);
+        setVersionSnapshot(verSnap || env?.versionSnapshot || null);
+      } else {
+        setEnvInfo(null);
+      }
     } finally {
       setEnvLoading(false);
     }
-  }, []);
+  }, [showBuildTools]);
 
   useEffect(() => {
     void loadEnvironmentAndStatus();
   }, [loadEnvironmentAndStatus]);
 
-  // Continuously re-sync local multi-platform manifests whenever a higher real/published version is detected
+  // Continuously re-sync local multi-platform manifests inside AI Studio whenever a higher real/published version is detected
   useEffect(() => {
     if (
+      !showBuildTools ||
       !envInfo ||
       !versionSnapshot?.version ||
       !highestKnownVersion ||
@@ -466,6 +491,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         autoSyncedVersionRef.current = "";
       });
   }, [
+    showBuildTools,
     envInfo,
     versionSnapshot?.version,
     highestKnownVersion,
@@ -474,8 +500,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     cloudTriggeringTarget,
   ]);
 
-  // Refresh live version snapshot whenever user returns to this tab/window
+  // Refresh live version snapshot whenever user returns to this tab/window inside AI Studio
   useEffect(() => {
+    if (!showBuildTools) return;
     const refreshVersionLive = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void fetchMultiPlatformVersions().then((snap) => {
@@ -488,7 +515,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       window.removeEventListener("focus", refreshVersionLive);
       document.removeEventListener("visibilitychange", refreshVersionLive);
     };
-  }, []);
+  }, [showBuildTools]);
 
   const updatePreference = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -498,11 +525,90 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     [setFormData, onLiveSettingsChange]
   );
 
+  // Load encrypted token from IndexedDB vault (and migrate legacy plaintext field if present)
+  useEffect(() => {
+    let cancelled = false;
+    const initVault = async () => {
+      if (!showBuildTools) {
+        if (formData.githubWorkflowToken?.trim()) {
+          updatePreference({ githubWorkflowToken: "" });
+        }
+        if (!cancelled) {
+          setCloudToken("");
+          setTokenVaultLoaded(true);
+        }
+        return;
+      }
+
+      const [decrypted, serverStatus] = await Promise.all([
+        loadDecryptedClientToken(),
+        fetchServerTokenVaultStatus(),
+      ]);
+      if (cancelled) return;
+
+      if (serverStatus) {
+        setServerVaultConfigured(Boolean(serverStatus.configured));
+        setServerVaultMasked(serverStatus.masked || "");
+        if (serverStatus.repoSlug && !formData.githubRepoSlug?.trim()) {
+          updatePreference({ githubRepoSlug: serverStatus.repoSlug });
+        }
+      }
+
+      const legacyToken = formData.githubWorkflowToken?.trim() || "";
+      if (decrypted) {
+        setCloudToken(decrypted);
+        setTokenEncryptedStatus("saved");
+        if (legacyToken) {
+          updatePreference({ githubWorkflowToken: "" });
+        }
+        if (isValidGithubToken(decrypted) && !serverStatus?.configured) {
+          const synced = await syncTokenToServerVault(
+            decrypted,
+            formData.githubRepoSlug?.trim() || serverStatus?.repoSlug || ""
+          );
+          if (!cancelled && synced.ok) {
+            setServerVaultConfigured(true);
+            setServerVaultMasked(synced.masked || "");
+          }
+        }
+      } else if (legacyToken) {
+        setCloudToken(legacyToken);
+        setTokenEncryptedStatus("saving");
+        const envEnc = await saveEncryptedClientToken(legacyToken);
+        updatePreference({ githubWorkflowToken: "" });
+        if (isValidGithubToken(legacyToken)) {
+          const synced = await syncTokenToServerVault(
+            legacyToken,
+            formData.githubRepoSlug?.trim() || ""
+          );
+          if (!cancelled && synced.ok) {
+            setServerVaultConfigured(true);
+            setServerVaultMasked(synced.masked || "");
+          }
+        }
+        if (!cancelled) {
+          setTokenEncryptedStatus(envEnc ? "saved" : "error");
+        }
+      }
+
+      if (!cancelled) {
+        setTokenVaultLoaded(true);
+      }
+    };
+
+    void initVault();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showBuildTools]);
+
   const refreshCloudBuildStatus = useCallback(
     async (silent = false) => {
-      const token = formData.githubWorkflowToken?.trim() || "";
+      if (!showBuildTools) return;
+      const token = cloudToken.trim();
       const repoSlug = effectiveRepoSlug;
-      if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) return;
+      if ((!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) || !repoSlug) return;
       if (silent && pollingInFlightRef.current) return;
       pollingInFlightRef.current = true;
       if (!silent) setCloudStatusLoading(true);
@@ -532,14 +638,14 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         if (!silent) setCloudStatusLoading(false);
       }
     },
-    [formData.githubWorkflowToken, effectiveRepoSlug, envInfo?.hasServerCloudToken]
+    [showBuildTools, cloudToken, effectiveRepoSlug, envInfo?.hasServerCloudToken, serverVaultConfigured]
   );
 
   useEffect(() => {
-    if (hasCloudRepo) {
+    if (showBuildTools && hasCloudRepo) {
       void refreshCloudBuildStatus(true);
     }
-  }, [hasCloudRepo, refreshCloudBuildStatus]);
+  }, [showBuildTools, hasCloudRepo, refreshCloudBuildStatus]);
 
   useEffect(() => {
     return () => {
@@ -549,11 +655,32 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     };
   }, []);
 
-  // Auto-verify EITHER a user-saved personal token OR a server-configured cloud token on load
+  // Auto-verify credentials inside AI Studio, or run a clean public update check outside AI Studio
   useEffect(() => {
-    if (envLoading || githubAutoVerifiedRef.current) return;
-    const personalToken = formData.githubWorkflowToken?.trim() || "";
-    if (!personalToken && !envInfo?.hasServerCloudToken) return;
+    if (envLoading || !tokenVaultLoaded || githubAutoVerifiedRef.current) return;
+
+    if (!showBuildTools) {
+      githubAutoVerifiedRef.current = true;
+      if (formData.autoCheckUpdates === false) return;
+      const publicRepo = formData.githubRepoSlug?.trim() || "";
+      void checkGithubForAppUpdate({ repoSlug: publicRepo })
+        .then((ghRes) => {
+          if (ghRes) {
+            setGithubUpdateResult(ghRes);
+            emitOtaAvailabilityChange(Boolean(ghRes.hasUpdate));
+            emitAutoUpdateState({
+              lastResult: ghRes,
+              lastCheckAt: new Date().toISOString(),
+              lastError: null,
+            });
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    const personalToken = cloudToken.trim();
+    if (!personalToken && !envInfo?.hasServerCloudToken && !serverVaultConfigured) return;
     githubAutoVerifiedRef.current = true;
     const candidateRepo = formData.githubRepoSlug?.trim() || envInfo?.serverDefaultRepoSlug || "";
     void verifyCloudBuildCredentials({
@@ -586,10 +713,13 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       })
       .catch(() => {});
   }, [
+    showBuildTools,
     envLoading,
+    tokenVaultLoaded,
     envInfo?.hasServerCloudToken,
     envInfo?.serverDefaultRepoSlug,
-    formData.githubWorkflowToken,
+    serverVaultConfigured,
+    cloudToken,
     formData.githubRepoSlug,
     formData.autoCheckUpdates,
     updatePreference,
@@ -610,27 +740,27 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
   // Adaptive polling while any build is queued/running (faster when queued)
   useEffect(() => {
-    if (!hasActiveCloudRun || !hasCloudRepo) return;
+    if (!showBuildTools || !hasActiveCloudRun || !hasCloudRepo) return;
     const intervalMs = hasQueuedCloudRun ? 7000 : 11000;
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void refreshCloudBuildStatus(true);
     }, intervalMs);
     return () => clearInterval(interval);
-  }, [hasActiveCloudRun, hasQueuedCloudRun, hasCloudRepo, refreshCloudBuildStatus]);
+  }, [showBuildTools, hasActiveCloudRun, hasQueuedCloudRun, hasCloudRepo, refreshCloudBuildStatus]);
 
   // Live 1-second timer tick only when at least one build is running
   useEffect(() => {
-    if (!hasActiveCloudRun) return;
+    if (!showBuildTools || !hasActiveCloudRun) return;
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => clearInterval(timer);
-  }, [hasActiveCloudRun]);
+  }, [showBuildTools, hasActiveCloudRun]);
 
   // Refresh immediately when user returns to the app from GitHub browser tab
   useEffect(() => {
-    if (!hasCloudRepo) return;
+    if (!showBuildTools || !hasCloudRepo) return;
     const onVisible = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") {
         void refreshCloudBuildStatus(true);
@@ -642,7 +772,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       window.removeEventListener("focus", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [hasCloudRepo, refreshCloudBuildStatus]);
+  }, [showBuildTools, hasCloudRepo, refreshCloudBuildStatus]);
 
   const latestArtifactByPlatform = useMemo(() => {
     const map: Partial<Record<CloudBuildArtifactInfo["platformKind"], CloudBuildArtifactInfo>> = {};
@@ -850,7 +980,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
   // GitHub-Only Update Check
   const handleCheckGithubUpdates = async () => {
-    if (!hasCloudCredentials && !effectiveRepoSlug) {
+    if (showBuildTools && !hasCloudCredentials && !effectiveRepoSlug) {
       promptConfigureCloudToken();
       return;
     }
@@ -859,13 +989,13 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     setUpdateCheckError("");
     emitAutoUpdateState({ checking: true, lastError: null });
     try {
-      const token = formData.githubWorkflowToken?.trim() || "";
+      const token = showBuildTools ? cloudToken.trim() : "";
       const [ghRes] = await Promise.all([
         checkGithubForAppUpdate({
           token,
           repoSlug: effectiveRepoSlug,
         }),
-        effectiveRepoSlug
+        showBuildTools && effectiveRepoSlug
           ? fetchCloudBuildStatus({ token, repoSlug: effectiveRepoSlug })
               .then((st) => setCloudStatus(st))
               .catch(() => null)
@@ -918,7 +1048,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     setProgressText("جاري تنزيل التحديث المباشر من GitHub...");
     try {
       const result = await downloadAndInstallGithubUpdate({
-        token: formData.githubWorkflowToken?.trim() || "",
+        token: showBuildTools ? cloudToken.trim() : "",
         repoSlug,
         releaseAsset: githubUpdateResult?.otaReleaseAsset,
         artifact: githubUpdateResult?.otaArtifact,
@@ -1017,7 +1147,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     opts?: { isAuto?: boolean }
   ) => {
     if (nativeUpgradeInFlightRef.current) return;
-    const token = formData.githubWorkflowToken?.trim() || "";
+    const token = showBuildTools ? cloudToken.trim() : "";
     const repoSlug = githubUpdateResult?.repoSlug || effectiveRepoSlug || cloudStatus?.repoSlug || "";
     if (!repoSlug && !asset.browserDownloadUrl) return;
 
@@ -1125,7 +1255,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleCleanupCloudBuilds = (scope: CloudBuildCleanupScope) => {
-    const token = formData.githubWorkflowToken?.trim() || "";
+    const token = cloudToken.trim();
     const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
     const title =
       scope === "artifacts"
@@ -1297,7 +1427,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
   const verifyTokenExplicitly = async (tokenValue: string, repoOverride?: string) => {
     const token = tokenValue.trim();
-    if (!token && !envInfo?.hasServerCloudToken) {
+    if (!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) {
       setBuildBanner({
         ok: false,
         text: "يرجى لصق رمز GitHub Personal Token أولاً ثم الضغط على فحص وحفظ.",
@@ -1318,6 +1448,27 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       setCloudVerified(verified);
       if (verified.repoSlug && verified.repoSlug !== formData.githubRepoSlug) {
         updatePreference({ githubRepoSlug: verified.repoSlug });
+      }
+      if (token) {
+        setTokenEncryptedStatus("saving");
+        const encOk = await saveEncryptedClientToken(token);
+        const synced = isValidGithubToken(token)
+          ? await syncTokenToServerVault(token, verified.repoSlug || formData.githubRepoSlug || "")
+          : { ok: false };
+        if (synced.ok) {
+          setServerVaultConfigured(true);
+          setServerVaultMasked(synced.masked || "");
+          setEnvInfo((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  hasServerCloudToken: true,
+                  serverDefaultRepoSlug: verified.repoSlug || prev.serverDefaultRepoSlug,
+                }
+              : prev
+          );
+        }
+        setTokenEncryptedStatus(encOk || synced.ok ? "saved" : "error");
       }
       setBuildBanner({
         ok: !verified.accountFlagged,
@@ -1353,7 +1504,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleVerifyAndSaveCloudToken = async () => {
-    await verifyTokenExplicitly(formData.githubWorkflowToken || "");
+    await verifyTokenExplicitly(cloudToken);
   };
 
   const handleTokenInputChange = (rawVal: string) => {
@@ -1363,6 +1514,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       clearTimeout(tokenDebounceRef.current);
       tokenDebounceRef.current = null;
     }
+    setCloudToken(rawVal);
     setCloudVerified(null);
     setCloudStatus(null);
     setGithubUpdateResult(null);
@@ -1372,22 +1524,47 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         (currentSlug === envInfo?.serverDefaultRepoSlug ||
           currentSlug === cloudVerified?.repoSlug)
     );
+    // Never store plaintext token in formData / localStorage
     updatePreference({
-      githubWorkflowToken: rawVal,
+      githubWorkflowToken: "",
       ...(shouldClearStaleSlug ? { githubRepoSlug: "" } : {}),
     });
-    if (/^(ghp_|github_pat_|gho_)[A-Za-z0-9_]{16,}$/.test(trimmed)) {
+
+    if (!trimmed) {
+      setTokenEncryptedStatus("idle");
+      setServerVaultConfigured(false);
+      setServerVaultMasked("");
+      void clearEncryptedClientToken();
+      void clearTokenFromServerVault();
+      return;
+    }
+
+    setTokenEncryptedStatus("saving");
+    void saveEncryptedClientToken(trimmed).then((enc) => {
+      if (!isValidGithubToken(trimmed)) {
+        setTokenEncryptedStatus(enc ? "saved" : "error");
+      }
+    });
+
+    if (isValidGithubToken(trimmed)) {
       const nextRepo = shouldClearStaleSlug ? "" : currentSlug;
       tokenDebounceRef.current = setTimeout(() => {
+        void syncTokenToServerVault(trimmed, nextRepo).then((synced) => {
+          if (synced.ok) {
+            setServerVaultConfigured(true);
+            setServerVaultMasked(synced.masked || "");
+            setTokenEncryptedStatus("saved");
+          }
+        });
         void verifyTokenExplicitly(trimmed, nextRepo);
       }, 450);
     }
   };
 
   const handleFixAndEnableActions = async (makePublic = true) => {
-    const token = formData.githubWorkflowToken?.trim() || "";
+    const token = cloudToken.trim();
     const repoSlug = effectiveRepoSlug;
-    if (!token && !envInfo?.hasServerCloudToken) {
+    if (!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) {
       promptConfigureCloudToken();
       return;
     }
@@ -1415,9 +1592,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleToggleRepoVisibility = async (makePrivate: boolean) => {
-    const token = formData.githubWorkflowToken?.trim() || "";
+    const token = cloudToken.trim();
     const repoSlug = effectiveRepoSlug;
-    if (!token && !envInfo?.hasServerCloudToken) {
+    if (!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) {
       promptConfigureCloudToken();
       return;
     }
@@ -1447,7 +1624,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     setBuildBanner(null);
     try {
       const res = await cancelCloudBuildRunApi({
-        token: formData.githubWorkflowToken?.trim() || "",
+        token: cloudToken.trim(),
         repoSlug,
         runId,
       });
@@ -1476,8 +1653,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleCloudBuildTarget = async (target: CloudBuildPlatformTarget) => {
-    const token = formData.githubWorkflowToken?.trim() || "";
-    if (!token && !envInfo?.hasServerCloudToken) {
+    const token = cloudToken.trim();
+    if (!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) {
       promptConfigureCloudToken();
       return;
     }
@@ -1598,9 +1775,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleDownloadCloudArtifact = async (art: CloudBuildArtifactInfo) => {
-    const token = formData.githubWorkflowToken?.trim() || "";
+    const token = cloudToken.trim();
     const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
-    if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) return;
+    if ((!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) || !repoSlug) return;
 
     setDownloadingArtifactId(art.id);
     try {
@@ -1626,9 +1803,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleDownloadCloudReleaseAsset = async (asset: CloudReleaseAssetInfo) => {
-    const token = formData.githubWorkflowToken?.trim() || "";
+    const token = cloudToken.trim();
     const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
-    if ((!token && !envInfo?.hasServerCloudToken) || !repoSlug) return;
+    if ((!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) || !repoSlug) return;
 
     setDownloadingReleaseAssetId(asset.id);
     try {
@@ -1707,7 +1884,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
       return;
     }
 
-    const token = formData.githubWorkflowToken?.trim() || "";
+    const token = cloudToken.trim();
     const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
     if (!repoSlug) return;
 
@@ -1900,7 +2077,11 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   return (
     <div className="space-y-5 animate-fade-in max-w-4xl mx-auto pb-8">
       {/* Quick Status Overview Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse divide-slate-200 dark:divide-slate-700 overflow-hidden">
+      <div
+        className={`grid grid-cols-1 ${
+          showBuildTools ? "sm:grid-cols-3" : "sm:grid-cols-1"
+        } bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse divide-slate-200 dark:divide-slate-700 overflow-hidden`}
+      >
         <div className="p-3.5 space-y-0.5">
           <div className="text-[10px] font-bold text-slate-400">الإصدار والبيئة</div>
           <div className="text-xs md:text-sm font-black text-slate-900 dark:text-white tabular-nums" dir="ltr">
@@ -1915,59 +2096,63 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setShowAdvanced(true);
-            setTimeout(() => scrollElementIntoView(advancedRef.current), 120);
-          }}
-          className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition"
-        >
-          <div className="text-[10px] font-bold text-slate-400">اتصال GitHub السحابي</div>
-          <div
-            className={`text-xs font-black truncate ${
-              !hasCloudCredentials
-                ? "text-amber-600 dark:text-amber-400"
-                : isGithubAccountFlagged
-                  ? "text-red-600 dark:text-red-400"
-                  : "text-emerald-600 dark:text-emerald-400"
-            }`}
-          >
-            {!hasCloudCredentials
-              ? "غير مرتبط"
-              : isGithubAccountFlagged
-                ? "الحساب مقيّد"
-                : "متصل وجاهز"}
-          </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
-            {effectiveRepoSlug || "اضغط للإعداد"}
-          </div>
-        </button>
+        {showBuildTools && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAdvanced(true);
+                setTimeout(() => scrollElementIntoView(advancedRef.current), 120);
+              }}
+              className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition"
+            >
+              <div className="text-[10px] font-bold text-slate-400">اتصال GitHub السحابي</div>
+              <div
+                className={`text-xs font-black truncate ${
+                  !hasCloudCredentials
+                    ? "text-amber-600 dark:text-amber-400"
+                    : isGithubAccountFlagged
+                      ? "text-red-600 dark:text-red-400"
+                      : "text-emerald-600 dark:text-emerald-400"
+                }`}
+              >
+                {!hasCloudCredentials
+                  ? "غير مرتبط"
+                  : isGithubAccountFlagged
+                    ? "الحساب مقيّد"
+                    : "متصل وجاهز"}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
+                {effectiveRepoSlug || "اضغط للإعداد"}
+              </div>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (historyRef.current) scrollElementIntoView(historyRef.current);
-          }}
-          className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition"
-        >
-          <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-            <Activity size={11} className={hasActiveCloudRun ? "text-amber-500 animate-pulse" : "text-slate-400"} />
-            <span>حالة مهام البناء</span>
-          </div>
-          <div className="text-xs font-black text-slate-900 dark:text-white tabular-nums">
-            {hasActiveCloudRun
-              ? `${formatDigits(activeCloudRunsCount, digitStyle)} مهمة قيد التنفيذ`
-              : runFilterCounts.all > 0
-                ? `${formatDigits(runFilterCounts.all, digitStyle)} عملية مسجلة`
-                : "لا توجد مهام نشطة"}
-          </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-            {lastCloudSyncAt
-              ? `آخر تحديث: ${formatDateShort(lastCloudSyncAt)}`
-              : "اضغط على منصة للبدء"}
-          </div>
-        </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (historyRef.current) scrollElementIntoView(historyRef.current);
+              }}
+              className="p-3.5 space-y-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-700/40 transition"
+            >
+              <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                <Activity size={11} className={hasActiveCloudRun ? "text-amber-500 animate-pulse" : "text-slate-400"} />
+                <span>حالة مهام البناء</span>
+              </div>
+              <div className="text-xs font-black text-slate-900 dark:text-white tabular-nums">
+                {hasActiveCloudRun
+                  ? `${formatDigits(activeCloudRunsCount, digitStyle)} مهمة قيد التنفيذ`
+                  : runFilterCounts.all > 0
+                    ? `${formatDigits(runFilterCounts.all, digitStyle)} عملية مسجلة`
+                    : "لا توجد مهام نشطة"}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                {lastCloudSyncAt
+                  ? `آخر تحديث: ${formatDateShort(lastCloudSyncAt)}`
+                  : "اضغط على منصة للبدء"}
+              </div>
+            </button>
+          </>
+        )}
       </div>
 
       {/* Section 1: Live App Updates strictly from GitHub */}
@@ -1976,7 +2161,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           <div className="space-y-1">
             <h3 className="text-base md:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Rocket size={20} className="text-amber-600 dark:text-amber-500 shrink-0" />
-              <span>تحديث التطبيق من GitHub</span>
+              <span>{showBuildTools ? "تحديث التطبيق من GitHub" : "تحديث التطبيق"}</span>
             </h3>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               <span>البيئة: {PLATFORM_LABELS[runtimePlatform]}</span>
@@ -1997,7 +2182,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
               <span aria-hidden="true">·</span>
               <span>
                 {isOtaActive && installedOta
-                  ? `تحديث GitHub نشط (${installedOta.buildId})`
+                  ? `تحديث نشط (${installedOta.buildId})`
                   : "النسخة الأساسية المدمجة"}
               </span>
               {formData.lastUpdateCheckAt && (
@@ -2010,6 +2195,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!showBuildTools && runtimePlatform === "web" && (
+              <PWAInstallButton variant="compact" />
+            )}
             <button
               type="button"
               disabled={checkingUpdates || installingGithubUpdate}
@@ -2017,7 +2205,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
               className="min-h-[44px] px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition disabled:opacity-60 whitespace-nowrap shrink-0"
             >
               {checkingUpdates ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-              <span>فحص تحديثات GitHub</span>
+              <span>{showBuildTools ? "فحص تحديثات GitHub" : "فحص التحديثات"}</span>
             </button>
 
             {isOtaActive && (
@@ -2325,7 +2513,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         </div>
       </section>
 
-      {/* Section 2: No-PC Multi-Platform Cloud Builder via GitHub */}
+      {/* Section 2: No-PC Multi-Platform Cloud Builder via GitHub (AI Studio Only) */}
+      {showBuildTools && (
       <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 md:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-700">
           <div className="space-y-1">
@@ -3391,8 +3580,10 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </div>
         )}
       </section>
+      )}
 
-      {/* Section 3: Essential GitHub Connection & Version Controls (Cleanly Collapsed when healthy) */}
+      {/* Section 3: Essential GitHub Connection & Version Controls (AI Studio Only) */}
+      {showBuildTools && (
       <section
         ref={advancedRef}
         className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden"
@@ -3466,18 +3657,24 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       type={showTokenText ? "text" : "password"}
                       dir="ltr"
                       autoComplete="off"
-                      value={formData.githubWorkflowToken || ""}
+                      value={cloudToken}
                       onChange={(e) => handleTokenInputChange(e.target.value)}
-                      placeholder=""
+                      placeholder={serverVaultMasked ? `محفوظ ومشفّر (${serverVaultMasked})` : ""}
                       className="w-full px-3 py-2.5 pl-16 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-800 dark:text-white outline-none focus:border-amber-500"
                     />
                     <div className="absolute left-1.5 flex items-center gap-1">
-                      {formData.githubWorkflowToken?.trim() && (
+                      {(cloudToken.trim() || serverVaultConfigured) && (
                         <button
                           type="button"
                           onClick={() => {
+                            setCloudToken("");
                             setCloudVerified(null);
                             setCloudStatus(null);
+                            setServerVaultConfigured(false);
+                            setServerVaultMasked("");
+                            setTokenEncryptedStatus("idle");
+                            void clearEncryptedClientToken();
+                            void clearTokenFromServerVault();
                             updatePreference({ githubWorkflowToken: "", githubRepoSlug: "" });
                           }}
                           title="مسح الرمز المخصص"
@@ -3496,8 +3693,17 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
                       </button>
                     </div>
                   </div>
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                    الصق رمز الدخول السحابي هنا (اترك اسم المستودع فارغاً ليُنشأ تلقائياً في الحساب الجديد).
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 flex-wrap">
+                    <Lock size={10} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      {tokenEncryptedStatus === "saving"
+                        ? "جاري تشفير الرمز وحفظه بأمان..."
+                        : tokenEncryptedStatus === "saved" || serverVaultConfigured
+                          ? "الرمز محفوظ ومشفّر تلقائياً بتشفير AES-256-GCM عند أي تعديل."
+                          : tokenEncryptedStatus === "error"
+                            ? "تعذر التشفير المحلي — تأكد من دعم المتصفح ثم اضغط فحص وحفظ."
+                            : "يتم تشفير الرمز وحفظه تلقائياً بتشفير AES-256-GCM عند أي تعديل."}
+                    </span>
                   </p>
                 </div>
 
@@ -3749,6 +3955,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </div>
         )}
       </section>
+      )}
     </div>
   );
 };

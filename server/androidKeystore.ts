@@ -5,6 +5,7 @@ import crypto from "crypto";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import sodium from "libsodium-wrappers";
+import { resolveEffectiveServerCloudToken } from "./cloudTokenStore.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -454,12 +455,7 @@ export async function syncAndroidKeystoreToGithub(options: {
     throw new Error("لا يوجد مفتاح توقيع محفوظ. أنشئ مفتاحاً أو ارفع ملف Keystore أولاً.");
   }
 
-  const token = String(
-    options.token ||
-      process.env.GITHUB_CLOUD_BUILD_TOKEN ||
-      process.env.CLOUD_BUILD_GITHUB_TOKEN ||
-      ""
-  ).trim();
+  const token = resolveEffectiveServerCloudToken(options.token);
   if (!token) {
     throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
   }
@@ -579,12 +575,7 @@ export async function ensureAndSyncAndroidKeystoreToGithub(options: {
   status: AndroidKeystorePublicStatus;
   message: string;
 }> {
-  const token = String(
-    options.token ||
-      process.env.GITHUB_CLOUD_BUILD_TOKEN ||
-      process.env.CLOUD_BUILD_GITHUB_TOKEN ||
-      ""
-  ).trim();
+  const token = resolveEffectiveServerCloudToken(options.token);
   if (!token) {
     throw new Error("يرجى إدخال رمز GitHub Token أولاً.");
   }
