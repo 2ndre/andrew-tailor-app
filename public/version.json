@@ -1,12 +1,12 @@
 {
-  "version": "4.0.10",
-  "buildCode": 40010,
-  "swCacheVersion": 40,
-  "updatedAt": "2026-12-31T22:05:51.223Z",
+  "version": "4.0.11",
+  "buildCode": 40011,
+  "swCacheVersion": 41,
+  "updatedAt": "2026-12-31T22:06:19.769Z",
   "platforms": {
-    "web": "4.0.10",
-    "electron": "4.0.10",
-    "android": "4.0.10 (40010)",
-    "ios": "4.0.10 (40010)"
+    "web": "4.0.11",
+    "electron": "4.0.11",
+    "android": "4.0.11 (40011)",
+    "ios": "4.0.11 (40011)"
   }
 }
