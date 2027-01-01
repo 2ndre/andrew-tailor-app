@@ -485,10 +485,11 @@ export const renderHtmlToImage = async (
       }
     }
 
-    // Inject base font and rendering CSS
+    // Inject base font and rendering CSS (only import remote Google Fonts when online so offline Android WebView never stalls or swaps mid-capture)
+    const isOnlineForFonts = typeof navigator === "undefined" || navigator.onLine !== false;
     const fontStyleEl = doc.createElement("style");
     fontStyleEl.textContent = `
-      @import url('${PRINT_GOOGLE_FONTS_URL}');
+      ${isOnlineForFonts ? `@import url('${PRINT_GOOGLE_FONTS_URL}');` : ""}
       
       *, *::before, *::after {
         letter-spacing: normal !important;
@@ -511,7 +512,11 @@ export const renderHtmlToImage = async (
       .label-card .field-value, .label-card .notes-value, .label-card .qr-name, .label-card .name-text {
         white-space: normal !important;
         letter-spacing: normal !important;
-        word-spacing: normal !important;
+        word-spacing: 0.06em !important;
+      }
+      .label-card .amount-value, .label-card .qr-price, .label-card .price-text {
+        letter-spacing: normal !important;
+        word-spacing: 0.16em !important;
       }
       .field-value:not(.label-card .field-value),
       .notes-value:not(.label-card .notes-value),
@@ -1557,7 +1562,10 @@ const executePrintDocument = async (options: PrintOptions) => {
             .querySelectorAll(".barcode-word, .barcode-ltr-run, .barcode-word-ltr")
             .forEach((spanEl) => {
               if (!spanEl.classList.contains("barcode-word-last")) {
-                spanEl.after(parsedDoc.createTextNode(" "));
+                const next = spanEl.nextSibling;
+                if (!next || next.nodeType !== Node.TEXT_NODE || !/^\s+$/.test(next.nodeValue || "")) {
+                  spanEl.after(parsedDoc.createTextNode(" "));
+                }
               }
             });
           payLoadText = parsedDoc.body?.textContent || finalHtmlContent;
@@ -1837,7 +1845,11 @@ const executePrintDocument = async (options: PrintOptions) => {
       .label-card .field-value, .label-card .notes-value, .label-card .qr-name, .label-card .name-text {
         white-space: normal !important;
         letter-spacing: normal !important;
-        word-spacing: normal !important;
+        word-spacing: 0.06em !important;
+      }
+      .label-card .amount-value, .label-card .qr-price, .label-card .price-text {
+        letter-spacing: normal !important;
+        word-spacing: 0.16em !important;
       }
       .field-value:not(.label-card .field-value),
       .notes-value:not(.label-card .notes-value),

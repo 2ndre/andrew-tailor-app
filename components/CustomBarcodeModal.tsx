@@ -29,6 +29,7 @@ import {
   resolveFontWeight,
   resolveLinearBarcodePayload,
   splitBarcodeWordsIntoRuns,
+  wrapBarcodeWordSpacingInDocument,
 } from "../services/printStylesHelper";
 import {
   getWindowPrintConfig,
@@ -83,32 +84,36 @@ const renderSpacedPreviewText = (
 
           if (run.isLtr && run.words.length > 1) {
             return (
-              <span
-                key={`run-${rIdx}`}
-                dir="ltr"
-                className="inline-block align-baseline max-w-full"
-                style={{ unicodeBidi: "isolate", ...rtlMarginStyle }}
-              >
-                {run.words.map((w, wIdx) => {
-                  const isLastWord = wIdx === run.words.length - 1;
-                  const longClass =
-                    w.length > 18
-                      ? "inline whitespace-normal break-words"
-                      : "inline-block whitespace-nowrap";
-                  return (
-                    <span
-                      key={`w-${wIdx}`}
-                      className={`${longClass} align-baseline max-w-full`}
-                      style={{
-                        marginLeft: 0,
-                        marginRight: isLastWord ? 0 : BARCODE_WORD_GAP_EM,
-                      }}
-                    >
-                      {shapeDigitsText(w, digitStyle)}
-                    </span>
-                  );
-                })}
-              </span>
+              <React.Fragment key={`run-${rIdx}`}>
+                <span
+                  dir="ltr"
+                  className="inline-block align-baseline max-w-full"
+                  style={{ unicodeBidi: "isolate", ...rtlMarginStyle }}
+                >
+                  {run.words.map((w, wIdx) => {
+                    const isLastWord = wIdx === run.words.length - 1;
+                    const longClass =
+                      w.length > 18
+                        ? "inline whitespace-normal break-words"
+                        : "inline-block whitespace-nowrap";
+                    return (
+                      <React.Fragment key={`w-${wIdx}`}>
+                        <span
+                          className={`${longClass} align-baseline max-w-full`}
+                          style={{
+                            marginLeft: 0,
+                            marginRight: isLastWord ? 0 : BARCODE_WORD_GAP_EM,
+                          }}
+                        >
+                          {shapeDigitsText(w, digitStyle)}
+                        </span>
+                        {!isLastWord && " "}
+                      </React.Fragment>
+                    );
+                  })}
+                </span>
+                {(!isLastRun || hasTrailingSpace) && " "}
+              </React.Fragment>
             );
           }
 
@@ -118,14 +123,16 @@ const renderSpacedPreviewText = (
               ? "inline whitespace-normal break-words"
               : "inline-block whitespace-nowrap";
           return (
-            <span
-              key={`run-${rIdx}`}
-              dir={run.isLtr ? "ltr" : undefined}
-              className={`${longClass} align-baseline max-w-full`}
-              style={rtlMarginStyle}
-            >
-              {shapeDigitsText(word, digitStyle)}
-            </span>
+            <React.Fragment key={`run-${rIdx}`}>
+              <span
+                dir={run.isLtr ? "ltr" : undefined}
+                className={`${longClass} align-baseline max-w-full`}
+                style={rtlMarginStyle}
+              >
+                {shapeDigitsText(word, digitStyle)}
+              </span>
+              {(!isLastRun || hasTrailingSpace) && " "}
+            </React.Fragment>
           );
         })}
       </React.Fragment>
@@ -490,6 +497,7 @@ const CustomBarcodeModal: React.FC<CustomBarcodeModalProps> = ({
         useCORS: true,
         logging: false,
         onclone: (clonedDoc) => {
+          wrapBarcodeWordSpacingInDocument(clonedDoc);
           applyDigitShapingToDocument(
             clonedDoc,
             getActiveDigitStyle(settings?.numberFormatStyle)

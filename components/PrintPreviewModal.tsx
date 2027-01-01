@@ -1535,7 +1535,11 @@ const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 .label-card .field-value, .label-card .notes-value, .label-card .qr-name, .label-card .name-text {
                     white-space: normal !important;
                     letter-spacing: normal !important;
-                    word-spacing: normal !important;
+                    word-spacing: 0.06em !important;
+                }
+                .label-card .amount-value, .label-card .qr-price, .label-card .price-text {
+                    letter-spacing: normal !important;
+                    word-spacing: 0.16em !important;
                 }
                 ${!isBarcodeDoc ? `
                 .field-value, .notes-value, .qr-name, .name-text {

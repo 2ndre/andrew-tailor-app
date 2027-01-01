@@ -1011,36 +1011,42 @@ export const PrintDesignSettingsCard: React.FC<PrintDesignSettingsCardProps> = (
                                     : { marginLeft: BARCODE_WORD_GAP_EM, marginRight: 0 };
                                   if (run.isLtr && run.words.length > 1) {
                                     return (
-                                      <span
-                                        key={`b-run-${rIdx}`}
-                                        dir="ltr"
-                                        className="inline-block align-baseline max-w-full"
-                                        style={{ unicodeBidi: "isolate", ...rtlMarginStyle }}
-                                      >
-                                        {run.words.map((w, wIdx) => (
-                                          <span
-                                            key={`b-w-${wIdx}`}
-                                            className="inline-block whitespace-nowrap align-baseline"
-                                            style={{
-                                              marginLeft: 0,
-                                              marginRight: wIdx === run.words.length - 1 ? 0 : BARCODE_WORD_GAP_EM,
-                                            }}
-                                          >
-                                            {shapeDigitsText(w, digitStyle)}
-                                          </span>
-                                        ))}
-                                      </span>
+                                      <React.Fragment key={`b-run-${rIdx}`}>
+                                        <span
+                                          dir="ltr"
+                                          className="inline-block align-baseline max-w-full"
+                                          style={{ unicodeBidi: "isolate", ...rtlMarginStyle }}
+                                        >
+                                          {run.words.map((w, wIdx) => (
+                                            <React.Fragment key={`b-w-${wIdx}`}>
+                                              <span
+                                                className="inline-block whitespace-nowrap align-baseline"
+                                                style={{
+                                                  marginLeft: 0,
+                                                  marginRight: wIdx === run.words.length - 1 ? 0 : BARCODE_WORD_GAP_EM,
+                                                }}
+                                              >
+                                                {shapeDigitsText(w, digitStyle)}
+                                              </span>
+                                              {wIdx < run.words.length - 1 && " "}
+                                            </React.Fragment>
+                                          ))}
+                                        </span>
+                                        {!isLastRun && " "}
+                                      </React.Fragment>
                                     );
                                   }
                                   return (
-                                    <span
-                                      key={`b-run-${rIdx}`}
-                                      dir={run.isLtr ? "ltr" : undefined}
-                                      className="inline-block whitespace-nowrap align-baseline"
-                                      style={rtlMarginStyle}
-                                    >
-                                      {shapeDigitsText(run.words[0], digitStyle)}
-                                    </span>
+                                    <React.Fragment key={`b-run-${rIdx}`}>
+                                      <span
+                                        dir={run.isLtr ? "ltr" : undefined}
+                                        className="inline-block whitespace-nowrap align-baseline"
+                                        style={rtlMarginStyle}
+                                      >
+                                        {shapeDigitsText(run.words[0], digitStyle)}
+                                      </span>
+                                      {!isLastRun && " "}
+                                    </React.Fragment>
                                   );
                                 });
                               })()}
