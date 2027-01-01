@@ -85,15 +85,23 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
-        manualChunks: {
-          "vendor-ui": ["lucide-react"],
-          "vendor-db": ["dexie", "idb-keyval"],
-          "vendor-capacitor": [
-            "@capacitor/core",
-            "@capacitor/app",
-            "@capacitor/preferences",
-            "@capacitor/filesystem",
-          ],
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("firebase") || id.includes("@firebase")) return "vendor-firebase";
+          if (
+            id.includes("@zxing/library") ||
+            id.includes("jsbarcode") ||
+            id.includes("qrcode")
+          ) {
+            return "vendor-barcode";
+          }
+          if (id.includes("html2canvas")) return "vendor-canvas";
+          if (id.includes("libsodium-wrappers") || id.includes("fflate")) return "vendor-crypto";
+          if (id.includes("lucide-react")) return "vendor-ui";
+          if (id.includes("dexie") || id.includes("idb-keyval")) return "vendor-db";
+          if (id.includes("@capacitor/") || id.includes("@capgo/") || id.includes("@codetrix-studio/")) {
+            return "vendor-capacitor";
+          }
         },
       },
     },

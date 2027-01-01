@@ -8,6 +8,7 @@ import {
   SalesRecord,
 } from "../types";
 import { normalizeScannedBarcode } from "./barcodeHardwareService";
+import { escapeHtml } from "./sharedUtils";
 import { convertLogoToBlackDataUrl } from "./printService";
 import {
   generateLinearBarcodeDataUrl,
@@ -19,15 +20,7 @@ const ACTIVE_SHIFT_KEY = "andrew_pos_active_shift_v1";
 const SHIFT_HISTORY_KEY = "andrew_pos_shift_history_v1";
 const STOCKTAKING_DRAFT_KEY = "andrew_stocktaking_draft_v1";
 
-export const escapeHtml = (unsafe: string | number | undefined | null): string => {
-  if (unsafe === undefined || unsafe === null) return "";
-  return String(unsafe)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-};
+export { escapeHtml };
 
 export const paymentMethodLabel = (method: string): string => {
   switch (method) {

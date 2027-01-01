@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
+import android.print.PrintJob;
 import android.print.PrintManager;
 import android.util.Base64;
 import android.webkit.WebSettings;
@@ -42,6 +43,8 @@ public class MainActivity extends BridgeActivity {
     public static final String KEY_PENDING_SHORTCUT = "pending_shortcut";
 
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
+    private WebView activePrintWebView = null;
+    private PrintJob activePrintJob = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -54,6 +57,7 @@ public class MainActivity extends BridgeActivity {
         // Register JavaScript Interface for native printing when WebView bridge is available
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
+            webView.getSettings().setSaveFormData(false);
             // Prevent Android WebView from showing its oversized grey default play-button poster on <video> elements
             webView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
                 @Override
@@ -87,6 +91,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        cleanupFinishedPrintWebView(false);
         BackgroundNotificationPlugin.applySavedBrandWindowColors(this);
     }
 
@@ -113,6 +118,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        cleanupFinishedPrintWebView(true);
         CloudSyncForegroundService.handoffJsSyncToNative(getApplicationContext());
         shareExecutor.shutdownNow();
         super.onDestroy();
@@ -326,12 +332,37 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void cleanupFinishedPrintWebView(boolean force) {
+        if (activePrintWebView == null) return;
+        boolean shouldDestroy = force;
+        if (!shouldDestroy && activePrintJob != null) {
+            try {
+                shouldDestroy = activePrintJob.isCompleted() || activePrintJob.isCancelled() || activePrintJob.isFailed();
+            } catch (Exception ignored) {
+                shouldDestroy = true;
+            }
+        }
+        if (!shouldDestroy) return;
+        try {
+            activePrintWebView.stopLoading();
+            activePrintWebView.loadUrl("about:blank");
+            activePrintWebView.clearHistory();
+            activePrintWebView.removeAllViews();
+            activePrintWebView.destroy();
+        } catch (Exception ignored) {}
+        activePrintWebView = null;
+        activePrintJob = null;
+    }
+
     private void startPrintJob(String htmlContent, String jobName, String paperSize) {
         if (isFinishing() || isDestroyed()) return;
         PrintManager printManager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
         if (printManager == null) return;
 
+        cleanupFinishedPrintWebView(true);
+
         final WebView printWebView = new WebView(this);
+        activePrintWebView = printWebView;
         WebSettings settings = printWebView.getSettings();
         settings.setJavaScriptEnabled(false);
         settings.setAllowFileAccess(false);
@@ -376,7 +407,7 @@ public class MainActivity extends BridgeActivity {
                 }
                 String safeJob = (jobName != null && !jobName.trim().isEmpty()) ? jobName.trim() : "AndrewPrintJob";
                 PrintDocumentAdapter printAdapter = printWebView.createPrintDocumentAdapter(safeJob);
-                printManager.print(safeJob, printAdapter, attrBuilder.build());
+                activePrintJob = printManager.print(safeJob, printAdapter, attrBuilder.build());
             }
         });
 

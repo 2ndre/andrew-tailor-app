@@ -12,6 +12,7 @@ import {
   AppNotification,
   GalleryItem,
 } from "../types";
+import { normalizeSearchDigits } from "../services/sharedUtils";
 
 class AndrewDatabase extends Dexie {
   orders!: Table<Order, string>;
@@ -73,12 +74,6 @@ export const initSettings = async (defaultSettings: AppSettings) => {
 export const getOrdersByStatus = async (status: string) => {
   return await db.orders.where("status").equals(status).toArray();
 };
-
-const normalizeSearchDigits = (val: string): string =>
-  val
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
-    .toLowerCase();
 
 export const searchOrders = async (query: string) => {
   const q = normalizeSearchDigits((query || "").trim());

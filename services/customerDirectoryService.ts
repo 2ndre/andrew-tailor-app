@@ -2,6 +2,7 @@ import * as QRCode from "qrcode";
 import { AppSettings, Customer, GalleryItem, Order, OrderStatus, SalesRecord } from "../types";
 import { normalizeScannedBarcode } from "./barcodeHardwareService";
 import { generateLinearBarcodeDataUrl, getBarcodeDynamicCss, getPrintFontsLink } from "./printStylesHelper";
+import { escapeHtml } from "./sharedUtils";
 
 export interface CustomerHistoryEntry {
   type: "order" | "sale";
@@ -65,15 +66,7 @@ function phonesMatch(digitsA: string, digitsB: string): boolean {
   return Boolean(tailA && tailB && (tailA === tailB || tailA.endsWith(tailB) || tailB.endsWith(tailA)));
 }
 
-export function escapeHtml(value: string | number | undefined | null): string {
-  const str = String(value ?? "");
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+export { escapeHtml };
 
 export function getCustomerLevel(spent: number): CustomerTierInfo {
   if (spent > 5000) {

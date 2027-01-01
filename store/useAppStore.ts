@@ -5,6 +5,7 @@ import { Order, Note, Employee, InventoryItem, Expense, SalesRecord, AppSettings
 import { loadSettings, saveSettings as persistSettingsToLocal } from '../services/settingsService';
 import { playCancel, playNotification } from '../services/audioService';
 import { updateDynamicAppIcon } from '../services/dynamicIconService';
+import { safeTimestampMs } from '../services/sharedUtils';
 
 interface DialogState {
   isOpen: boolean;
@@ -111,12 +112,6 @@ const checkInitialLocked = (): boolean => {
   return false;
 };
 
-const safeTimestamp = (value?: string): number => {
-  if (!value) return 0;
-  const ms = new Date(value).getTime();
-  return Number.isFinite(ms) ? ms : 0;
-};
-
 export const useAppStore = create<AppState>((set, get) => ({
   orders: [],
   notes: [],
@@ -154,7 +149,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ]);
         
         set({
-            orders: orders.sort((a, b) => safeTimestamp(b.receivedDate) - safeTimestamp(a.receivedDate)),
+            orders: orders.sort((a, b) => safeTimestampMs(b.receivedDate) - safeTimestampMs(a.receivedDate)),
             notes,
             employees,
             inventory,
@@ -162,8 +157,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             sales,
             customers, // Added customers here
             heldOrders,
-            notifications: notifications.sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt)),
-            galleryItems: (galleryItems || []).sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt)),
+            notifications: notifications.sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt)),
+            galleryItems: (galleryItems || []).sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt)),
             settings: dbSettings || get().settings,
             isLoading: false
         });
@@ -219,7 +214,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       await db.galleryItems.put(entry);
       set(state => ({
           galleryItems: [entry, ...state.galleryItems.filter(g => g.id !== entry.id)]
-              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+              .sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt))
       }));
   },
 
@@ -252,7 +247,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
       });
       set({
-          galleryItems: [...updated].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+          galleryItems: [...updated].sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt))
       });
   },
 
@@ -352,7 +347,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Optimistic state update to immediately block concurrent duplicates
       set(state => ({ 
           notifications: [newNotification, ...state.notifications.filter(n => n.id !== newNotification.id)]
-              .sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt))
+              .sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt))
       }));
 
       // Persist to database
@@ -375,7 +370,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set(state => ({
           notifications: state.notifications
               .map(n => (n.id === id ? { ...n, ...updatedFields } : n))
-              .sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt))
+              .sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt))
       }));
 
       const existing = await db.notifications.get(id);

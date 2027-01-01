@@ -58,15 +58,7 @@ import {
   syncAllScheduledNotifications,
 } from "../services/notificationSchedulerService";
 
-const escapeHtml = (unsafe: string | number | undefined | null): string => {
-  if (unsafe === undefined || unsafe === null) return "";
-  return String(unsafe)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-};
+import { escapeHtml } from "../services/sharedUtils";
 
 interface NotesModalProps {
   isOpen: boolean;

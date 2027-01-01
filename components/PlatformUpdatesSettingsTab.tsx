@@ -124,27 +124,7 @@ const PLATFORM_LABELS: Record<RuntimePlatformKind, string> = {
 
 type RunFilterKind = "all" | "active" | "failed" | "success";
 
-const formatBytes = (bytes?: number | null, digitStyle: "western" | "eastern" = "western"): string => {
-  if (!bytes || bytes <= 0) return formatDigits("0 KB", digitStyle);
-  if (bytes < 1024 * 1024) {
-    return `${formatDigits((bytes / 1024).toFixed(0), digitStyle)} KB`;
-  }
-  return `${formatDigits((bytes / (1024 * 1024)).toFixed(2), digitStyle)} MB`;
-};
-
-const formatDateShort = (iso?: string | null): string => {
-  if (!iso) return "غير محدد";
-  try {
-    return new Date(iso).toLocaleString("ar-EG", {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
-};
+import { formatBytes, formatDateShort } from "../services/sharedUtils";
 
 const formatElapsedShort = (
   isoStart?: string | null,

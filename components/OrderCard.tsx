@@ -38,8 +38,9 @@ import { exportOrder } from "../services/storageService";
 import { loadSettings } from "../services/settingsService";
 import { convertLogoToBlackDataUrl } from "../services/printService";
 import ConfirmModal from "./ConfirmModal";
-import PrintPreviewModal, { PaperSize } from "./PrintPreviewModal";
-import ImageViewerModal from "./ImageViewerModal";
+import type { PaperSize } from "./PrintPreviewModal";
+const PrintPreviewModal = React.lazy(() => import("./PrintPreviewModal"));
+const ImageViewerModal = React.lazy(() => import("./ImageViewerModal"));
 import * as QRCode from "qrcode";
 import { Capacitor } from "@capacitor/core";
 import { Filesystem, Directory } from "@capacitor/filesystem";
@@ -66,6 +67,7 @@ interface OrderCardProps {
   appName?: string;
   appDescription?: string;
   allOrders?: Order[];
+  customerTotalSpent?: number;
   onEdit: (order: Order) => void;
   onDelete: (id: string) => void;
   onStatusChange: (id: string, newStatus: OrderStatus) => void;
@@ -99,6 +101,7 @@ const OrderCard: React.FC<OrderCardProps> = ({
   appName,
   appDescription,
   allOrders,
+  customerTotalSpent,
   onEdit,
   onDelete,
   onStatusChange,
@@ -170,12 +173,15 @@ const OrderCard: React.FC<OrderCardProps> = ({
   const remaining = price - discount - deposit;
 
   const loyaltyPoints = useMemo(() => {
+    if (typeof customerTotalSpent === "number") {
+      return Math.floor(customerTotalSpent / 100);
+    }
     if (!allOrders) return 0;
     const totalSpent = allOrders
       .filter((o) => o.customerName === order.customerName)
       .reduce((sum, o) => sum + (parseFloat(o.deposit) || 0), 0);
     return Math.floor(totalSpent / 100);
-  }, [allOrders, order.customerName]);
+  }, [customerTotalSpent, allOrders, order.customerName]);
 
   const getStatusColor = (status: OrderStatus) => {
     switch (status) {
@@ -1259,70 +1265,78 @@ const OrderCard: React.FC<OrderCardProps> = ({
       {previewImageIndex !== null &&
         order.images &&
         order.images.length > 0 && (
-          <ImageViewerModal
-            images={order.images}
-            initialIndex={previewImageIndex}
-            onClose={() => setPreviewImageIndex(null)}
-            onDownload={handleDownloadImage}
-            onShare={handleShareImage}
-          />
+          <React.Suspense fallback={null}>
+            <ImageViewerModal
+              images={order.images}
+              initialIndex={previewImageIndex}
+              onClose={() => setPreviewImageIndex(null)}
+              onDownload={handleDownloadImage}
+              onShare={handleShareImage}
+            />
+          </React.Suspense>
         )}
 
-      <PrintPreviewModal
-        isOpen={isPreviewOpen}
-        onClose={() => setIsPreviewOpen(false)}
-        htmlContent={previewContent}
-        title={previewTitle}
-        category={
-          previewTitle.includes("ملصق") || previewTitle.includes("باركود")
-            ? "barcode"
-            : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
-            ? "thermal"
-            : "document"
-        }
-        windowContext={
-          previewTitle.includes("ملصق") || previewTitle.includes("باركود")
-            ? "order_barcode"
-            : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
-            ? "order_thermal"
-            : "order_invoice"
-        }
-        defaultFormat={previewFormat}
-        onConfirmPrint={() => {
-          setIsPreviewOpen(false);
-        }}
-        customActions={
-          previewTitle.includes("ملصق") ? (
-            <button
-              onClick={() => {
-                // Toggle barcode type
-                setBarcodeType((prev) => (prev === "qr" ? "linear" : "qr"));
-                // Note: The useEffect will catch this change and regenerate content
-              }}
-              className="p-2 text-indigo-400 hover:bg-slate-700 hover:text-white rounded-lg transition border border-transparent hover:border-slate-600"
-              title={
-                barcodeType === "qr" ? "تحويل لباركود خطي" : "تحويل لباركود QR"
-              }
-            >
-              {barcodeType === "linear" ? (
-                <QrCode size={18} />
-              ) : (
-                <Barcode size={18} />
-              )}
-            </button>
-          ) : null
-        }
-      />
+      {isPreviewOpen && (
+        <React.Suspense fallback={null}>
+          <PrintPreviewModal
+            isOpen={isPreviewOpen}
+            onClose={() => setIsPreviewOpen(false)}
+            htmlContent={previewContent}
+            title={previewTitle}
+            category={
+              previewTitle.includes("ملصق") || previewTitle.includes("باركود")
+                ? "barcode"
+                : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
+                ? "thermal"
+                : "document"
+            }
+            windowContext={
+              previewTitle.includes("ملصق") || previewTitle.includes("باركود")
+                ? "order_barcode"
+                : previewTitle.includes("حرار") || previewTitle.includes("بون") || previewTitle.includes("إيصال")
+                ? "order_thermal"
+                : "order_invoice"
+            }
+            defaultFormat={previewFormat}
+            onConfirmPrint={() => {
+              setIsPreviewOpen(false);
+            }}
+            customActions={
+              previewTitle.includes("ملصق") ? (
+                <button
+                  onClick={() => {
+                    // Toggle barcode type
+                    setBarcodeType((prev) => (prev === "qr" ? "linear" : "qr"));
+                    // Note: The useEffect will catch this change and regenerate content
+                  }}
+                  className="p-2 text-indigo-400 hover:bg-slate-700 hover:text-white rounded-lg transition border border-transparent hover:border-slate-600"
+                  title={
+                    barcodeType === "qr" ? "تحويل لباركود خطي" : "تحويل لباركود QR"
+                  }
+                >
+                  {barcodeType === "linear" ? (
+                    <QrCode size={18} />
+                  ) : (
+                    <Barcode size={18} />
+                  )}
+                </button>
+              ) : null
+            }
+          />
+        </React.Suspense>
+      )}
 
-      <ConfirmModal
-        isOpen={showRevertModal}
-        title="إعادة الطلب للعمل"
-        message="هل أنت متأكد من إعادة هذا الطلب إلى حالة 'جاري العمل'؟"
-        confirmText="نعم، إعادة"
-        variant="danger"
-        onConfirm={handleRevert}
-        onCancel={() => setShowRevertModal(false)}
-      />
+      {showRevertModal && (
+        <ConfirmModal
+          isOpen={showRevertModal}
+          title="إعادة الطلب للعمل"
+          message="هل أنت متأكد من إعادة هذا الطلب إلى حالة 'جاري العمل'؟"
+          confirmText="نعم، إعادة"
+          variant="danger"
+          onConfirm={handleRevert}
+          onCancel={() => setShowRevertModal(false)}
+        />
+      )}
     </>
   );
 };

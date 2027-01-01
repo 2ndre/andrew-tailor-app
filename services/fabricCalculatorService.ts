@@ -1,4 +1,5 @@
 import { formatDigits } from "../types";
+import { escapeHtml } from "./sharedUtils";
 
 export type GarmentType =
   | "trousers"
@@ -856,14 +857,6 @@ export const generateCutListSummaryText = (
 
   return lines.join("\n");
 };
-
-const escapeHtml = (str: string): string =>
-  String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 
 /**
  * توليد كود HTML منسق لطباعة كشف قص القماش (حراري 80mm أو A4/A5)
