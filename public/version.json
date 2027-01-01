@@ -1,8 +1,8 @@
 {
   "version": "4.0.14",
   "buildCode": 40014,
-  "swCacheVersion": 41,
-  "updatedAt": "2027-01-01T10:20:23.552Z",
+  "swCacheVersion": 40,
+  "updatedAt": "2027-01-01T10:33:05.164Z",
   "platforms": {
     "web": "4.0.14",
     "electron": "4.0.14",
