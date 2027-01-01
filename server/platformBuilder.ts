@@ -1236,7 +1236,7 @@ export async function createPlatformDownloadArtifact(
         "  cancel-in-progress: true",
         "jobs:",
         "  build:",
-        "    runs-on: macos-15",
+        "    runs-on: macos-15-intel",
         "    timeout-minutes: 35",
         "    env:",
         "      COCOAPODS_DISABLE_STATS: \"1\"",

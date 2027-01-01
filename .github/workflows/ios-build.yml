@@ -14,14 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 35
-    env:
-      COCOAPODS_DISABLE_STATS: "1"
-      LANG: en_US.UTF-8
-      LC_ALL: en_US.UTF-8
-
+  prepare_web:
+    name: Type check & Build Web App (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,14 +37,52 @@ jobs:
       - name: Build Web App
         run: npm run build
 
+      - name: Upload Web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-web-dist
+          path: dist
+          retention-days: 1
+          if-no-files-found: error
+
+  build_ios:
+    name: Build iOS IPA (macos-15-intel)
+    needs: prepare_web
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    env:
+      COCOAPODS_DISABLE_STATS: "1"
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-web-dist
+          path: dist
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies (for Capacitor iOS pods)
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
       - name: Cache CocoaPods
         uses: actions/cache@v4
         with:
           path: |
             ~/.cocoapods/repos
             ~/Library/Caches/CocoaPods
-          key: cocoapods-${{ runner.os }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json') }}
+          key: cocoapods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json', 'package.json') }}
           restore-keys: |
+            cocoapods-${{ runner.os }}-${{ runner.arch }}-
             cocoapods-${{ runner.os }}-
 
       - name: Prepare & Sync iOS Project (CocoaPods)
@@ -168,6 +202,7 @@ jobs:
         with:
           name: Andrew-Tailor-iOS-IPA
           path: build/*.ipa
+          overwrite: true
           if-no-files-found: error
 
       - name: Publish Direct IPA to GitHub Release
@@ -186,4 +221,183 @@ jobs:
             sleep 3
           done
           exit 1
+
+  build_ios_fallback:
+    name: Build iOS IPA Fallback (macos-15 arm64)
+    needs: [prepare_web, build_ios]
+    if: ${{ always() && needs.prepare_web.result == 'success' && (needs.build_ios.result == 'failure' || needs.build_ios.result == 'cancelled') }}
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      COCOAPODS_DISABLE_STATS: "1"
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-web-dist
+          path: dist
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies (for Capacitor iOS pods)
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cocoapods/repos
+            ~/Library/Caches/CocoaPods
+          key: cocoapods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json', 'package.json') }}
+          restore-keys: |
+            cocoapods-${{ runner.os }}-${{ runner.arch }}-
+            cocoapods-${{ runner.os }}-
+
+      - name: Prepare & Sync iOS Project (CocoaPods)
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcode-select -p || true
+          xcodebuild -version || true
+          swift --version || true
+          pod --version || true
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          npx cap copy ios
+          cd ios/App
+          if [ ! -f "Podfile" ]; then
+            echo "::error::ios/App/Podfile not found"
+            exit 1
+          fi
+          rm -rf Pods Podfile.lock
+          if ! pod install --no-repo-update; then
+            rm -rf Pods Podfile.lock
+            pod install || (rm -rf Pods Podfile.lock && pod install --repo-update)
+          fi
+          if [ ! -f "App.xcworkspace/contents.xcworkspacedata" ]; then
+            echo "::error::App.xcworkspace/contents.xcworkspacedata not found after CocoaPods install"
+            exit 1
+          fi
+          if [ ! -f "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig" ]; then
+            echo "::error::Pods-App.release.xcconfig not found after CocoaPods install"
+            exit 1
+          fi
+          if [ ! -f "App/public/index.html" ]; then
+            echo "::error::ios/App/App/public/index.html missing after cap copy ios"
+            exit 1
+          fi
+
+      - name: Build Unsigned iOS App Bundle
+        run: |
+          set -euo pipefail
+          rm -rf build/DerivedData build/Payload build/*.ipa /tmp/xcodebuild-ios.log
+          mkdir -p build
+          cd ios/App
+          set +e
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ../../build/DerivedData \
+            -jobs "$(sysctl -n hw.ncpu)" \
+            build \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            ONLY_ACTIVE_ARCH=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_BITCODE=NO \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            CLANG_ENABLE_EXPLICIT_MODULES=NO \
+            SWIFT_ENABLE_EXPLICIT_MODULES=NO \
+            CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES=YES \
+            CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER=NO \
+            GCC_WARN_INHIBIT_ALL_WARNINGS=YES \
+            GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
+            SWIFT_STRICT_CONCURRENCY=minimal \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/xcodebuild-ios.log
+          XC_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$XC_STATUS" -ne 0 ]; then
+            echo "::error::xcodebuild failed with status $XC_STATUS"
+            grep -E "(error:|fatal error:|BUILD FAILED|Undefined symbols|clang:|swiftc:|actool:|ibtool:|ld:)" /tmp/xcodebuild-ios.log | tail -n 80 || true
+            tail -n 120 /tmp/xcodebuild-ios.log || true
+            exit "$XC_STATUS"
+          fi
+
+      - name: Package IPA Payload
+        run: |
+          set -euo pipefail
+          APP_VER=$(node -e "console.log(require('./package.json').version || '1.0.0')")
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
+          APP_BUNDLE=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1 || true)
+          if [ -z "$APP_BUNDLE" ]; then
+            APP_BUNDLE=$(find build/DerivedData -name "*.app" -type d | head -n 1 || true)
+          fi
+          if [ -z "$APP_BUNDLE" ] || [ ! -d "$APP_BUNDLE" ]; then
+            echo "::error::Built .app bundle not found in DerivedData"
+            find build/DerivedData -maxdepth 4 2>/dev/null || true
+            exit 1
+          fi
+          if [ ! -f "$APP_BUNDLE/Info.plist" ] || [ ! -f "$APP_BUNDLE/public/index.html" ]; then
+            echo "::error::Compiled .app bundle is missing Info.plist or public/index.html"
+            ls -la "$APP_BUNDLE" || true
+            exit 1
+          fi
+          if [ ! -f "$APP_BUNDLE/Assets.car" ]; then
+            echo "::warning::Assets.car not found inside $APP_BUNDLE"
+          fi
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          ditto "$APP_BUNDLE" "build/Payload/$(basename "$APP_BUNDLE")"
+          IPA_NAME="Andrew-Tailor-v${APP_VER}-iOS-Unsigned.ipa"
+          cd build
+          zip -qry "$IPA_NAME" Payload
+          zip -T "$IPA_NAME"
+          test -s "$IPA_NAME"
+          ls -lh "$IPA_NAME"
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Andrew-Tailor-iOS-IPA
+          path: build/*.ipa
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Publish Direct IPA to GitHub Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${APP_VER}"
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" build/*.ipa --clobber && exit 0
+            else
+              gh release create "$TAG" build/*.ipa --title "Andrew Tailor $TAG" --notes "ملف آيفون IPA" --latest && exit 0
+              gh release upload "$TAG" build/*.ipa --clobber && exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+
 

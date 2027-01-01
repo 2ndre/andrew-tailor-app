@@ -100,7 +100,7 @@ npx cap copy ios
 2. من القائمة الجانبية اختر مشروع **App** -> ثم **Signing & Capabilities**:
    * فعّل **Automatically manage signing** واختر حساب المطور في **Team**.
    * تأكد من تفعيل **Background Modes** (`Background fetch`, `Background processing`, `Remote notifications`) و **Push Notifications** إذا كنت تستخدم تنبيهات سحابية.
-3. لإنتاج ملف IPA بدون جهاز ماك محلي، يمكنك تشغيل مسار العمل الجاهز `.github/workflows/ios-build.yml` عبر GitHub Actions (`macos-15`) لتحصل على ملف `Andrew-Tailor-vX.Y.Z-iOS-Unsigned.ipa`.
+3. لإنتاج ملف IPA بدون جهاز ماك محلي، يمكنك تشغيل مسار العمل الجاهز `.github/workflows/ios-build.yml` عبر GitHub Actions (`macos-15-intel` مع احتياطي تلقائي على `macos-15`) لتحصل على ملف `Andrew-Tailor-vX.Y.Z-iOS-Unsigned.ipa`.
 4. صل جهاز الآيفون عبر الكابل (أو اختر Simulator) واضغط **Run (▶)** لبناء وتشغيل التطبيق مباشرة.
 5. **في حال تصدير «حزمة مشروع آيفون (ZIP)» على macOS**: فك الضغط ثم شغّل `./Build_iOS_Xcode.sh` لتجهيز Pods وفتح `ios/App/App.xcworkspace` تلقائياً، أو `./Build_iOS_IPA.sh` لبناء ملف `Andrew-Tailor-vX.Y.Z-iOS-Unsigned.ipa` مباشرة داخل مجلد `build/`. 🍎✨
 

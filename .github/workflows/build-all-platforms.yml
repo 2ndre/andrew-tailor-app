@@ -229,7 +229,7 @@ jobs:
 
   ios:
     name: iOS IPA
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     env:
       COCOAPODS_DISABLE_STATS: "1"
@@ -255,8 +255,9 @@ jobs:
           path: |
             ~/.cocoapods/repos
             ~/Library/Caches/CocoaPods
-          key: cocoapods-${{ runner.os }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json') }}
+          key: cocoapods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/App/Podfile', 'package-lock.json', 'package.json') }}
           restore-keys: |
+            cocoapods-${{ runner.os }}-${{ runner.arch }}-
             cocoapods-${{ runner.os }}-
       - name: Prepare & Sync iOS Project (CocoaPods)
         run: |
@@ -372,6 +373,7 @@ jobs:
         with:
           name: Andrew-Tailor-iOS-IPA
           path: build/*.ipa
+          overwrite: true
           if-no-files-found: error
       - name: Publish Direct IPA to GitHub Release
         continue-on-error: true
