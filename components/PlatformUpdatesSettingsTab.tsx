@@ -38,6 +38,7 @@ import { AppSettings, formatDigits } from "../types";
 import { useAppStore } from "../store/useAppStore";
 import {
   APP_BUNDLE_VERSION,
+  DEFAULT_PUBLIC_GITHUB_REPO_SLUG,
   BuildEnvironmentInfo,
   BuildRunResult,
   BuildTargetId,
@@ -269,6 +270,9 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   const [downloadingArtifactId, setDownloadingArtifactId] = useState<number | null>(null);
   const [downloadingReleaseAssetId, setDownloadingReleaseAssetId] = useState<number | null>(null);
   const [downloadingLocalTarget, setDownloadingLocalTarget] = useState<DownloadPackageTargetId | null>(null);
+  const [publicInstallersLoading, setPublicInstallersLoading] = useState<boolean>(false);
+  const [installerBanner, setInstallerBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedInstallerErr, setCopiedInstallerErr] = useState<boolean>(false);
 
   const [versionSnapshot, setVersionSnapshot] = useState<MultiPlatformVersionSnapshot | null>(null);
   const [bumpingVersion, setBumpingVersion] = useState<VersionBumpKind | null>(null);
@@ -642,7 +646,8 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     if (!showBuildTools) {
       githubAutoVerifiedRef.current = true;
       if (formData.autoCheckUpdates === false) return;
-      const publicRepo = formData.githubRepoSlug?.trim() || "";
+      const publicRepo = formData.githubRepoSlug?.trim() || DEFAULT_PUBLIC_GITHUB_REPO_SLUG;
+      setPublicInstallersLoading(true);
       void checkGithubForAppUpdate({ repoSlug: publicRepo })
         .then((ghRes) => {
           if (ghRes) {
@@ -655,7 +660,10 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
             });
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          setPublicInstallersLoading(false);
+        });
       return;
     }
 
@@ -773,6 +781,43 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
     }
     return map;
   }, [cloudStatus]);
+
+  const readyDirectInstallers = useMemo(
+    () =>
+      [
+        {
+          id: "android" as const,
+          label: "أندرويد (APK)",
+          runtimeMatch: "android" as RuntimePlatformKind,
+          asset: githubUpdateResult?.apkAsset || null,
+          actionLabel: runtimePlatform === "android" ? "تنزيل وتثبيت" : "تنزيل",
+        },
+        {
+          id: "windows" as const,
+          label: "ويندوز / كمبيوتر (EXE)",
+          runtimeMatch: "electron" as RuntimePlatformKind,
+          asset: githubUpdateResult?.exeAsset || null,
+          actionLabel: runtimePlatform === "electron" ? "تنزيل وتشغيل" : "تنزيل",
+        },
+        {
+          id: "ios" as const,
+          label: "آيفون (IPA)",
+          runtimeMatch: "ios" as RuntimePlatformKind,
+          asset: githubUpdateResult?.ipaAsset || null,
+          actionLabel: "تنزيل",
+        },
+      ],
+    [
+      githubUpdateResult?.apkAsset,
+      githubUpdateResult?.exeAsset,
+      githubUpdateResult?.ipaAsset,
+      runtimePlatform,
+    ]
+  );
+
+  const publicReleasesUrl =
+    githubUpdateResult?.releasesUrl ||
+    `https://github.com/${githubUpdateResult?.repoSlug || formData.githubRepoSlug?.trim() || DEFAULT_PUBLIC_GITHUB_REPO_SLUG}/releases`;
 
   const activeRunByPlatform = useMemo(() => {
     const map: Partial<Record<"android" | "windows" | "ios", CloudBuildRunInfo>> = {};
@@ -967,6 +1012,7 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
 
     setCheckingUpdates(true);
     setUpdateCheckError("");
+    setInstallerBanner(null);
     emitAutoUpdateState({ checking: true, lastError: null });
     try {
       const token = showBuildTools ? cloudToken.trim() : "";
@@ -1783,10 +1829,27 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
   };
 
   const handleDownloadCloudReleaseAsset = async (asset: CloudReleaseAssetInfo) => {
-    const token = cloudToken.trim();
-    const repoSlug = effectiveRepoSlug || cloudStatus?.repoSlug || "";
-    if ((!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured) || !repoSlug) return;
+    const isPublicDownload = !showBuildTools;
+    const token = isPublicDownload ? "" : cloudToken.trim();
+    const repoSlug =
+      (isPublicDownload ? githubUpdateResult?.repoSlug : "") ||
+      effectiveRepoSlug ||
+      cloudStatus?.repoSlug ||
+      (isPublicDownload ? DEFAULT_PUBLIC_GITHUB_REPO_SLUG : "");
+    if (!isPublicDownload && (!token && !envInfo?.hasServerCloudToken && !serverVaultConfigured)) return;
+    if (!repoSlug && !asset.browserDownloadUrl) return;
 
+    const showFeedback = (banner: { ok: boolean; text: string }) => {
+      if (isPublicDownload) {
+        setInstallerBanner(banner);
+      } else {
+        setBuildBanner(banner);
+      }
+    };
+
+    if (isPublicDownload) {
+      setInstallerBanner(null);
+    }
     setDownloadingReleaseAssetId(asset.id);
     try {
       const res = await downloadCloudReleaseAsset({
@@ -1798,12 +1861,12 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
         browserDownloadUrl: asset.browserDownloadUrl,
       });
       if (res.needsInstallPermission) {
-        setBuildBanner({
+        showFeedback({
           ok: false,
           text: `تم تنزيل (${res.filename}). يرجى تفعيل «السماح بتثبيت التطبيقات من هذا المصدر» في الإعدادات التي فُتحت الآن، ثم اضغط تنزيل/تثبيت مرة أخرى.`,
         });
       } else if (res.launchedInstaller) {
-        setBuildBanner({
+        showFeedback({
           ok: true,
           text:
             runtimePlatform === "android"
@@ -1811,13 +1874,13 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
               : `تم تنزيل (${res.filename}) وتشغيل مثبّت النظام بنجاح.`,
         });
       } else {
-        setBuildBanner({
+        showFeedback({
           ok: true,
           text: `تم تنزيل (${res.filename}) بنجاح.`,
         });
       }
     } catch (err: any) {
-      setBuildBanner({
+      showFeedback({
         ok: false,
         text: err?.message || "تعذر تنزيل ملف التثبيت.",
       });
@@ -2492,6 +2555,215 @@ export const PlatformUpdatesSettingsTab: React.FC<PlatformUpdatesSettingsTabProp
           </div>
         </div>
       </section>
+
+      {/* Direct Ready Installers (standalone / converted Android, Windows, iOS, Web apps) */}
+      {!showBuildTools && (
+        <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 md:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-700">
+            <div className="space-y-0.5">
+              <h3 className="text-base md:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <PackageCheck size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>ملفات التثبيت المباشرة الجاهزة</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                آخر ملفات التثبيت المنشورة لأندرويد وكمبيوتر ويندوز وآيفون للتنزيل أو التثبيت المباشر.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={checkingUpdates || publicInstallersLoading}
+                onClick={() => void handleCheckGithubUpdates()}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60 whitespace-nowrap"
+              >
+                {checkingUpdates || publicInstallersLoading ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                <span>تحديث القائمة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(publicReleasesUrl)}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap"
+              >
+                <ExternalLink size={14} />
+                <span>صفحة الإصدارات</span>
+              </button>
+            </div>
+          </div>
+
+          {installerBanner && (
+            <div
+              className={`p-3 rounded-xl border flex items-start justify-between gap-2 text-xs font-bold ${
+                installerBanner.ok
+                  ? "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200"
+                  : "bg-red-50/80 dark:bg-red-950/30 border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300"
+              }`}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                {installerBanner.ok ? (
+                  <CheckCircle2 size={16} className="shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                )}
+                <span className="break-words leading-relaxed">{installerBanner.text}</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {!installerBanner.ok && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyTextSafely(installerBanner.text).then((ok) => {
+                        if (ok) {
+                          setCopiedInstallerErr(true);
+                          setTimeout(() => setCopiedInstallerErr(false), 1800);
+                        }
+                      });
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-800 border border-red-200 dark:border-red-800 text-[10px] font-bold flex items-center gap-1"
+                  >
+                    {copiedInstallerErr ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                    <span>{copiedInstallerErr ? "نُسخ" : "نسخ"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="إغلاق الرسالة"
+                  onClick={() => setInstallerBanner(null)}
+                  className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {githubUpdateResult?.reason === "rate_limited" && (
+            <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs font-bold text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <AlertTriangle size={16} className="shrink-0" />
+              <span>{githubUpdateResult.message}</span>
+            </div>
+          )}
+
+          {!githubUpdateResult && (publicInstallersLoading || checkingUpdates || autoUpdateState.checking) ? (
+            <div className="py-6 flex items-center justify-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400">
+              <Loader2 size={16} className="animate-spin text-emerald-600 dark:text-emerald-400" />
+              <span>جاري تحميل ملفات التثبيت المباشرة...</span>
+            </div>
+          ) : !githubUpdateResult && formData.autoCheckUpdates === false ? (
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                البحث التلقائي متوقف حالياً. اضغط لتحميل روابط ملفات التثبيت الجاهزة لأندرويد وويندوز وآيفون.
+              </p>
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={() => void handleCheckGithubUpdates()}
+                className="min-h-[40px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 transition disabled:opacity-60"
+              >
+                <Download size={15} />
+                <span>تحميل ملفات التثبيت</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {readyDirectInstallers.map((item) => {
+                const asset = item.asset;
+                const isCurrentDevice = runtimePlatform === item.runtimeMatch;
+                const isBusy = asset ? downloadingReleaseAssetId === asset.id : false;
+                const parsedVer = asset
+                  ? extractSemverFromTag(asset.tagName) || extractSemverFromTag(asset.name)
+                  : "";
+                return (
+                  <div
+                    key={`direct-installer-${item.id}`}
+                    className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
+                      asset
+                        ? isCurrentDevice
+                          ? "bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-300 dark:border-emerald-700/80"
+                          : "bg-slate-50/70 dark:bg-slate-900/50 border-slate-200 dark:border-slate-700"
+                        : "bg-slate-50/40 dark:bg-slate-900/30 border-slate-200/80 dark:border-slate-700/70"
+                    }`}
+                  >
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <div
+                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                            asset
+                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                              : "bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                          }`}
+                        >
+                          {item.id === "android" ? (
+                            <Smartphone size={18} />
+                          ) : item.id === "windows" ? (
+                            <Monitor size={18} />
+                          ) : (
+                            <Apple size={18} />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {item.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {parsedVer
+                              ? `v${formatDigits(parsedVer, digitStyle)}`
+                              : asset?.tagName || (asset ? "متاح للتنزيل" : "غير منشور بعد")}
+                            {isCurrentDevice ? " · جهازك الحالي" : ""}
+                          </div>
+                        </div>
+                      </div>
+
+                      {asset ? (
+                        <div className="space-y-0.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                          <div
+                            className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate"
+                            dir="ltr"
+                            title={asset.name}
+                          >
+                            {asset.name}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {formatBytes(asset.sizeInBytes, digitStyle)}
+                            {asset.createdAt ? ` · ${formatDateShort(asset.createdAt)}` : ""}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                          {publicInstallersLoading || checkingUpdates
+                            ? "جاري التحقق..."
+                            : "لا يوجد ملف تثبيت منشور لهذه المنصة حالياً."}
+                        </div>
+                      )}
+                    </div>
+
+                    {asset && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleDownloadCloudReleaseAsset(asset)}
+                        className="w-full min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-60"
+                      >
+                        {isBusy ? (
+                          <Loader2 size={15} className="animate-spin" />
+                        ) : (
+                          <Download size={15} />
+                        )}
+                        <span>{isBusy ? "جاري التنزيل..." : item.actionLabel}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Section 2: No-PC Multi-Platform Cloud Builder via GitHub (AI Studio Only) */}
       {showBuildTools && (
