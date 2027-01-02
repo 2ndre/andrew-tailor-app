@@ -8461,6 +8461,14 @@ const App: React.FC = () => {
                   <strong>{appSettings.appName || "أندرو"} (Andrew) v{liveAppVersion}</strong> Tailoring System · Offline-first across Web, Android, iOS &amp; Windows · Optional Google Drive &amp; Gmail sync.
                 </p>
               </div>
+              <div className="flex flex-col md:flex-row items-center justify-between gap-1.5 text-center md:text-right text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                <p className="m-0">
+                  لا يستخدم التطبيق واجهات الذكاء الاصطناعي من Google ولا ينشئ أو يولّد أي صور أشخاص (AI NCII)؛ يقتصر الربط الاختياري على Google Drive (<code className="text-[9.5px]">drive.file</code>) وGmail (<code className="text-[9.5px]">gmail.send</code>).
+                </p>
+                <p dir="ltr" className="m-0">
+                  Does NOT use Google AI / generative image APIs and strictly prohibits AI NCII. Optional Google API use is limited to <code className="text-[9.5px]">drive.file</code> &amp; <code className="text-[9.5px]">gmail.send</code>.
+                </p>
+              </div>
               <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800 flex flex-col md:flex-row items-center justify-between gap-3">
                 <nav aria-label="Public Policies and Info" className="flex flex-wrap items-center justify-center gap-3 sm:gap-5">
                   <a

@@ -377,8 +377,8 @@
                 <span>استخدام حصري ومقيد لنطاقات <code>drive.file</code> و<code>gmail.send</code> دون قراءة ملفاتك الأخرى أو بريدك.</span>
             </div>
             <div class="summary-box">
-                <strong>معالجة صور محلية بالكامل</strong>
-                <span>عزل خلفيات صور الموديلات يعمل محلياً داخل جهازك دون رفع صور العملاء إلى خوادم خارجية.</span>
+                <strong>دون ذكاء اصطناعي لتوليد الصور</strong>
+                <span>لا يستخدم التطبيق واجهات Google AI ولا يولّد أو يعدّل صور الأشخاص (Zero AI NCII)؛ كل الصور محلية.</span>
             </div>
             <div class="summary-box">
                 <strong>4 منصات معتمدة</strong>
@@ -423,6 +423,7 @@
                         <li>لا يتم بيع أو تأجير أو مشاركة أي بيانات مستخدم من Google مع أي طرف ثالث أو معلنين أو وسطاء بيانات على الإطلاق.</li>
                         <li>لا تُستخدم بيانات Google لعرض إعلانات موجهة أو لتحليل السلوك التسويقي أو التقييم الائتماني.</li>
                         <li>لا تُستخدم بياناتك أو ملفاتك في Google Drive لتدريب نماذج الذكاء الاصطناعي العامة أو تعلم الآلة (AI / ML).</li>
+                        <li><strong>عدم استخدام واجهات الذكاء الاصطناعي التوليدية (Zero AI NCII):</strong> لا يستخدم تطبيق أندرو أي واجهات برمجة تطبيقات ذكاء اصطناعي من Google (مثل Gemini أو Imagen) لإنشاء أو تعديل الصور، ويحظر تماماً إنشاء أو تداول أي صور حميمية غير توافقية مُولّدة بالذكاء الاصطناعي (AI NCII).</li>
                         <li>لا يطّلع أي عنصر بشري على بياناتك إلا عند الضرورة الأمنية القصوى أو بموافقة خطية صريحة منك لغرض الدعم الفني.</li>
                     </ul>
                 </div>
@@ -466,7 +467,7 @@
                 <p>تُحفظ جميع سجلات العمل محلياً داخل جهازك (<code dir="ltr">IndexedDB</code> / <code dir="ltr">LocalStorage</code> / تخزين التطبيق الداخلي على أندرويد وiOS ومجلد بيانات المستخدم على ويندوز):</p>
                 <ul>
                     <li><strong>سجلات العملاء والطلبات والمالية:</strong> بيانات العملاء، القياسات الفنية، الطلبات والفواتير، مبيعات الكاشير والمرتجعات، أصناف المخزون، شؤون الموظفين والرواتب، المصروفات، وملاحظات تقويم العمل.</li>
-                    <li><strong>عزل خلفيات صور الموديلات محلياً:</strong> ميزة استوديو إزالة الخلفية تعمل داخل المتصفح/الجهاز مباشرة ولا ترسل صور الموديلات أو العملاء إلى خوادم خارجية.</li>
+                    <li><strong>تنسيق صور كتالوج الملابس محلياً:</strong> أدوات تأطير وتنظيف خلفية صور قطع الملابس داخل الكتالوج تعمل محلياً على الجهاز بخوارزميات رسومية عادية (Canvas)، دون أي واجهات ذكاء اصطناعي، ودون رفع صور إلى خوادم خارجية، ودون أي ميزات لتوليد صور أشخاص.</li>
                     <li><strong>أذونات الجهاز الاختيارية:</strong> الكاميرا (لمسح الباركود/QR وتصوير الموديلات)، الميكروفون (للملاحظات الصوتية)، البلوتوث والأجهزة القريبة (لربط الطابعات الحرارية وحفظ معرف الطابعة محلياً لتسريع الطباعة التلقائية عند إعادة التشغيل)، والتخزين المحلي لحفظ الفواتير والنسخ الاحتياطية.</li>
                     <li><strong>البصمة الحيوية (Face ID / بصمة الإصبع / Windows Hello):</strong> تُستخدم محلياً فقط عبر واجهات نظام التشغيل لفتح شاشة القفل، ولا تغادر أي بيانات حيوية جهازك.</li>
                 </ul>
@@ -530,6 +531,7 @@
                         <li>We never sell, rent, lease, transfer, or broker Google user data or workshop records to advertisers, data brokers, or third parties.</li>
                         <li>We never use Google user data for targeted advertising, marketing profiling, or creditworthiness evaluation.</li>
                         <li>We never use Google user data or Google Drive files to train generalized artificial intelligence (AI) or machine learning (ML) models.</li>
+                        <li><strong>No Google AI APIs &amp; Zero AI NCII:</strong> أندرو (Andrew) does <strong>NOT</strong> integrate or use any Google AI or generative image APIs (such as Gemini or Imagen), does <strong>NOT</strong> generate or synthesize images of people, and strictly prohibits non-consensual intimate imagery (AI NCII).</li>
                         <li>No human personnel read Google user data except when strictly necessary for security enforcement, legal compliance, or with explicit prior written user consent for technical support.</li>
                     </ul>
                 </div>
@@ -574,7 +576,7 @@
                 <p>All workshop data entered by the shop owner is stored locally on the user's own device (IndexedDB, LocalStorage, Android/iOS internal app storage, or Windows Desktop user-data directory):</p>
                 <ul>
                     <li><strong>Customers, Orders, Inventory &amp; Finances:</strong> Customer names, phone numbers, garment categories, body measurements, reference garment photos, orders, delivery dates, invoices, POS sales/returns, SKU barcodes, employee payroll/attendance, expenses, and calendar notes.</li>
-                    <li><strong>On-Device Image Background Removal:</strong> Optional studio photo cutout tools process garment images 100% locally on your device without uploading customer photos to remote servers.</li>
+                    <li><strong>On-Device Garment Catalog Framing:</strong> Optional catalog framing tools process tailoring garment photos 100% locally on your device using standard browser canvas color processing—with zero AI APIs, zero cloud uploads, and zero generation or manipulation of human portraits.</li>
                     <li><strong>Optional Hardware Permissions:</strong> Camera (barcode/QR scanning and design photos), Microphone (local voice tailoring notes), Bluetooth / Nearby Devices (thermal ESC/POS receipt &amp; label printers, storing paired printer identifiers locally for fast reconnection), and local Biometrics (Face ID / Touch ID / Fingerprint / Windows Hello processed strictly by OS APIs).</li>
                 </ul>
             </section>

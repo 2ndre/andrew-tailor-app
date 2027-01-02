@@ -225,11 +225,11 @@
     <!-- Match App Name Exactly for Google OAuth Verification -->
     <title>أندرو</title>
     <meta name="application-name" content="أندرو">
-    <meta name="description" content="أندرو (Andrew) — نظام شامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس، تسجيل مقاسات العملاء، متابعة الطلبات والمخزون والمبيعات، مع نسخ احتياطي سحابي اختياري عبر Google Drive.">
+    <meta name="description" content="أندرو (Andrew) — نظام شامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس، تسجيل مقاسات العملاء، متابعة الطلبات والمخزون والمبيعات، مع نسخ احتياطي اختياري عبر Google Drive. لا يستخدم التطبيق واجهات الذكاء الاصطناعي من Google ولا ينشئ أو يولّد صوراً (Zero AI NCII).">
 
     <!-- Open Graph Tags -->
     <meta property="og:title" content="أندرو" />
-    <meta property="og:description" content="أندرو (Andrew) — نظام شامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس، تسجيل مقاسات العملاء، متابعة الطلبات والمخزون والمبيعات، مع نسخ احتياطي سحابي اختياري عبر Google Drive." />
+    <meta property="og:description" content="أندرو (Andrew) — نظام شامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس، تسجيل مقاسات العملاء، متابعة الطلبات والمخزون والمبيعات، مع نسخ احتياطي اختياري عبر Google Drive. لا يستخدم التطبيق واجهات الذكاء الاصطناعي من Google ولا ينشئ أو يولّد صوراً." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="أندرو" />
 
@@ -240,7 +240,7 @@
       "@type": "WebApplication",
       "name": "أندرو",
       "alternateName": "Andrew",
-      "description": "نظام سحابي متكامل لإدارة مشاغل الخياطة وتفصيل الملابس. يتيح تسجيل مقاسات العملاء، تتبع الطلبات، والمزامنة السحابية الاختيارية عبر Google Drive.",
+      "description": "نظام متكامل لإدارة مشاغل الخياطة وتفصيل الملابس (المقاسات، الطلبات، المخزون، الفواتير) مع نسخ احتياطي اختياري عبر Google Drive وإرسال الفواتير عبر Gmail. Andrew does NOT use Google AI / generative image APIs and does NOT generate images of people or AI NCII.",
       "applicationCategory": "BusinessApplication",
       "operatingSystem": "Web, Android, iOS, Windows"
     }
@@ -274,10 +274,10 @@
         <div style="max-width: 640px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 1.5rem; padding: 2rem;">
           <h1 style="font-size: 2.25rem; font-weight: 900; color: #f59e0b; margin: 0 0 0.75rem 0;">أندرو</h1>
           <p style="color: #e2e8f0; font-size: 1rem; line-height: 1.75; margin: 0 0 1rem 0;">
-            نظام متكامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس. يعمل محلياً مباشرة دون الحاجة لتسجيل الدخول، مع دعم اختياري للنسخ الاحتياطي عبر Google Drive وإرسال الفواتير عبر Gmail.
+            نظام متكامل لإدارة محلات ومشاغل الخياطة وتفصيل الملابس. يعمل محلياً مباشرة دون الحاجة لتسجيل الدخول، مع دعم اختياري للنسخ الاحتياطي عبر Google Drive (نطاق drive.file فقط) وإرسال الفواتير عبر Gmail (نطاق gmail.send فقط). لا يستخدم هذا التطبيق أي واجهات ذكاء اصطناعي من Google (مثل Gemini أو Imagen)، ولا يولّد أو ينشئ أي صور أشخاص أو محتوى غير توافقي (AI NCII).
           </p>
           <p dir="ltr" style="color: #cbd5e1; font-size: 0.9rem; line-height: 1.6; margin: 0 0 1.25rem 0;">
-            <strong>Andrew (أندرو)</strong> is a tailoring workshop management application for garment measurements, customer orders, inventory, POS billing, and optional Google Drive backup &amp; Gmail receipts. All core features work locally without login.
+            <strong>Andrew (أندرو)</strong> is a tailoring workshop management application for garment measurements, customer orders, inventory, POS billing, and optional Google Drive backup (<code>drive.file</code>) &amp; Gmail receipts (<code>gmail.send</code>). All core features work locally without login. <strong>Google APIs Compliance:</strong> This app does <strong>NOT</strong> use Google AI or generative image APIs (e.g., Gemini, Imagen) and strictly does <strong>NOT</strong> generate, synthesize, or distribute non-consensual intimate imagery (AI NCII).
           </p>
           <nav style="display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem; font-size: 0.875rem; font-weight: 700;">
             <a href="/privacy" style="color: #fbbf24; text-decoration: underline;">سياسة الخصوصية / Privacy Policy</a>
@@ -295,11 +295,11 @@
           <div id="boot-splash-logo" aria-label="أندرو" style="width: 100%; height: 100%; background: linear-gradient(to right, #fbbf24, #fde047, #f59e0b); -webkit-mask-image: url('/logo.png'); mask-image: url('/logo.png'); -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center;"></div>
         </div>
         <h1 id="boot-splash-title" style="font-size: 1.75rem; font-weight: 900; color: #f59e0b; margin: 0 0 8px 0;">أندرو</h1>
-        <p id="boot-splash-desc-ar" style="font-size: 0.92rem; color: #e2e8f0; max-width: 560px; line-height: 1.7; margin: 0 0 8px 0;">
-          نظام إدارة مشاغل الخياطة وتفصيل الملابس — إدارة المقاسات، الطلبات، المخزون، المبيعات، والمزامنة السحابية الاختيارية عبر Google Drive.
+        <p id="boot-splash-desc-ar" style="font-size: 0.92rem; color: #e2e8f0; max-width: 600px; line-height: 1.7; margin: 0 0 8px 0;">
+          نظام إدارة مشاغل الخياطة وتفصيل الملابس — إدارة المقاسات، الطلبات، المخزون، المبيعات، والنسخ الاحتياطي الاختياري عبر Google Drive. لا يستخدم التطبيق واجهات الذكاء الاصطناعي من Google ولا ينشئ أو يولّد أي صور.
         </p>
-        <p id="boot-splash-desc-en" dir="ltr" style="font-size: 0.82rem; color: #94a3b8; max-width: 560px; line-height: 1.6; margin: 0 0 14px 0;">
-          Andrew (أندرو) Tailoring Workshop Management App — Manage customer measurements, orders, inventory, and optional Google Drive encrypted backups with no login required to explore.
+        <p id="boot-splash-desc-en" dir="ltr" style="font-size: 0.8rem; color: #94a3b8; max-width: 600px; line-height: 1.6; margin: 0 0 14px 0;">
+          Andrew (أندرو) Tailoring Workshop Management App — Manage customer measurements, orders, inventory, and optional Google Drive backups (drive.file). Does NOT use Google AI / generative image APIs and strictly prohibits AI NCII.
         </p>
         <p id="boot-fallback-msg" style="font-size: 0.85rem; color: #cbd5e1; margin: 0 0 14px 0;">جاري تحميل التطبيق...</p>
         <button id="boot-fallback-btn" onclick="if(window.resetSwCachesAndReload){window.resetSwCachesAndReload();}else{window.location.reload();}" style="display: none; background: #f59e0b; color: #0f172a; border: none; padding: 10px 22px; border-radius: 12px; font-weight: 800; font-size: 0.875rem; cursor: pointer; margin-bottom: 14px;">إعادة تحميل وتنشيط التطبيق</button>

@@ -49,8 +49,11 @@ const WelcomeModal: React.FC<WelcomeModalProps> = ({
         <p className="text-slate-600 dark:text-slate-300 mb-3 leading-relaxed text-xs">
           إدارة مقاسات العملاء، تتبع الطلبات، المخزون والمبيعات، والموظفين والمصروفات محلياً عبر الويب وأندرويد وآيفون وويندوز، مع تنبيهات مجدولة بالخلفية ومزامنة وتحديث اختياري عبر Google Drive وGmail.
         </p>
-        <p dir="ltr" className="text-slate-500 dark:text-slate-400 mb-5 leading-relaxed text-xs">
+        <p dir="ltr" className="text-slate-500 dark:text-slate-400 mb-3 leading-relaxed text-xs">
           <strong>{displayName} (Andrew)</strong> works offline-first across Web/PWA, Android, iOS, and Windows—with customer measurements, orders, POS inventory, Web Push alerts, and optional Google Drive backup &amp; OTA updates.
+        </p>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-5 leading-relaxed">
+          لا يستخدم التطبيق أي واجهات ذكاء اصطناعي من Google ولا ينشئ أو يولّد صوراً · Does not use Google AI APIs or generate images (no AI NCII).
         </p>
 
         <div className="bg-amber-50 dark:bg-amber-900/20 p-4 rounded-xl mb-5 text-right border border-amber-100 dark:border-amber-800/30">

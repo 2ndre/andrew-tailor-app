@@ -153,6 +153,20 @@ body.scanner-active .scanner-portal {
   position: relative;
 }
 
+@keyframes exit-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+/* Matches DOUBLE_BACK_THRESHOLD_MS (2200ms) in hooks/useBackButton.ts */
+.exit-toast-timer {
+  animation: exit-toast-countdown 2.2s linear forwards;
+}
+
 .custom-scrollbar {
   scrollbar-width: thin;
   scrollbar-color: #cbd5e1 transparent;
